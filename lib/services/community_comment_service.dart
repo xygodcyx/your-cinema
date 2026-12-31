@@ -216,11 +216,16 @@ class CommunityCommentService {
       final eps = _asMap(_asMap(sResp.data)['result'])['episodes'];
       if (eps is! List) return const {};
       final out = <int, String>{};
-      for (var i = 0; i < eps.length; i++) {
-        final ep = eps[i];
+      var realIdx = 0;
+      for (final ep in eps) {
         if (ep is! Map) continue;
+        final sectionType = int.tryParse('${ep['section_type'] ?? 0}') ?? 0;
+        final pv = int.tryParse('${ep['pv'] ?? 0}') ?? 0;
+        final badge = (ep['badge'] ?? '').toString().trim();
+        if (sectionType != 0 || pv == 1 || badge.contains('预告')) continue;
+        realIdx++;
         final longTitle = (ep['long_title'] ?? '').toString().trim();
-        if (longTitle.isNotEmpty) out[i + 1] = longTitle;
+        if (longTitle.isNotEmpty) out[realIdx] = longTitle;
       }
       return out;
     } catch (_) {

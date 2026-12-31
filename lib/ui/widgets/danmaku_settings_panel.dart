@@ -15,6 +15,9 @@ class DanmakuSettingsPanel extends StatelessWidget {
     required this.onRefresh,
     this.offsetSeconds = 0,
     this.onOffsetChanged,
+    this.episodeOffset = 0,
+    this.onEpisodeOffsetChanged,
+    this.showEpisodeOffset = false,
     this.autoSkipAds = true,
     this.onAutoSkipAdsChanged,
     this.hlsCleanResult,
@@ -30,6 +33,9 @@ class DanmakuSettingsPanel extends StatelessWidget {
   final VoidCallback onRefresh;
   final int offsetSeconds;
   final ValueChanged<int>? onOffsetChanged;
+  final int episodeOffset;
+  final ValueChanged<int>? onEpisodeOffsetChanged;
+  final bool showEpisodeOffset;
   final bool autoSkipAds;
   final ValueChanged<bool>? onAutoSkipAdsChanged;
   final HlsCleanResult? hlsCleanResult;
@@ -57,10 +63,23 @@ class DanmakuSettingsPanel extends StatelessWidget {
     (5, '推迟5s'),
   ];
 
+  static const _episodeOffsetSteps = <(int, String)>[
+    (-5, '-5集'),
+    (-1, '-1集'),
+    (1, '+1集'),
+    (5, '+5集'),
+  ];
+
   static String formatOffsetLabel(int seconds) {
     if (seconds == 0) return '已同步';
     if (seconds > 0) return '推迟 ${seconds}s';
     return '提前 ${-seconds}s';
+  }
+
+  static String formatEpisodeOffsetLabel(int offset) {
+    if (offset == 0) return '自动';
+    if (offset > 0) return '+$offset集';
+    return '$offset集';
   }
 
   @override
@@ -77,6 +96,11 @@ class DanmakuSettingsPanel extends StatelessWidget {
 
     final totalCount = bundle?.totalCount ?? 0;
     final sourcesText = bundle?.sourcesSummary ?? '';
+    final matchedLabel = bundle?.matchedEpisodeLabel.trim() ?? '';
+    final metaLine = [
+      if (matchedLabel.isNotEmpty) matchedLabel,
+      if (sourcesText.isNotEmpty) sourcesText,
+    ].join(' · ');
 
     Widget buildChoiceRow<T>({
       required String label,
@@ -288,6 +312,77 @@ class DanmakuSettingsPanel extends StatelessWidget {
               ],
             ),
           ],
+          if ((showEpisodeOffset || episodeOffset != 0) &&
+              onEpisodeOffsetChanged != null) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Text(
+                  '集数校准',
+                  style: tt.labelMedium?.copyWith(
+                    color: muted,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  formatEpisodeOffsetLabel(episodeOffset),
+                  style: tt.labelMedium?.copyWith(
+                    color: episodeOffset == 0
+                        ? muted
+                        : (darkOverlay ? Colors.white : cs.primary),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (episodeOffset != 0) ...[
+                  const SizedBox(width: 8),
+                  GestureDetector(
+                    onTap: () => onEpisodeOffsetChanged!(0),
+                    child: Text(
+                      '重置',
+                      style: tt.labelMedium?.copyWith(
+                        color: darkOverlay ? Colors.white70 : cs.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                for (var i = 0; i < _episodeOffsetSteps.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 6),
+                  Expanded(
+                    child: Material(
+                      color: chipBg,
+                      borderRadius: BorderRadius.circular(8),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => onEpisodeOffsetChanged!(
+                          (episodeOffset + _episodeOffsetSteps[i].$1)
+                              .clamp(-500, 500),
+                        ),
+                        child: Container(
+                          height: 34,
+                          alignment: Alignment.center,
+                          child: Text(
+                            _episodeOffsetSteps[i].$2,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: fg,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
           if (showAdSkipOption && onAutoSkipAdsChanged != null) ...[
             const SizedBox(height: 12),
             Container(
@@ -350,10 +445,10 @@ class DanmakuSettingsPanel extends StatelessWidget {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      if (sourcesText.isNotEmpty) ...[
+                      if (metaLine.isNotEmpty) ...[
                         const SizedBox(height: 2),
                         Text(
-                          sourcesText,
+                          metaLine,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: tt.labelSmall?.copyWith(color: muted),

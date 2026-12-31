@@ -174,12 +174,16 @@ class DanmakuBundle {
     required this.items,
     required this.sourceCounts,
     required this.updatedAt,
+    this.matchedEpisodeLabel = '',
+    this.matchedEpisodeNumber,
   });
 
   final String cacheKey;
   final List<DanmakuItem> items;
   final Map<String, int> sourceCounts;
   final int updatedAt;
+  final String matchedEpisodeLabel;
+  final int? matchedEpisodeNumber;
 
   int get totalCount => items.length;
 

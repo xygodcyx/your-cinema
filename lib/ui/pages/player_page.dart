@@ -123,6 +123,7 @@ class _PlayerPageState extends State<PlayerPage> {
   DanmakuSettings _danmakuSettings = const DanmakuSettings();
   bool _autoSkipAds = true;
   int _danmakuOffsetSec = 0;
+  int _danmakuEpisodeOffset = 0;
   HlsCleanResult? _hlsCleanResult;
   final HlsAdCleaner _hlsAdCleaner = HlsAdCleaner();
   CancelToken? _hlsCleanToken;
@@ -228,12 +229,24 @@ class _PlayerPageState extends State<PlayerPage> {
     await _initPlayer(_currentUrl, seekMs: widget.initialPositionMs);
   }
 
+  String get _danmakuEpisodeOffsetPrefKey =>
+      'danmaku_ep_offset_${TextNormalizer.canonicalTitleKey(widget.title)}';
+
+  int? get _cleanDurationSeconds {
+    final clean = _hlsCleanResult;
+    if (clean != null && clean.totalCleanedMs > 0) {
+      return clean.totalCleanedMs ~/ 1000;
+    }
+    return _controller?.value.duration.inSeconds;
+  }
+
   Future<void> _loadDanmakuPreferences() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (!mounted) return;
       setState(() {
         _autoSkipAds = prefs.getBool('player_auto_skip_ads') ?? true;
+        _danmakuEpisodeOffset = prefs.getInt(_danmakuEpisodeOffsetPrefKey) ?? 0;
         _danmakuSettings = DanmakuSettings(
           enabled: prefs.getBool('danmaku_enabled') ?? true,
           opacity: prefs.getDouble('danmaku_opacity') ?? 0.85,
@@ -242,6 +255,23 @@ class _PlayerPageState extends State<PlayerPage> {
         );
       });
     } catch (_) {}
+  }
+
+  Future<void> _updateDanmakuEpisodeOffset(int nextOffset) async {
+    if (_danmakuEpisodeOffset == nextOffset) return;
+    setState(() => _danmakuEpisodeOffset = nextOffset);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (nextOffset == 0) {
+        await prefs.remove(_danmakuEpisodeOffsetPrefKey);
+      } else {
+        await prefs.setInt(_danmakuEpisodeOffsetPrefKey, nextOffset);
+      }
+    } catch (_) {}
+    await _loadDanmaku(
+      durationSeconds: _cleanDurationSeconds,
+      forceRefresh: true,
+    );
   }
 
   Future<void> _setAutoSkipAds(bool enabled) async {
@@ -318,7 +348,15 @@ class _PlayerPageState extends State<PlayerPage> {
       episodeIndex: _episodeIdx,
       episodeTitle: _currentEpisodeTitle,
       doubanId: _doubanId,
+      year: widget.video?.year ?? '',
+      subtitle: widget.video?.subtitle ?? '',
+      remarks: widget.video?.remarks ?? '',
+      totalEpisodes: _episodes.isNotEmpty ? _episodes.length : null,
+      episodeTitles: _episodes.isNotEmpty
+          ? [for (final e in _episodes) e.title]
+          : const [],
       durationSeconds: durationSeconds,
+      manualEpisodeOffset: _danmakuEpisodeOffset,
       forceRefresh: forceRefresh,
       useOfflineCache: widget.isLocalFile,
       saveForOffline: widget.isLocalFile,
@@ -884,6 +922,14 @@ class _PlayerPageState extends State<PlayerPage> {
             setState(() => _danmakuOffsetSec = sec);
             setSheetState(() {});
           },
+          episodeOffset: _danmakuEpisodeOffset,
+          showEpisodeOffset: _episodes.length > 1 || _danmakuEpisodeOffset != 0,
+          onEpisodeOffsetChanged: (epOff) async {
+            final future = _updateDanmakuEpisodeOffset(epOff);
+            setSheetState(() {});
+            await future;
+            if (ctx.mounted) setSheetState(() {});
+          },
           autoSkipAds: _autoSkipAds,
           onAutoSkipAdsChanged: (v) {
             unawaited(_setAutoSkipAds(v));
@@ -897,11 +943,12 @@ class _PlayerPageState extends State<PlayerPage> {
             setSheetState(() {});
           },
           onRefresh: () async {
-            setSheetState(() {});
-            await _loadDanmaku(
-              durationSeconds: _controller?.value.duration.inSeconds,
+            final future = _loadDanmaku(
+              durationSeconds: _cleanDurationSeconds,
               forceRefresh: true,
             );
+            setSheetState(() {});
+            await future;
             if (ctx.mounted) setSheetState(() {});
           },
         ),
@@ -938,11 +985,14 @@ class _PlayerPageState extends State<PlayerPage> {
   void _switchEpisode(int index) {
     if (index < 0 || index >= _episodes.length) return;
     final ep = _episodes[index];
+    _danmakuToken?.cancel();
     setState(() {
       _episodeIdx = index;
       _currentUrl = ep.url;
       _currentEpisodeTitle = ep.title;
       _danmakuOffsetSec = 0;
+      _danmakuBundle = null;
+      _loadingDanmaku = true;
     });
     _initPlayer(ep.url);
   }
@@ -960,12 +1010,14 @@ class _PlayerPageState extends State<PlayerPage> {
           ).cleanMs
         : rawPosMs;
     final targetEpIdx = _episodeIdx.clamp(0, nextEps.length - 1);
+    _danmakuToken?.cancel();
     setState(() {
       _sourceIdx = index;
       _episodeIdx = targetEpIdx;
       _currentUrl = nextEps[targetEpIdx].url;
       _currentEpisodeTitle = nextEps[targetEpIdx].title;
       _danmakuOffsetSec = 0;
+      _danmakuBundle = null;
     });
     _initPlayer(_currentUrl, seekMs: currentPosMs);
   }
@@ -1300,6 +1352,13 @@ class _PlayerPageState extends State<PlayerPage> {
                                     offsetSeconds: _danmakuOffsetSec,
                                     onOffsetChanged: (sec) =>
                                         setState(() => _danmakuOffsetSec = sec),
+                                    episodeOffset: _danmakuEpisodeOffset,
+                                    showEpisodeOffset: _episodes.length > 1 ||
+                                        _danmakuEpisodeOffset != 0,
+                                    onEpisodeOffsetChanged: (epOff) =>
+                                        unawaited(
+                                      _updateDanmakuEpisodeOffset(epOff),
+                                    ),
                                     autoSkipAds: _autoSkipAds,
                                     onAutoSkipAdsChanged: (v) =>
                                         unawaited(_setAutoSkipAds(v)),
@@ -1312,8 +1371,7 @@ class _PlayerPageState extends State<PlayerPage> {
                                         unawaited(_updateDanmakuSettings(next)),
                                     onRefresh: () => unawaited(
                                       _loadDanmaku(
-                                        durationSeconds:
-                                            _controller?.value.duration.inSeconds,
+                                        durationSeconds: _cleanDurationSeconds,
                                         forceRefresh: true,
                                       ),
                                     ),

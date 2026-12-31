@@ -530,20 +530,41 @@ class DownloadManager extends ChangeNotifier {
       videoId: task.videoId,
     );
     var doubanId = '';
+    var year = '';
+    var subtitle = '';
+    var remarks = '';
+    List<String> epTitles = const [];
     if (task.videoId != null) {
       try {
         final v = await _db.getVideoById(task.videoId!);
         doubanId = v?.doubanId ?? '';
+        year = v?.year ?? '';
+        subtitle = v?.subtitle ?? '';
+        remarks = v?.remarks ?? '';
+        final matchedLine = v?.sources.cast<VideoSourceLine?>().firstWhere(
+              (s) => s?.sourceName == task.sourceName,
+              orElse: () => v.sources.isNotEmpty ? v.sources.first : null,
+            );
+        if (matchedLine != null) {
+          epTitles = [for (final e in matchedLine.episodes) e.title];
+        }
       } catch (_) {}
     }
 
     // 1. 拉取并保存该集离线弹幕
     unawaited(() async {
       try {
+        final epIdx = epTitles.indexOf(task.episodeTitle);
         await _danmakuService.loadMergedDanmaku(
           title: task.videoTitle,
+          episodeIndex: epIdx >= 0 ? epIdx : 0,
           episodeTitle: task.episodeTitle,
           doubanId: doubanId,
+          year: year,
+          subtitle: subtitle,
+          remarks: remarks,
+          totalEpisodes: epTitles.isNotEmpty ? epTitles.length : null,
+          episodeTitles: epTitles,
           useOfflineCache: true,
           saveForOffline: true,
         );
@@ -579,10 +600,16 @@ class DownloadManager extends ChangeNotifier {
 
     try {
       var doubanId = '';
+      var year = '';
+      var subtitle = '';
+      var remarks = '';
       if (group.videoId != null) {
         try {
           final v = await _db.getVideoById(group.videoId!);
           doubanId = v?.doubanId ?? '';
+          year = v?.year ?? '';
+          subtitle = v?.subtitle ?? '';
+          remarks = v?.remarks ?? '';
         } catch (_) {}
       }
 
@@ -598,6 +625,7 @@ class DownloadManager extends ChangeNotifier {
       var totalDanmaku = 0;
       var syncedEps = 0;
       final epList = group.tasks;
+      final epTitles = [for (final t in epList) t.episodeTitle];
       var nextIdx = 0;
 
       Future<void> worker() async {
@@ -611,6 +639,11 @@ class DownloadManager extends ChangeNotifier {
               episodeIndex: i,
               episodeTitle: t.episodeTitle,
               doubanId: doubanId,
+              year: year,
+              subtitle: subtitle,
+              remarks: remarks,
+              totalEpisodes: epList.length,
+              episodeTitles: epTitles,
               forceRefresh: forceRefresh,
               saveForOffline: true,
             );
