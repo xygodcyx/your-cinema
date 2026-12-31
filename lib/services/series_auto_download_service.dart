@@ -13,6 +13,156 @@ import 'download_manager.dart';
 import 'maccms_client.dart';
 import 'search_engine.dart';
 
+enum FollowingLabelTone {
+  /// 正在追更连载中
+  active,
+
+  /// 待上映 / 待上线（等待正片或片源）
+  pending,
+
+  /// 已暂停 / 已完结 / 已上线
+  neutral,
+}
+
+/// 追片列表卡片的统一状态标签与说明文案
+class FollowingLabelState {
+  const FollowingLabelState({
+    required this.statusLabel,
+    required this.tone,
+    required this.metaParts,
+    required this.isActive,
+  });
+
+  final String statusLabel;
+  final FollowingLabelTone tone;
+  final List<String> metaParts;
+  final bool isActive;
+
+  String get metaText => metaParts.join('  ');
+
+  static FollowingLabelState fromRule(
+    SeriesAutoDownloadRule sub, {
+    DownloadVideoGroup? downloadGroup,
+  }) {
+    final isTrailerOnly = sub.isTrailerOnly;
+    final isPendingSource = sub.isPendingSource;
+    final isCompleted = sub.isEffectivelyCompleted;
+    final isActive = sub.enabled && !isCompleted;
+
+    final latestRealTitle = sub.latestRealEpisodeTitle;
+    final cleanLatestEp =
+        DownloadManager.cleanDisplayEpisodeName(latestRealTitle);
+    final cleanRemarks =
+        SeriesAutoDownloadRule.cleanDisplayRemarks(sub.remarks);
+    final realCount = sub.realEpisodeCount;
+
+    final hasFullSeriesRemarks =
+        SeriesAutoDownloadRule.isCompletedRemarks(sub.remarks) &&
+            (RegExp(r'(?:全|共)\s*\d+\s*[集话期話]').hasMatch(sub.remarks) ||
+                sub.remarks.contains('完结') ||
+                sub.remarks.contains('全集'));
+    final isSingleMovie = !isPendingSource &&
+        !isTrailerOnly &&
+        realCount <= 1 &&
+        cleanLatestEp.isEmpty &&
+        !hasFullSeriesRemarks &&
+        !SeriesAutoDownloadRule.isOngoingSeries(
+          remarks: sub.remarks,
+          episodeCount: realCount,
+        );
+
+    final String statusLabel;
+    final FollowingLabelTone tone;
+    if (!sub.enabled) {
+      statusLabel = '已暂停';
+      tone = FollowingLabelTone.neutral;
+    } else if (isTrailerOnly) {
+      statusLabel = '待上映';
+      tone = FollowingLabelTone.pending;
+    } else if (isPendingSource) {
+      statusLabel = '待上线';
+      tone = FollowingLabelTone.pending;
+    } else if (isCompleted) {
+      statusLabel = isSingleMovie ? '已上线' : '已完结';
+      tone = FollowingLabelTone.neutral;
+    } else {
+      statusLabel = '追片中';
+      tone = FollowingLabelTone.active;
+    }
+
+    String downloadPart = '';
+    if (downloadGroup != null) {
+      if (downloadGroup.hasRunning) {
+        if (isSingleMovie && downloadGroup.totalCount == 1) {
+          downloadPart = '下载中';
+        } else if (downloadGroup.completedCount > 0) {
+          downloadPart =
+              '已下 ${downloadGroup.completedCount}/${downloadGroup.totalCount} 集';
+        } else {
+          downloadPart = '下载中';
+        }
+      } else if (downloadGroup.completedCount > 0) {
+        if (isSingleMovie && downloadGroup.totalCount == 1) {
+          downloadPart = '已下载';
+        } else {
+          downloadPart = '已下 ${downloadGroup.completedCount} 集';
+        }
+      } else if (downloadGroup.hasPausedOrFailed) {
+        downloadPart = '下载暂停';
+      }
+    }
+
+    final metaParts = <String>[];
+    if (isTrailerOnly) {
+      if (!sub.enabled) metaParts.add('待上映');
+      final hasTrailerEntry = sub.knownEpisodeTitles.any(
+            (t) => t.trim().isNotEmpty,
+          ) ||
+          sub.lastEpisodeTitle.trim().isNotEmpty;
+      metaParts.add(hasTrailerEntry ? '仅预告片' : '暂无正片');
+    } else if (isPendingSource) {
+      if (!sub.enabled) metaParts.add('待上线');
+      metaParts.add('等待片源');
+    } else if (isSingleMovie) {
+      if (downloadPart.isEmpty) {
+        metaParts.add('正片可用');
+      }
+    } else if (isCompleted) {
+      if (RegExp(r'(?:全|共)\s*\d+\s*[集话期話]').hasMatch(cleanRemarks)) {
+        metaParts.add(cleanRemarks);
+      } else if (realCount > 0) {
+        metaParts.add('共 $realCount 集');
+      } else if (cleanLatestEp.isNotEmpty) {
+        metaParts.add('最新 $cleanLatestEp');
+      } else if (cleanRemarks.isNotEmpty) {
+        metaParts.add(cleanRemarks);
+      }
+    } else {
+      if (cleanLatestEp.isNotEmpty) {
+        metaParts.add('最新 $cleanLatestEp');
+      } else if (cleanRemarks.isNotEmpty) {
+        metaParts.add(cleanRemarks);
+      } else if (realCount > 0) {
+        metaParts.add('共 $realCount 集');
+      }
+    }
+
+    if (sub.sourceName.trim().isNotEmpty) {
+      metaParts.add(sub.sourceName.trim());
+    }
+    if (downloadPart.isNotEmpty) {
+      metaParts.add(downloadPart);
+    }
+
+    return FollowingLabelState(
+      statusLabel: statusLabel,
+      tone: tone,
+      metaParts: metaParts,
+      isActive: isActive,
+    );
+  }
+}
+
 class SeriesUpdateNotice {
   const SeriesUpdateNotice({
     required this.groupKey,
@@ -98,27 +248,36 @@ class SeriesAutoDownloadService extends ChangeNotifier {
 
   List<SeriesAutoDownloadRule> get subscriptions => _rules.values.toList()
     ..sort((a, b) {
-      final aActive = a.enabled && !a.completed ? 0 : 1;
-      final bActive = b.enabled && !b.completed ? 0 : 1;
+      final aActive = a.enabled && !a.isEffectivelyCompleted ? 0 : 1;
+      final bActive = b.enabled && !b.isEffectivelyCompleted ? 0 : 1;
       if (aActive != bActive) return aActive.compareTo(bActive);
       return b.lastUpdatedAt.compareTo(a.lastUpdatedAt);
     });
 
   List<SeriesAutoDownloadRule> get activeSubscriptions =>
-      _rules.values.where((r) => r.enabled && !r.completed).toList();
+      _rules.values.where((r) => r.enabled && !r.isEffectivelyCompleted).toList();
 
   SeriesAutoDownloadRule? ruleForGroup(String groupKey) => _rules[groupKey];
 
   bool isActiveForGroup(String groupKey) {
     final r = _rules[groupKey];
-    return r != null && r.enabled && !r.completed;
+    return r != null && r.enabled && !r.isEffectivelyCompleted;
   }
 
   Future<void> init({bool scheduleStartupCheck = true}) async {
     final list = await _db.getSeriesSubscriptions();
-    _rules
-      ..clear()
-      ..addEntries(list.map((r) => MapEntry(r.groupKey, r)));
+    _rules.clear();
+    for (final raw in list) {
+      // 自愈历史数据：仅预告片的影片绝不应处于已完结态，恢复为待上映继续追踪正片上线
+      if (raw.isTrailerOnly && raw.completed) {
+        final healed = await _db.upsertSeriesSubscription(
+          raw.copyWith(completed: false),
+        );
+        _rules[healed.groupKey] = healed;
+      } else {
+        _rules[raw.groupKey] = raw;
+      }
+    }
     _initialized = true;
     notifyListeners();
     _syncPollTimer();
@@ -191,6 +350,23 @@ class SeriesAutoDownloadService extends ChangeNotifier {
     final knownTitles = <String>[
       for (final e in eps) e.title.trim(),
     ];
+    final onlyTrailer = sourceLine != null &&
+        SeriesAutoDownloadRule.isTrailerOnlyEpisodes(
+          eps,
+          remarks: video.remarks,
+        );
+    final realEps = onlyTrailer
+        ? const <EpisodeItem>[]
+        : SeriesAutoDownloadRule.filterNonTrailerEpisodes(
+            eps,
+            remarks: video.remarks,
+          );
+    final displayLastCount = onlyTrailer ? eps.length : realEps.length;
+    final displayLastTitle = onlyTrailer
+        ? (eps.isNotEmpty ? eps.last.title : '')
+        : (realEps.isNotEmpty
+            ? realEps.last.title
+            : (eps.isNotEmpty ? eps.last.title : ''));
 
     final rule = SeriesAutoDownloadRule(
       id: existing?.id,
@@ -209,14 +385,15 @@ class SeriesAutoDownloadService extends ChangeNotifier {
       remoteVodId: sourceLine != null && sourceLine.remoteVodId.isNotEmpty
           ? sourceLine.remoteVodId
           : (sourceLine != null ? (existing?.remoteVodId ?? '') : ''),
-      lastEpisodeCount: eps.length,
-      lastEpisodeTitle: eps.isNotEmpty ? eps.last.title : '',
+      lastEpisodeCount: displayLastCount,
+      lastEpisodeTitle: displayLastTitle,
       knownEpisodeTitles: knownTitles,
       remarks: video.remarks.isNotEmpty
           ? video.remarks
-          : (sourceLine == null ? '待上线' : ''),
+          : (sourceLine == null ? '待上线' : (onlyTrailer ? '待上映' : '')),
       enabled: true,
       completed: sourceLine != null &&
+          !onlyTrailer &&
           SeriesAutoDownloadRule.isCompletedRemarks(video.remarks),
       lastCheckedAt: now,
       lastUpdatedAt: now,
@@ -366,6 +543,13 @@ class SeriesAutoDownloadService extends ChangeNotifier {
 
     final now = DateTime.now().millisecondsSinceEpoch;
     if (matched == null) {
+      if (rule.isTrailerOnly) {
+        return _checkPendingWithoutSource(
+          rule,
+          byName: byName,
+          cancelToken: cancelToken,
+        );
+      }
       final touched = rule.copyWith(lastCheckedAt: now);
       _rules[rule.groupKey] = await _db.upsertSeriesSubscription(touched);
       return 0;
@@ -375,8 +559,26 @@ class SeriesAutoDownloadService extends ChangeNotifier {
     if (line == null) return 0;
 
     final latestEpisodes = line.episodes;
+    final stillTrailerOnly = SeriesAutoDownloadRule.isTrailerOnlyEpisodes(
+      latestEpisodes,
+      remarks: matched.video.remarks,
+    );
+    if (stillTrailerOnly) {
+      // 当前锁定源仍仅有预告片时，继续全源扫描是否有其他源站已出正片
+      return _checkPendingWithoutSource(
+        rule,
+        byName: byName,
+        cancelToken: cancelToken,
+      );
+    }
+
+    final wasTrailerOnly = rule.isTrailerOnly;
+    final realLatestEpisodes = SeriesAutoDownloadRule.filterNonTrailerEpisodes(
+      latestEpisodes,
+      remarks: matched.video.remarks,
+    );
     final newEpisodes = SeriesAutoDownloadRule.detectNewEpisodes(
-      latestEpisodes: latestEpisodes,
+      latestEpisodes: realLatestEpisodes,
       knownTitles: rule.knownEpisodeTitles,
       lastEpisodeCount: rule.lastEpisodeCount,
     );
@@ -384,7 +586,13 @@ class SeriesAutoDownloadService extends ChangeNotifier {
     final nextRemarks = matched.video.remarks.isNotEmpty
         ? matched.video.remarks
         : rule.remarks;
-    final nowCompleted = SeriesAutoDownloadRule.isCompletedRemarks(nextRemarks);
+    final nowCompleted = wasTrailerOnly
+        ? !SeriesAutoDownloadRule.isOngoingSeries(
+            remarks: nextRemarks,
+            typeName: matched.video.typeName,
+            episodeCount: realLatestEpisodes.length,
+          )
+        : SeriesAutoDownloadRule.isCompletedRemarks(nextRemarks);
 
     if (newEpisodes.isEmpty) {
       final unchanged = rule.copyWith(
@@ -443,8 +651,10 @@ class SeriesAutoDownloadService extends ChangeNotifier {
           : rule.coverUrl,
       remoteVodId:
           line.remoteVodId.isNotEmpty ? line.remoteVodId : rule.remoteVodId,
-      lastEpisodeCount: latestEpisodes.length,
-      lastEpisodeTitle: latestEpisodes.last.title,
+      lastEpisodeCount: realLatestEpisodes.length,
+      lastEpisodeTitle: realLatestEpisodes.isNotEmpty
+          ? realLatestEpisodes.last.title
+          : latestEpisodes.last.title,
       knownEpisodeTitles: mergedKnown,
       remarks: nextRemarks,
       completed: nowCompleted,
@@ -465,13 +675,22 @@ class SeriesAutoDownloadService extends ChangeNotifier {
         if (!_noticeController.isClosed) {
           _noticeController.add(notice);
         }
+        final cleanSingle = queuedTitles.length == 1
+            ? DownloadManager.cleanDisplayEpisodeName(queuedTitles.first)
+            : '';
+        final notifTitle = wasTrailerOnly && cleanSingle.isEmpty
+            ? '${rule.videoTitle} 已上线'
+            : '${rule.videoTitle} 更新了';
+        final notifBody = queuedTitles.length == 1
+            ? (cleanSingle.isNotEmpty
+                ? '$cleanSingle 已开始自动下载'
+                : '正片已上线，已开始自动下载')
+            : '新增 ${queuedTitles.length} 集（至 ${queuedTitles.last}），已开始自动下载';
         unawaited(
           _notifySender(
             id: rule.groupKey.hashCode.abs() % 100000 + 1000,
-            title: '${rule.videoTitle} 更新了',
-            body: queuedTitles.length == 1
-                ? '${queuedTitles.first} 已开始自动下载'
-                : '新增 ${queuedTitles.length} 集（至 ${queuedTitles.last}），已开始自动下载',
+            title: notifTitle,
+            body: notifBody,
           ),
         );
       }
@@ -480,7 +699,7 @@ class SeriesAutoDownloadService extends ChangeNotifier {
     return queuedTitles.length;
   }
 
-  /// 检查「暂无片源」的待上线追片：严格身份匹配，命中后自动测速锁定最快源并入列下载
+  /// 检查「暂无片源」或「仅预告片」的追片：严格身份匹配，命中正片后自动测速锁定最快源并入列下载
   Future<int> _checkPendingWithoutSource(
     SeriesAutoDownloadRule rule, {
     required Map<String, CollectSource> byName,
@@ -527,7 +746,17 @@ class SeriesAutoDownloadService extends ChangeNotifier {
       return 0;
     }
 
-    final bestLine = matched.sources.first;
+    final nonTrailerLines = matched.sources
+        .where(
+          (l) => !SeriesAutoDownloadRule.isTrailerOnlyEpisodes(
+            l.episodes,
+            remarks: matched.remarks,
+          ),
+        )
+        .toList();
+    final bestLine = nonTrailerLines.isNotEmpty
+        ? nonTrailerLines.first
+        : matched.sources.first;
     final eps = bestLine.episodes;
     if (eps.isEmpty) {
       final touched = rule.copyWith(lastCheckedAt: now);
@@ -553,7 +782,7 @@ class SeriesAutoDownloadService extends ChangeNotifier {
     );
   }
 
-  /// 将「待上线」追片升级为已锁定最快片源，并自动入列下载 + 发送去重通知
+  /// 将「待上线 / 待上映」追片升级为已锁定最快片源，并自动入列下载 + 发送去重通知
   Future<int> upgradePendingSource({
     required VideoItem video,
     required VideoSourceLine bestLine,
@@ -573,33 +802,6 @@ class SeriesAutoDownloadService extends ChangeNotifier {
 
     final now = DateTime.now().millisecondsSinceEpoch;
     final videoId = video.id ?? rule.videoId;
-    if (videoId != null) {
-      unawaited(
-        _db.markPlatformSyncItemsReadyByTitle(
-          title: rule.videoTitle,
-          videoId: videoId,
-          sourceName: bestLine.sourceName,
-          latencyMs: bestLine.speedLatencyMs,
-          speedKbps: bestLine.speedKbps,
-        ),
-      );
-    }
-
-    final queuedTitles = <String>[];
-    for (final ep in eps) {
-      final res = await downloadManager.enqueue(
-        videoId: videoId,
-        videoTitle: rule.videoTitle,
-        coverUrl: video.coverUrl.isNotEmpty ? video.coverUrl : rule.coverUrl,
-        episodeTitle: ep.title,
-        sourceName: bestLine.sourceName,
-        sourceUrl: ep.url,
-      );
-      if (res.accepted && !res.alreadyExists) {
-        queuedTitles.add(ep.title);
-      }
-    }
-
     var srcApiUrl = sourcesByName?[bestLine.sourceName.trim()]?.apiUrl ?? '';
     if (srcApiUrl.isEmpty) {
       try {
@@ -614,11 +816,70 @@ class SeriesAutoDownloadService extends ChangeNotifier {
       } catch (_) {}
     }
 
+    // 仅预告片时不自动下载预告片、不标完结，保持「待上映」继续等待正片上线
+    if (SeriesAutoDownloadRule.isTrailerOnlyEpisodes(
+      eps,
+      remarks: video.remarks,
+    )) {
+      final updated = rule.copyWith(
+        videoId: videoId,
+        coverUrl: video.coverUrl.isNotEmpty ? video.coverUrl : rule.coverUrl,
+        sourceName: bestLine.sourceName,
+        playFrom: bestLine.playFrom,
+        sourceApiUrl: srcApiUrl.isNotEmpty ? srcApiUrl : rule.sourceApiUrl,
+        remoteVodId: bestLine.remoteVodId,
+        lastEpisodeCount: eps.length,
+        lastEpisodeTitle: eps.last.title,
+        knownEpisodeTitles: [for (final e in eps) e.title.trim()],
+        remarks: video.remarks.isNotEmpty ? video.remarks : '待上映',
+        completed: false,
+        lastCheckedAt: now,
+        lastUpdatedAt: rule.isTrailerOnly ? rule.lastUpdatedAt : now,
+      );
+      _rules[rule.groupKey] = await _db.upsertSeriesSubscription(updated);
+      notifyListeners();
+      _syncPollTimer();
+      return 0;
+    }
+
+    final realEps = SeriesAutoDownloadRule.filterNonTrailerEpisodes(
+      eps,
+      remarks: video.remarks,
+    );
+    if (realEps.isEmpty) return 0;
+
+    if (videoId != null) {
+      unawaited(
+        _db.markPlatformSyncItemsReadyByTitle(
+          title: rule.videoTitle,
+          videoId: videoId,
+          sourceName: bestLine.sourceName,
+          latencyMs: bestLine.speedLatencyMs,
+          speedKbps: bestLine.speedKbps,
+        ),
+      );
+    }
+
+    final queuedTitles = <String>[];
+    for (final ep in realEps) {
+      final res = await downloadManager.enqueue(
+        videoId: videoId,
+        videoTitle: rule.videoTitle,
+        coverUrl: video.coverUrl.isNotEmpty ? video.coverUrl : rule.coverUrl,
+        episodeTitle: ep.title,
+        sourceName: bestLine.sourceName,
+        sourceUrl: ep.url,
+      );
+      if (res.accepted && !res.alreadyExists) {
+        queuedTitles.add(ep.title);
+      }
+    }
+
     final nextRemarks = video.remarks;
     final isStillOngoing = SeriesAutoDownloadRule.isOngoingSeries(
       remarks: nextRemarks,
       typeName: video.typeName,
-      episodeCount: eps.length,
+      episodeCount: realEps.length,
     );
 
     final updated = rule.copyWith(
@@ -628,8 +889,8 @@ class SeriesAutoDownloadService extends ChangeNotifier {
       playFrom: bestLine.playFrom,
       sourceApiUrl: srcApiUrl,
       remoteVodId: bestLine.remoteVodId,
-      lastEpisodeCount: eps.length,
-      lastEpisodeTitle: eps.last.title,
+      lastEpisodeCount: realEps.length,
+      lastEpisodeTitle: realEps.last.title,
       knownEpisodeTitles: [for (final e in eps) e.title.trim()],
       remarks: nextRemarks,
       // 若是单部电影或已完结剧集，首次上线下载完即标记完结；连载剧集继续追踪后续更新

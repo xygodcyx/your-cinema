@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../data/db/app_database.dart';
 import '../../data/models/chart_models.dart';
+import '../../data/models/media_models.dart';
 import '../../data/models/platform_models.dart';
 import '../../data/models/video_models.dart';
 import '../download_manager.dart';
@@ -353,7 +354,17 @@ class PlatformSyncService extends ChangeNotifier {
 
     final afterNow = DateTime.now().millisecondsSinceEpoch;
     if (matched != null && matched.sources.isNotEmpty) {
-      final fastest = matched.sources.first;
+      final nonTrailerLines = matched.sources
+          .where(
+            (l) => !SeriesAutoDownloadRule.isTrailerOnlyEpisodes(
+              l.episodes,
+              remarks: matched.remarks,
+            ),
+          )
+          .toList();
+      final fastest = nonTrailerLines.isNotEmpty
+          ? nonTrailerLines.first
+          : matched.sources.first;
       await _db.upsertPlatformSyncItem(
         item.copyWith(
           syncStatus: PlatformSyncItemStatus.ready,
@@ -450,12 +461,12 @@ class PlatformSyncService extends ChangeNotifier {
       videoId: video.id,
     );
     final existingRule = svc.ruleForGroup(groupKey);
-    final wasPendingWithoutSource =
-        existingRule != null && existingRule.sourceName.trim().isEmpty;
+    final wasPendingForRelease = existingRule != null &&
+        (existingRule.isPendingSource || existingRule.isTrailerOnly);
 
     if (fastestLine != null) {
-      // 若之前是「待上线」追片，现在已采集到最快源：升级为正式追片并立即自动下载+通知
-      if (wasPendingWithoutSource) {
+      // 若之前是「待上线 / 待上映」追片，现在已采集到片源：交由 upgradePendingSource 判定是否已出正片
+      if (wasPendingForRelease) {
         await svc.upgradePendingSource(
           video: video,
           bestLine: fastestLine,

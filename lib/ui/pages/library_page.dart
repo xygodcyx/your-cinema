@@ -857,20 +857,24 @@ class _LibraryPageState extends State<LibraryPage> {
       );
     }
 
-    final filtered = subscriptions
-        .where(
-          (s) => LibraryFilter.matches(_filterQuery, [
-            s.videoTitle,
-            s.sourceName,
-            s.remarks,
-            s.lastEpisodeTitle,
-          ]),
-        )
-        .toList();
-
     final groupByKey = {
       for (final g in downloadGroups) g.groupKey: g,
     };
+
+    final filtered = subscriptions.where((s) {
+      final labelState = FollowingLabelState.fromRule(
+        s,
+        downloadGroup: groupByKey[s.groupKey],
+      );
+      return LibraryFilter.matches(_filterQuery, [
+        s.videoTitle,
+        s.sourceName,
+        s.remarks,
+        s.lastEpisodeTitle,
+        labelState.statusLabel,
+        labelState.metaText,
+      ]);
+    }).toList();
 
     return Column(
       children: [
@@ -904,31 +908,24 @@ class _LibraryPageState extends State<LibraryPage> {
                     separatorBuilder: (_, _) => const SizedBox(height: 8),
                     itemBuilder: (_, idx) {
                       final sub = filtered[idx];
-                      final isActive = sub.enabled && !sub.completed;
                       final dlGroup = groupByKey[sub.groupKey];
                       final firstDone = dlGroup?.tasks
                           .where((t) => t.status == DownloadStatus.completed)
                           .firstOrNull;
-
-                      final isPendingSource = sub.sourceName.trim().isEmpty;
-                      final statusLabel = sub.completed
-                          ? '已完结'
-                          : (!sub.enabled
-                              ? '已暂停'
-                              : (isPendingSource ? '待上线' : '追片中'));
-                      final cleanLatestEp = DownloadManager
-                          .cleanDisplayEpisodeName(sub.lastEpisodeTitle);
-                      final metaParts = <String>[
-                        if (isPendingSource)
-                          '等待片源'
-                        else if (cleanLatestEp.isNotEmpty)
-                          '最新 $cleanLatestEp'
-                        else if (sub.remarks.isNotEmpty)
-                          sub.remarks,
-                        if (sub.sourceName.isNotEmpty) sub.sourceName,
-                        if (dlGroup != null && dlGroup.completedCount > 0)
-                          '已下 ${dlGroup.completedCount} 集',
-                      ];
+                      final labelState = FollowingLabelState.fromRule(
+                        sub,
+                        downloadGroup: dlGroup,
+                      );
+                      final badgeBg = switch (labelState.tone) {
+                        FollowingLabelTone.active => cs.primaryContainer,
+                        FollowingLabelTone.pending => cs.secondaryContainer,
+                        FollowingLabelTone.neutral => cs.surfaceContainerHigh,
+                      };
+                      final badgeFg = switch (labelState.tone) {
+                        FollowingLabelTone.active => cs.onPrimaryContainer,
+                        FollowingLabelTone.pending => cs.onSecondaryContainer,
+                        FollowingLabelTone.neutral => cs.onSurfaceVariant,
+                      };
 
                       return Card(
                         clipBehavior: Clip.antiAlias,
@@ -970,18 +967,14 @@ class _LibraryPageState extends State<LibraryPage> {
                                               vertical: 2,
                                             ),
                                             decoration: BoxDecoration(
-                                              color: isActive
-                                                  ? cs.primaryContainer
-                                                  : cs.surfaceContainerHigh,
+                                              color: badgeBg,
                                               borderRadius:
                                                   BorderRadius.circular(5),
                                             ),
                                             child: Text(
-                                              statusLabel,
+                                              labelState.statusLabel,
                                               style: tt.labelSmall?.copyWith(
-                                                color: isActive
-                                                    ? cs.onPrimaryContainer
-                                                    : cs.onSurfaceVariant,
+                                                color: badgeFg,
                                                 fontSize: 10.5,
                                                 fontWeight: FontWeight.w600,
                                               ),
@@ -989,10 +982,10 @@ class _LibraryPageState extends State<LibraryPage> {
                                           ),
                                         ],
                                       ),
-                                      if (metaParts.isNotEmpty) ...[
+                                      if (labelState.metaParts.isNotEmpty) ...[
                                         const SizedBox(height: 4),
                                         Text(
-                                          metaParts.join('  '),
+                                          labelState.metaText,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: tt.bodySmall?.copyWith(
@@ -1022,7 +1015,7 @@ class _LibraryPageState extends State<LibraryPage> {
                                           const Spacer(),
                                           if (seriesSvc != null) ...[
                                             Switch(
-                                              value: isActive,
+                                              value: labelState.isActive,
                                               onChanged: (v) => seriesSvc
                                                   .setEnabled(sub.groupKey, v),
                                             ),

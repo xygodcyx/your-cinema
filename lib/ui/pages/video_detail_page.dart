@@ -713,8 +713,13 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       videoId: _video?.id,
     );
     final activeSub = seriesSvc?.ruleForGroup(groupKey);
-    final isAutoDownloadOn =
-        activeSub != null && activeSub.enabled && !activeSub.completed;
+    final isAutoDownloadOn = activeSub != null &&
+        activeSub.enabled &&
+        !activeSub.isEffectivelyCompleted;
+    final isTrailerOnly = SeriesAutoDownloadRule.isTrailerOnlyEpisodes(
+      episodes,
+      remarks: _video?.remarks ?? '',
+    );
     final isOngoingSeries = SeriesAutoDownloadRule.isOngoingSeries(
       remarks: _video?.remarks ?? '',
       typeName: _genres,
@@ -722,8 +727,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     );
     final showAutoDownloadWhenEmpty =
         !_hydrating && !_resolvingSources && _sources.isEmpty;
-    final showAutoDownloadBar =
-        _sources.isNotEmpty && (isOngoingSeries || activeSub != null);
+    final showAutoDownloadBar = _sources.isNotEmpty &&
+        (isOngoingSeries || isTrailerOnly || activeSub != null);
 
     return Scaffold(
       appBar: AppBar(
@@ -898,7 +903,9 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
               cs: cs,
               tt: tt,
               isOn: isAutoDownloadOn,
-              sourceName: activeSub?.sourceName ?? '',
+              statusLabel: isTrailerOnly
+                  ? '待上映'
+                  : (isAutoDownloadOn ? '待上线' : ''),
             ),
           ],
           if (_sources.isNotEmpty) ...[
@@ -991,7 +998,9 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                 cs: cs,
                 tt: tt,
                 isOn: isAutoDownloadOn,
-                sourceName: activeSub?.sourceName ?? '',
+                statusLabel: isTrailerOnly
+                    ? '待上映'
+                    : (isAutoDownloadOn ? activeSub.sourceName : ''),
               ),
             ],
           ],
@@ -1030,7 +1039,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     required ColorScheme cs,
     required TextTheme tt,
     required bool isOn,
-    required String sourceName,
+    required String statusLabel,
   }) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -1058,9 +1067,9 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
               style: tt.labelLarge?.copyWith(fontWeight: FontWeight.w600),
             ),
           ),
-          if (isOn && sourceName.isNotEmpty) ...[
+          if (statusLabel.isNotEmpty) ...[
             Text(
-              sourceName,
+              statusLabel,
               style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
             ),
             const SizedBox(width: 6),
@@ -1145,13 +1154,18 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       videoId: _video?.id,
     );
     final seriesSvc = context.read<SeriesAutoDownloadService?>();
+    final isTrailerOnly = SeriesAutoDownloadRule.isTrailerOnlyEpisodes(
+      episodes,
+      remarks: _video?.remarks ?? '',
+    );
     final isOngoing = SeriesAutoDownloadRule.isOngoingSeries(
       remarks: _video?.remarks ?? '',
       typeName: _genres,
       episodeCount: episodes.length,
     );
     var autoDownloadOn = seriesSvc?.isActiveForGroup(groupKey) ?? false;
-    final showAutoToggle = seriesSvc != null && (isOngoing || autoDownloadOn);
+    final showAutoToggle =
+        seriesSvc != null && (isOngoing || isTrailerOnly || autoDownloadOn);
 
     showModalBottomSheet<void>(
       context: context,

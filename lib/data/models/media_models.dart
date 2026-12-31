@@ -341,6 +341,144 @@ class SeriesAutoDownloadRule {
   static final RegExp _episodeNumRegex = RegExp(
     r'(?:第\s*)?0*(\d+)\s*(?:[集话期話]|$)',
   );
+  static final RegExp _episodeWithStorySubtitleRegex = RegExp(
+    r'^(?:第\s*\d+\s*[集话期話]|(?:ep|e)\s*\d+)\s+(.+)$',
+    caseSensitive: false,
+  );
+  static final RegExp _prefixedTrailerRegex = RegExp(
+    r'^(?:第\s*\d+\s*[集话期話]|(?:ep|e)\s*\d+|下集)\s*[-:：\s]*(?:先导|终极|定档|首支|首曝|官方|正式|国际版?|中字|高清|超清|抢先|正片|HD|TC|BD|4K|1080P)?\s*(?:预告片?|抢先看|花絮|片花|先导片?|特辑|宣传片|彩蛋|pv\s*\d*|cm\s*\d*|trailer|teaser|preview)\s*(?:\d+|[a-z])?$',
+    caseSensitive: false,
+  );
+  static final RegExp _standaloneTrailerKeywordRegex = RegExp(
+    r'(?:预告片?|先导片|先导预告|先导特辑|片花|花絮|宣传片|宣发片|制作特辑|终极特辑|特辑|抢先看|彩蛋|\bpv\s*\d*\b|\bcm\s*\d*\b|\btrailer\b|\bteaser\b|\bpreview\b)',
+    caseSensitive: false,
+  );
+  static final RegExp _purePrecursorRegex = RegExp(r'^先导\s*\d*$');
+  static final RegExp _upcomingRemarksRegex = RegExp(
+    r'(?:待上映|未上映|即将上映|暂未上映|待播|未播)',
+  );
+  static final RegExp _cleanSourceTagRemarksRegex = RegExp(
+    r'^(?:tc|ts|hd|bd|cam|hc|scr|dvd|4k|2k|1080p|720p|480p|蓝光|超清|高清|标清|抢先版?|枪版|正片|中字|国语|粤语|英语|未删减|原盘|hd中字|bd中字|tc中字|tc国语|hd国语|bd国语|国语中字|中英双字|双语|m3u8|[a-z]{1,6}\d*)$',
+    caseSensitive: false,
+  );
+
+  /// 判断单条剧集/播放项标题是否为预告片、花絮、先导片或 PV 等非正片内容
+  static bool isTrailerEpisodeTitle(String title) {
+    final t = title.trim();
+    if (t.isEmpty) return false;
+    if (_prefixedTrailerRegex.hasMatch(t)) return true;
+
+    // 避免误伤「第01集 命运的预告」这类带正常剧情副标题的正片分集
+    final storyMatch = _episodeWithStorySubtitleRegex.firstMatch(t);
+    if (storyMatch != null) {
+      final sub = storyMatch.group(1)!.trim();
+      return _prefixedTrailerRegex.hasMatch('下集$sub');
+    }
+
+    if (_purePrecursorRegex.hasMatch(t)) return true;
+    return _standaloneTrailerKeywordRegex.hasMatch(t);
+  }
+
+  /// 判断影片备注是否表明「仅预告 / 待上映」
+  static bool isTrailerOnlyRemarks(String remarks) {
+    final r = remarks.trim();
+    if (r.isEmpty) return false;
+    if (_upcomingRemarksRegex.hasMatch(r)) return true;
+    if (_ongoingKeywordRegex.hasMatch(r)) return false;
+    if (isCompletedRemarks(r)) return false;
+    if (_singleEpRemarksRegex.hasMatch(r)) return false;
+    return isTrailerEpisodeTitle(r);
+  }
+
+  /// 判断一组播放列表是否仅包含预告片（或单条占位条目但备注明确标为预告/待上映）
+  static bool isTrailerOnlyEpisodes(
+    List<EpisodeItem> episodes, {
+    String remarks = '',
+  }) {
+    if (episodes.isEmpty) return isTrailerOnlyRemarks(remarks);
+    if (episodes.every((e) => isTrailerEpisodeTitle(e.title))) return true;
+    if (episodes.length == 1 && isTrailerOnlyRemarks(remarks)) return true;
+    return false;
+  }
+
+  /// 过滤出非预告片的正片/正剧条目
+  static List<EpisodeItem> filterNonTrailerEpisodes(
+    List<EpisodeItem> episodes, {
+    String remarks = '',
+  }) {
+    if (isTrailerOnlyEpisodes(episodes, remarks: remarks)) return const [];
+    return [
+      for (final e in episodes)
+        if (!isTrailerEpisodeTitle(e.title)) e,
+    ];
+  }
+
+  /// 是否暂无已绑定片源
+  bool get isPendingSource => sourceName.trim().isEmpty;
+
+  /// 是否仅包含预告片（尚未上映/无正片）
+  bool get isTrailerOnly {
+    final nonEmptyKnown = knownEpisodeTitles
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (nonEmptyKnown.isNotEmpty) {
+      if (nonEmptyKnown.every(isTrailerEpisodeTitle)) return true;
+      if (nonEmptyKnown.length == 1 && isTrailerOnlyRemarks(remarks)) {
+        return true;
+      }
+      return false;
+    }
+    if (lastEpisodeTitle.trim().isNotEmpty) {
+      if (isTrailerEpisodeTitle(lastEpisodeTitle)) return true;
+      if (lastEpisodeCount <= 1 && isTrailerOnlyRemarks(remarks)) {
+        return true;
+      }
+      return false;
+    }
+    return isTrailerOnlyRemarks(remarks);
+  }
+
+  /// 实际完结态（仅预告片条目绝不视为已完结，兼容旧库残留数据自愈）
+  bool get isEffectivelyCompleted => completed && !isTrailerOnly;
+
+  /// 最新一集真实正片集名（跳过末尾预告/花絮）
+  String get latestRealEpisodeTitle {
+    if (isTrailerOnly) return '';
+    for (var i = knownEpisodeTitles.length - 1; i >= 0; i--) {
+      final t = knownEpisodeTitles[i].trim();
+      if (t.isNotEmpty && !isTrailerEpisodeTitle(t)) return t;
+    }
+    final fallback = lastEpisodeTitle.trim();
+    if (fallback.isNotEmpty && !isTrailerEpisodeTitle(fallback)) {
+      return fallback;
+    }
+    return '';
+  }
+
+  /// 真实正片集数（排除预告/花絮）
+  int get realEpisodeCount {
+    if (isTrailerOnly) return 0;
+    if (knownEpisodeTitles.isNotEmpty) {
+      return knownEpisodeTitles
+          .where((e) => e.trim().isNotEmpty && !isTrailerEpisodeTitle(e))
+          .length;
+    }
+    return lastEpisodeCount;
+  }
+
+  /// 判断单条备注是否适合展示（剔除 TC / HD中字 / 正片 / 待上线 / 预告 等噪音或重复状态词）
+  static String cleanDisplayRemarks(String remarks) {
+    final r = remarks.trim();
+    if (r.isEmpty) return '';
+    if (r == '待上线' || r == '待上映' || isTrailerOnlyRemarks(r)) return '';
+    if (_cleanSourceTagRemarksRegex.hasMatch(r)) return '';
+    if (!RegExp(r'[集话期話全共更连完]').hasMatch(r) &&
+        _movieQualityRemarksRegex.hasMatch(r)) {
+      return '';
+    }
+    return r;
+  }
 
   /// 判断当前备注是否已明确完结
   static bool isCompletedRemarks(String remarks) {
@@ -360,6 +498,7 @@ class SeriesAutoDownloadRule {
     final r = remarks.trim();
     final t = typeName.trim();
     if (isCompletedRemarks(r)) return false;
+    if (isTrailerOnlyRemarks(r)) return false;
     if (_ongoingKeywordRegex.hasMatch(r)) return true;
     if (_singleEpRemarksRegex.hasMatch(r)) return true;
     if (episodeCount >= 2) {
@@ -397,30 +536,40 @@ class SeriesAutoDownloadRule {
     return m != null ? int.tryParse(m.group(1)!) : null;
   }
 
-  /// 对比最新远端剧集列表与已记录剧集，仅返回真正新增的最新集
+  /// 对比最新远端剧集列表与已记录剧集，仅返回真正新增的最新正片集（自动过滤预告/花絮）
   static List<EpisodeItem> detectNewEpisodes({
     required List<EpisodeItem> latestEpisodes,
     required List<String> knownTitles,
     required int lastEpisodeCount,
   }) {
     if (latestEpisodes.isEmpty) return const [];
-    final knownIds = knownTitles
+
+    // 仅统计已记录的真实正片集，避免先前记录的「预告」「第3集预告」阻断真正的正片入列
+    final knownRealTitles = knownTitles
+        .map((k) => k.trim())
+        .where((k) => k.isNotEmpty && !isTrailerEpisodeTitle(k))
+        .toList();
+    final knownIds = knownRealTitles
         .map(normalizeEpisodeIdentity)
         .where((s) => s.isNotEmpty)
         .toSet();
 
     var maxKnownNum = 0;
-    for (final k in knownTitles) {
+    for (final k in knownRealTitles) {
       final n = extractEpisodeNumber(k);
       if (n != null && n > maxKnownNum) maxKnownNum = n;
     }
-    if (maxKnownNum == 0 && lastEpisodeCount > 0) {
-      maxKnownNum = lastEpisodeCount;
+    final effectiveLastCount =
+        knownTitles.isNotEmpty ? knownRealTitles.length : lastEpisodeCount;
+    if (maxKnownNum == 0 && effectiveLastCount > 0) {
+      maxKnownNum = effectiveLastCount;
     }
 
     final result = <EpisodeItem>[];
-    for (var i = 0; i < latestEpisodes.length; i++) {
-      final ep = latestEpisodes[i];
+    var realIdx = 0;
+    for (final ep in latestEpisodes) {
+      if (isTrailerEpisodeTitle(ep.title)) continue;
+      final currentRealIdx = realIdx++;
       final id = normalizeEpisodeIdentity(ep.title);
       if (id.isNotEmpty && knownIds.contains(id)) continue;
 
@@ -429,7 +578,7 @@ class SeriesAutoDownloadRule {
         if (epNum > maxKnownNum) {
           result.add(ep);
         }
-      } else if (i >= lastEpisodeCount) {
+      } else if (currentRealIdx >= effectiveLastCount) {
         result.add(ep);
       }
     }
