@@ -4,8 +4,8 @@
 
 | 脚本 | 用途 |
 |---|---|
-| `scripts/release.sh` | macOS / Linux 本地打包，或 `--version X.Y.Z --publish` 升版提交并推 tag 触发三端云端发版 |
-| `scripts/release.ps1` | Windows 本地打包或 `-Version X.Y.Z -Publish` 发版 |
+| `scripts/release.sh` | macOS / Linux 发布脚本：`--patch` 推送三端热更新补丁；`--version X.Y.Z --publish` 仅在原生/插件改动时发布新底座包 |
+| `scripts/release.ps1` | Windows 发布脚本：`-Patch` 推热更新补丁；`-Version X.Y.Z -Publish` 发整包底座 |
 | `scripts/generate_release_notes.sh [tag]` | 生成「上一 `v*` Release Tag → 当前 Release」之间的全部非合并 commit 更新日志 |
 | `scripts/setup_android_signing.sh` | 生成本地正式 Android 签名密钥（gitignored），支持 `--print-secrets`、`--copy-base64`、`--fingerprint` |
 | `tools/fetch_curated_charts.py` | 重新拉取真实榜单快照写入 `assets/data/curated_charts.json` |
@@ -32,9 +32,15 @@
 - 仅在 `main` 推送/PR 且非文档/脚本/`chore(release):` 提交时触发。
 - 配置 `concurrency: cancel-in-progress: true`，只跑 `flutter pub get` + `flutter analyze` + `flutter test`（约 45 秒），不做全量 APK 编译。
 
-### 多端发版（`.github/workflows/release.yml`）
-- 触发方式：推送 `v*` tag（三端全打），或手动 `workflow_dispatch` 指定 `targets`（`all` / `android` / `macos` / `windows`）按需单端发布以节省 macOS（10x）与 Windows（2x）额度。
-- **Android**：启用 `gradle/actions/setup-gradle@v4` 缓存，单次构建 `--split-per-abi --target-platform android-arm64,android-arm`（产出 `arm64-v8a` + `armeabi-v7a`）。
-- **macOS**：仅产出 `.dmg`（同时支持首次拖拽安装与端内静默挂载热更新）。
-- **Windows**：产出 `windows-x64.zip`（同时支持便携运行与端内等待 PID 覆盖重启热更新）。
+### 多端底座发版（`.github/workflows/release.yml`）
+- **仅在修改原生代码（`android/`、`macos/`、`windows/`）、新增原生插件或升级 Flutter 版本时使用**（推送 `v*` tag，或手动 `workflow_dispatch` 指定 `targets`）。
+- 检测到 `SHOREBIRD_TOKEN` 与真实 `shorebird.yaml` 时自动通过 `shorebird release` 构建含热更新引擎的底座包：
+  - **Android**：`shorebird release android --artifact apk`（产出 `android-universal.apk`）；无 Shorebird 时回退 split-per-abi APK。
+  - **macOS**：同时产出 `.zip`（端内自动更新优先使用，免挂 DMG）与 `.dmg`（首次拖拽安装）。
+  - **Windows**：产出 `windows-x64.zip`（支持 UTF-16LE `-EncodedCommand` + 就绪握手防闪退覆盖重启）。
 - **Release 产物与日志**：`publish-release` 使用 `fetch-depth: 0` 调用 `scripts/generate_release_notes.sh` 生成两次 Release 间的完整 commit 日志作为 GitHub Release body，并附带 `SHA256SUMS.txt` 供端内更新器校验完整性。
+
+### 三端热更新补丁（`.github/workflows/hotfix.yml`）
+- **日常改动 Dart 代码（`lib/`）、UI、片源逻辑或 `assets/` 资源时默认走此通道**，不要升 `pubspec.yaml` 版本号，也不要运行 `--publish`。
+- 触发方式：提交代码后执行 `./scripts/release.sh --patch`（或 `.\scripts\release.ps1 -Patch`），推送 `patch-*` tag 触发三端 `shorebird patch --track=stable`，为当前底座版本静默下发增量补丁。
+- 注意：`--publish` 与 `--patch` 二选一，绝不要在刚推完 `vX.Y.Z` 底座包时连着推 `--patch`（底座包尚未构建完成且本身已包含最新代码）。

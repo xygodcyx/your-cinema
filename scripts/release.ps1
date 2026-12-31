@@ -41,12 +41,23 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 Write-Host "[release] 版本: $rawVersion ($tagName)"
 Write-Host "[release] 输出目录: $outDir"
 
+if ($Patch -and $Publish) {
+  throw "-Publish（整包底座）与 -Patch（热更新补丁）二选一，不可同时使用"
+}
+
 if ($Patch) {
+  if ($Version -ne "") {
+    throw "热更新补丁不要传 -Version，直接基于当前底座 $rawVersion 运行 -Patch"
+  }
   if (-not (Test-Path "shorebird.yaml") -or ((Get-Content "shorebird.yaml" -Raw) -match "REPLACE_WITH_SHOREBIRD_APP_ID")) {
     throw "shorebird.yaml 尚未配置真实 app_id，请先执行 shorebird login && shorebird init --force"
   }
   if (git status --porcelain) {
     throw "检测到未提交改动，请先提交后再发布热更新补丁"
+  }
+  $headTags = @(git tag --points-at HEAD)
+  if ($headTags -contains $tagName) {
+    throw "当前提交已是底座版本 $tagName，无需重复推热更新补丁；请等有新的 Dart/资源提交后再运行 -Patch"
   }
   $patchTag = "patch-$tagName-$(Get-Date -Format 'yyyyMMddHHmmss')"
   git push

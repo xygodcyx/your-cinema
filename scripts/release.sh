@@ -147,13 +147,26 @@ detect_android_env
 echo "[release] 版本: ${RAW_VERSION} (${TAG_NAME})"
 echo "[release] 输出目录: ${OUT_DIR}"
 
+if [[ "$PUBLISH_PATCH" == true && "$PUBLISH_TAG" == true ]]; then
+  echo "[release] --publish（整包底座）与 --patch（热更新补丁）二选一，不可同时使用。" >&2
+  exit 1
+fi
+
 if [[ "$PUBLISH_PATCH" == true ]]; then
+  if [[ -n "$NEW_VERSION" ]]; then
+    echo "[hotfix] 热更新补丁不要修改版本号（请去掉 --version，直接基于当前底座 ${RAW_VERSION} 推送 --patch）。" >&2
+    exit 1
+  fi
   if [[ ! -f shorebird.yaml ]] || grep -q "REPLACE_WITH_SHOREBIRD_APP_ID" shorebird.yaml; then
     echo "[hotfix] shorebird.yaml 尚未初始化真实 app_id，请先运行 shorebird login && shorebird init --force" >&2
     exit 1
   fi
   if [[ -n "$(git status --porcelain)" ]]; then
     echo "[hotfix] 检测到未提交改动，请先提交并推送后再发布热更新补丁。" >&2
+    exit 1
+  fi
+  if git tag --points-at HEAD | grep -qx "$TAG_NAME"; then
+    echo "[hotfix] 当前提交已是底座版本 ${TAG_NAME}，无需重复推热更新补丁；请等之后有新的 Dart/资源提交时再运行 --patch。" >&2
     exit 1
   fi
   PATCH_TAG="patch-${TAG_NAME}-$(date +%Y%m%d%H%M%S)"
