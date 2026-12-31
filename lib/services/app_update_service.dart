@@ -254,6 +254,7 @@ class AppUpdateService extends ChangeNotifier {
   String? _downloadedFilePath;
   String? _downloadedVersion;
   bool _waitingInstallPermission = false;
+  bool _restarting = false;
   String _errorMessage = '';
 
   Timer? _startupTimer;
@@ -268,6 +269,7 @@ class AppUpdateService extends ChangeNotifier {
   int get downloadedBytes => _downloadedBytes;
   int get totalBytes => _totalBytes;
   bool get waitingInstallPermission => _waitingInstallPermission;
+  bool get restarting => _restarting;
   String get errorMessage => _errorMessage;
   Stream<AppReleaseInfo> get autoUpdateAvailable =>
       _autoPromptController.stream;
@@ -570,8 +572,16 @@ class AppUpdateService extends ChangeNotifier {
       notifyListeners();
       return (ok: false, status: res, error: _errorMessage);
     }
+    if (res == 'restarting') {
+      _waitingInstallPermission = false;
+      _restarting = true;
+      _errorMessage = '';
+      notifyListeners();
+      return (ok: true, status: res, error: null);
+    }
     if (res == 'started') {
       _waitingInstallPermission = false;
+      _restarting = false;
       _errorMessage = '';
       notifyListeners();
       return (ok: true, status: res, error: null);

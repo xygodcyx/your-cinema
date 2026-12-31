@@ -206,13 +206,17 @@ class NativeBridge {
           final escapedZip = filePath.replaceAll("'", "''");
           final escapedDir = appDir.replaceAll("'", "''");
           final escapedExe = exePath.replaceAll("'", "''");
+          final escapedScript = scriptPath.replaceAll("'", "''");
+          final currentPid = pid;
           final script = '''
-Start-Sleep -Seconds 2
+Wait-Process -Id $currentPid -Timeout 15 -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 400
 \$stage = Join-Path \$env:TEMP ("yc_upd_" + [guid]::NewGuid().ToString("N"))
 Expand-Archive -Path '$escapedZip' -DestinationPath \$stage -Force
 Copy-Item -Path (Join-Path \$stage '*') -Destination '$escapedDir' -Recurse -Force
 Remove-Item -Path \$stage -Recurse -Force -ErrorAction SilentlyContinue
 Start-Process -FilePath '$escapedExe'
+Remove-Item -Path '$escapedScript' -Force -ErrorAction SilentlyContinue
 ''';
           await File(scriptPath).writeAsString(script);
           await Process.start(
@@ -229,10 +233,10 @@ Start-Process -FilePath '$escapedExe'
             mode: ProcessStartMode.detached,
           );
           Future<void>.delayed(
-            const Duration(milliseconds: 400),
+            const Duration(milliseconds: 350),
             () => exit(0),
           );
-          return 'started';
+          return 'restarting';
         }
       }
 
@@ -245,6 +249,16 @@ Start-Process -FilePath '$escapedExe'
     } catch (_) {
       return 'failed';
     }
+  }
+
+  /// 切换桌面端原生窗口全屏（macOS）
+  static Future<void> setDesktopFullscreen(bool enabled) async {
+    if (!Platform.isMacOS) return;
+    try {
+      await _channel.invokeMethod<bool>('setFullscreen', {
+        'enabled': enabled,
+      });
+    } catch (_) {}
   }
 
   /// 调用系统默认浏览器打开外部链接

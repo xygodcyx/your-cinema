@@ -23,10 +23,27 @@ class UpdateDialog extends StatelessWidget {
     if (_showing) return;
     _showing = true;
     try {
-      await showDialog<void>(
+      await showGeneralDialog<void>(
         context: context,
         barrierDismissible: false,
-        builder: (_) => UpdateDialog(allowIgnore: allowIgnore),
+        barrierLabel: '更新提示',
+        barrierColor: Colors.black54,
+        transitionDuration: const Duration(milliseconds: 200),
+        pageBuilder: (_, _, _) => UpdateDialog(allowIgnore: allowIgnore),
+        transitionBuilder: (_, anim, _, child) {
+          final curved = CurvedAnimation(
+            parent: anim,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          );
+          return FadeTransition(
+            opacity: curved,
+            child: ScaleTransition(
+              scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
+              child: child,
+            ),
+          );
+        },
       );
     } finally {
       _showing = false;
@@ -171,14 +188,18 @@ class UpdateDialog extends StatelessWidget {
                 FilledButton(
                   onPressed: () async {
                     final res = await svc.downloadAndInstall();
-                    if (res.ok && context.mounted) {
+                    if (res.ok &&
+                        res.status != 'restarting' &&
+                        context.mounted) {
                       Navigator.of(context).pop();
                     }
                   },
                   child: Text(
-                    hasReady
-                        ? (svc.waitingInstallPermission ? '继续安装' : '立即安装')
-                        : (asset != null ? '立即更新' : '前往下载'),
+                    svc.restarting
+                        ? '重启更新中'
+                        : (hasReady
+                            ? (svc.waitingInstallPermission ? '继续安装' : '立即安装')
+                            : (asset != null ? '立即更新' : '前往下载')),
                   ),
                 ),
               ],
