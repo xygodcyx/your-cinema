@@ -1588,17 +1588,19 @@ class _LibraryPageState extends State<LibraryPage> {
       child: Column(
         children: [
           InkWell(
-            onTap: isMulti
-                ? () {
-                    setState(() {
-                      if (expanded) {
-                        _expandedDownloadGroups.remove(group.groupKey);
-                      } else {
-                        _expandedDownloadGroups.add(group.groupKey);
+            onTap: firstCompleted != null
+                ? () => _playOfflineGroup(group, firstCompleted)
+                : (isMulti
+                    ? () {
+                        setState(() {
+                          if (expanded) {
+                            _expandedDownloadGroups.remove(group.groupKey);
+                          } else {
+                            _expandedDownloadGroups.add(group.groupKey);
+                          }
+                        });
                       }
-                    });
-                  }
-                : null,
+                    : null),
             child: Padding(
               padding: const EdgeInsets.all(10),
               child: Row(
@@ -1811,9 +1813,12 @@ class _LibraryPageState extends State<LibraryPage> {
                 final isDone = t.status == DownloadStatus.completed;
                 final isRunning = t.status == DownloadStatus.downloading ||
                     t.status == DownloadStatus.queued;
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Row(
+                return InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: isDone ? () => _playOfflineGroup(group, t) : null,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
                     children: [
                       SizedBox(
                         width: 72,
@@ -1877,6 +1882,7 @@ class _LibraryPageState extends State<LibraryPage> {
                       ),
                     ],
                   ),
+                ),
                 );
               },
             ),
