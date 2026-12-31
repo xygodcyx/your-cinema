@@ -9,6 +9,17 @@ class AppSnackBar {
   static String _activeSignature = '';
   static int _shownAtMs = 0;
 
+  /// 时钟回调（默认读取系统毫秒时间戳，测试可注入确定性时钟）
+  static int Function() clockMs = () => DateTime.now().millisecondsSinceEpoch;
+
+  /// 重置全局静态引用（供测试或根路由重建时清理）
+  static void reset() {
+    _activeContentKey = null;
+    _activeMessenger = null;
+    _activeSignature = '';
+    _shownAtMs = 0;
+  }
+
   static void show(
     BuildContext context,
     String message, {
@@ -34,11 +45,13 @@ class AppSnackBar {
     VoidCallback? onAction,
     Duration duration = const Duration(seconds: 3),
   }) {
-    if (messenger == null) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
+    if (messenger == null || !messenger.mounted) return;
+    final now = clockMs();
     final sig = '${message.trim()}|${actionLabel ?? ''}';
     // 同一提示正在展示且未过短窗口时直接去重，不重复闪烁重弹
     if (_activeContentKey != null &&
+        _activeMessenger != null &&
+        _activeMessenger!.mounted &&
         _activeSignature == sig &&
         now - _shownAtMs < 1500) {
       return;
@@ -74,7 +87,9 @@ class AppSnackBar {
     _activeContentKey = null;
     _activeMessenger = null;
     _activeSignature = '';
-    messenger?.removeCurrentSnackBar();
+    if (messenger != null && messenger.mounted) {
+      messenger.removeCurrentSnackBar();
+    }
   }
 
   /// 供应用根部 `Listener` 调用：点击提示条区域之外立即移除提示
@@ -82,7 +97,11 @@ class AppSnackBar {
     final messenger = _activeMessenger;
     final contentKey = _activeContentKey;
     if (messenger == null || contentKey == null) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
+    if (!messenger.mounted) {
+      reset();
+      return;
+    }
+    final now = clockMs();
     if (now - _shownAtMs < 120) return;
 
     final ctx = contentKey.currentContext;

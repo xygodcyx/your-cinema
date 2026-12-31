@@ -210,6 +210,7 @@ class AppUpdateService extends ChangeNotifier {
     this.owner = kGithubOwner,
     this.repo = kGithubRepo,
     this.autoCheckCooldown = const Duration(hours: 6),
+    this.platformOverride,
     String? apiBaseUrl,
   })  : _ownsDio = dio == null,
         _dio = dio ??
@@ -230,6 +231,7 @@ class AppUpdateService extends ChangeNotifier {
   final String owner;
   final String repo;
   final Duration autoCheckCooldown;
+  final String? platformOverride;
   final String _apiBaseUrl;
 
   final StreamController<AppReleaseInfo> _autoPromptController =
@@ -296,6 +298,9 @@ class AppUpdateService extends ChangeNotifier {
   }
 
   String _currentPlatformName() {
+    if (platformOverride != null && platformOverride!.trim().isNotEmpty) {
+      return platformOverride!.trim().toLowerCase();
+    }
     if (Platform.isAndroid) return 'android';
     if (Platform.isMacOS) return 'macos';
     if (Platform.isWindows) return 'windows';

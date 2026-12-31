@@ -114,6 +114,19 @@ void main() {
   });
 
   group('AppSnackBar 新提示立即覆盖旧提示', () {
+    var fakeNowMs = 10000;
+
+    setUp(() {
+      fakeNowMs = 10000;
+      AppSnackBar.reset();
+      AppSnackBar.clockMs = () => fakeNowMs;
+    });
+
+    tearDown(() {
+      AppSnackBar.reset();
+      AppSnackBar.clockMs = () => DateTime.now().millisecondsSinceEpoch;
+    });
+
     testWidgets('连续弹出两条提示时，新提示立即替换旧提示不排队等待', (tester) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -183,23 +196,54 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已加入下载 肖申克的救赎'), findsOneWidget);
 
-      // 等过防误触窗口后点击顶部空白处，应立即消失
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 140)),
-      );
+      // 推进过防误触窗口后点击顶部空白处，应立即消失
+      fakeNowMs += 200;
       await tester.tapAt(const Offset(40, 40));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(find.text('已加入下载 肖申克的救赎'), findsNothing);
 
       // 重新弹出后点击提示条内的「去查看」按钮，应正常触发回调
       await tester.tap(find.text('弹出'));
       await tester.pumpAndSettle();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 140)),
-      );
+      fakeNowMs += 200;
       await tester.tap(find.text('去查看'));
       await tester.pumpAndSettle();
       expect(actionClicked, isTrue);
+    });
+
+    testWidgets('前一个 ScaffoldMessenger 销毁后再次触发全局点击不会抛异常', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => TextButton(
+                onPressed: () => AppSnackBar.show(ctx, '旧页面提示'),
+                child: const Text('弹出'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('弹出'));
+      await tester.pumpAndSettle();
+
+      // 卸载旧树，模拟跨页或跨测试销毁旧 ScaffoldMessenger
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (_, child) => Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: AppSnackBar.handleGlobalPointerDown,
+            child: child ?? const SizedBox.shrink(),
+          ),
+          home: const Scaffold(body: SizedBox.expand()),
+        ),
+      );
+      fakeNowMs += 500;
+      await tester.tapAt(const Offset(50, 50));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
     });
   });
 }

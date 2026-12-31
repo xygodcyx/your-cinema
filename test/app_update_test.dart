@@ -230,6 +230,7 @@ void main() {
 
           svc = AppUpdateService(
             apiBaseUrl: 'http://127.0.0.1:${server.port}',
+            platformOverride: 'macos',
           );
           await svc.init(scheduleStartupCheck: false);
           await svc.checkForUpdates(silent: false);
@@ -257,6 +258,65 @@ void main() {
       expect(find.text('忽略此版'), findsOneWidget);
       expect(find.text('稍后'), findsOneWidget);
       expect(find.text('立即更新'), findsOneWidget);
+    });
+
+    testWidgets('无当前平台安装包时 UpdateDialog 显示前往下载按钮', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      late AppUpdateService svc;
+
+      await tester.runAsync(() async {
+        await HttpOverrides.runWithHttpOverrides(() async {
+          final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          server.listen((req) async {
+            req.response
+              ..statusCode = 200
+              ..headers.contentType = ContentType.json
+              ..write(
+                jsonEncode({
+                  'tag_name': 'v2.0.0',
+                  'name': 'Your Cinema v2.0.0',
+                  'body': '- feat: test',
+                  'html_url':
+                      'https://github.com/xygodcyx/your-cinema/releases/tag/v2.0.0',
+                  'published_at': '2026-12-31T08:00:00Z',
+                  'assets': [
+                    {
+                      'name': 'your-cinema-v2.0.0-macos.dmg',
+                      'browser_download_url':
+                          'http://127.0.0.1:${server.port}/dl/app.dmg',
+                      'size': 30000000,
+                    },
+                  ],
+                }),
+              );
+            await req.response.close();
+          });
+
+          svc = AppUpdateService(
+            apiBaseUrl: 'http://127.0.0.1:${server.port}',
+            platformOverride: 'linux',
+          );
+          await svc.init(scheduleStartupCheck: false);
+          await svc.checkForUpdates(silent: false);
+          await server.close(force: true);
+        }, _RealHttpOverrides());
+      });
+      addTearDown(svc.dispose);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: svc,
+          child: const MaterialApp(
+            home: Scaffold(
+              body: UpdateDialog(allowIgnore: false),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('前往下载'), findsOneWidget);
+      expect(find.text('忽略此版'), findsNothing);
     });
   });
 }
