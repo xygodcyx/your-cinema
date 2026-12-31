@@ -153,6 +153,11 @@ class _YourCinemaAppState extends State<YourCinemaApp>
           theme: AppTheme.light(),
           darkTheme: AppTheme.dark(),
           themeMode: themeCtrl.mode,
+          builder: (_, child) => Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: AppSnackBar.handleGlobalPointerDown,
+            child: child ?? const SizedBox.shrink(),
+          ),
           home: const HomeShell(),
         ),
       ),

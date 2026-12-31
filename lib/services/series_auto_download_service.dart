@@ -63,17 +63,20 @@ class SeriesAutoDownloadService extends ChangeNotifier {
   }) _notifySender;
 
   final Map<String, SeriesAutoDownloadRule> _rules = {};
+  final Set<String> _notifiedSignatures = {};
   final StreamController<SeriesUpdateNotice> _noticeController =
       StreamController<SeriesUpdateNotice>.broadcast();
 
   Timer? _pollTimer;
   Timer? _startupTimer;
   CancelToken? _activeCancelToken;
+  bool _initialized = false;
   bool _isChecking = false;
   int _checkDone = 0;
   int _checkTotal = 0;
   int _lastCheckAtMs = 0;
 
+  bool get initialized => _initialized;
   bool get isChecking => _isChecking;
   int get checkDone => _checkDone;
   int get checkTotal => _checkTotal;
@@ -105,6 +108,7 @@ class SeriesAutoDownloadService extends ChangeNotifier {
     _rules
       ..clear()
       ..addEntries(list.map((r) => MapEntry(r.groupKey, r)));
+    _initialized = true;
     notifyListeners();
     _syncPollTimer();
 
@@ -392,7 +396,8 @@ class SeriesAutoDownloadService extends ChangeNotifier {
         sourceName: rule.sourceName,
         sourceUrl: ep.url,
       );
-      if (res.accepted || res.alreadyExists) {
+      // 仅对真正新入列的集数发送更新通知，已在下载列表的不再重复提醒
+      if (res.accepted && !res.alreadyExists) {
         queuedTitles.add(ep.title);
       }
     }
@@ -421,26 +426,43 @@ class SeriesAutoDownloadService extends ChangeNotifier {
     notifyListeners();
 
     if (queuedTitles.isNotEmpty) {
-      final notice = SeriesUpdateNotice(
-        groupKey: rule.groupKey,
-        videoTitle: rule.videoTitle,
-        newEpisodeTitles: queuedTitles,
-      );
-      if (!_noticeController.isClosed) {
-        _noticeController.add(notice);
+      final sig = buildNotificationSignature(rule.groupKey, queuedTitles);
+      if (_notifiedSignatures.add(sig)) {
+        final notice = SeriesUpdateNotice(
+          groupKey: rule.groupKey,
+          videoTitle: rule.videoTitle,
+          newEpisodeTitles: queuedTitles,
+        );
+        if (!_noticeController.isClosed) {
+          _noticeController.add(notice);
+        }
+        unawaited(
+          _notifySender(
+            id: rule.groupKey.hashCode.abs() % 100000 + 1000,
+            title: '${rule.videoTitle} 更新了',
+            body: queuedTitles.length == 1
+                ? '${queuedTitles.first} 已开始自动下载'
+                : '新增 ${queuedTitles.length} 集（至 ${queuedTitles.last}），已开始自动下载',
+          ),
+        );
       }
-      unawaited(
-        _notifySender(
-          id: rule.groupKey.hashCode.abs() % 100000 + 1000,
-          title: '${rule.videoTitle} 更新了',
-          body: queuedTitles.length == 1
-              ? '${queuedTitles.first} 已开始自动下载'
-              : '新增 ${queuedTitles.length} 集（至 ${queuedTitles.last}），已开始自动下载',
-        ),
-      );
     }
 
     return queuedTitles.length;
+  }
+
+  /// 生成用于通知去重的稳定签名（归一化前导零集数，如 第03集 与 第3集 视为同一通知）
+  static String buildNotificationSignature(
+    String groupKey,
+    List<String> episodeTitles,
+  ) {
+    final normalized = episodeTitles
+        .map(SeriesAutoDownloadRule.normalizeEpisodeIdentity)
+        .where((s) => s.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+    return '$groupKey|${normalized.join(',')}';
   }
 
   static MacCmsVodRecord? _pickMatchingRecord(

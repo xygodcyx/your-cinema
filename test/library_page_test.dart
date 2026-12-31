@@ -151,5 +151,55 @@ void main() {
       expect(find.text('新提示'), findsOneWidget);
       expect(find.text('去查看'), findsOneWidget);
     });
+
+    testWidgets('点击空白处立即移除提示，点击去查看按钮仍正常触发', (tester) async {
+      var actionClicked = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (_, child) => Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: AppSnackBar.handleGlobalPointerDown,
+            child: child ?? const SizedBox.shrink(),
+          ),
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => Center(
+                child: TextButton(
+                  onPressed: () => AppSnackBar.show(
+                    ctx,
+                    '已加入下载 肖申克的救赎',
+                    actionLabel: '去查看',
+                    onAction: () => actionClicked = true,
+                  ),
+                  child: const Text('弹出'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('弹出'));
+      await tester.pumpAndSettle();
+      expect(find.text('已加入下载 肖申克的救赎'), findsOneWidget);
+
+      // 等过防误触窗口后点击顶部空白处，应立即消失
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 140)),
+      );
+      await tester.tapAt(const Offset(40, 40));
+      await tester.pump();
+      expect(find.text('已加入下载 肖申克的救赎'), findsNothing);
+
+      // 重新弹出后点击提示条内的「去查看」按钮，应正常触发回调
+      await tester.tap(find.text('弹出'));
+      await tester.pumpAndSettle();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 140)),
+      );
+      await tester.tap(find.text('去查看'));
+      await tester.pumpAndSettle();
+      expect(actionClicked, isTrue);
+    });
   });
 }

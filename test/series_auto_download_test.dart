@@ -172,9 +172,10 @@ void main() {
       expect(uri.queryParameters['ids'], '9981');
     });
 
-    test('NativeBridge 正确通过 MethodChannel 请求通知权限并发送通知', () async {
+    test('NativeBridge 正确通过 MethodChannel 请求通知权限、发送通知并自动去重', () async {
       const channel = MethodChannel('com.xygodcyx.your_cinema/native');
       final calls = <MethodCall>[];
+      NativeBridge.clearNotificationDedupCache();
 
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
@@ -184,6 +185,7 @@ void main() {
         return null;
       });
       addTearDown(() {
+        NativeBridge.clearNotificationDedupCache();
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(channel, null);
       });
@@ -197,12 +199,33 @@ void main() {
         ),
         isTrue,
       );
+      // 同一通知在冷却窗口内重复发送应被拦截去重
+      expect(
+        await NativeBridge.showLocalNotification(
+          id: 1001,
+          title: '哈利·波特与魔法石 更新了',
+          body: '第3集 已开始自动下载',
+        ),
+        isFalse,
+      );
 
       expect(calls.length, 2);
       expect(calls[0].method, 'requestNotificationPermission');
       expect(calls[1].method, 'showNotification');
       expect((calls[1].arguments as Map)['title'], '哈利·波特与魔法石 更新了');
       expect((calls[1].arguments as Map)['body'], '第3集 已开始自动下载');
+
+      // 追更通知签名应忽略集数前导零和顺序差异
+      expect(
+        SeriesAutoDownloadService.buildNotificationSignature(
+          'harrypotter',
+          ['第03集', '第04集'],
+        ),
+        SeriesAutoDownloadService.buildNotificationSignature(
+          'harrypotter',
+          ['第4集', '第3集'],
+        ),
+      );
     });
   });
 }

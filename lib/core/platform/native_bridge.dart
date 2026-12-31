@@ -94,12 +94,30 @@ class NativeBridge {
     }
   }
 
-  /// 发送本地系统通知（用于连载剧集更新自动下载提醒）
+  static final Map<String, int> _recentNotificationMs = {};
+
+  /// 清空内存通知去重记录（供测试使用）
+  static void clearNotificationDedupCache() => _recentNotificationMs.clear();
+
+  /// 发送本地系统通知（带同文案时间窗去重，避免重复弹出相同通知）
   static Future<bool> showLocalNotification({
     required int id,
     required String title,
     required String body,
+    Duration dedupWindow = const Duration(minutes: 10),
   }) async {
+    final key = '${title.trim()}|${body.trim()}';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = _recentNotificationMs[key];
+    if (last != null && now - last < dedupWindow.inMilliseconds) {
+      return false;
+    }
+    _recentNotificationMs[key] = now;
+    if (_recentNotificationMs.length > 64) {
+      final cutoff = now - dedupWindow.inMilliseconds;
+      _recentNotificationMs.removeWhere((_, ts) => ts < cutoff);
+    }
+
     try {
       final ok = await _channel.invokeMethod<bool>('showNotification', {
         'id': id,
