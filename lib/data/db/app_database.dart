@@ -1104,6 +1104,15 @@ class AppDatabase {
     return rows.map((r) => (r['keyword'] as String?) ?? '').toList();
   }
 
+  Future<void> deleteSearchHistoryItem(String keyword) async {
+    final db = await database;
+    await db.delete(
+      'search_history',
+      where: 'keyword = ?',
+      whereArgs: [keyword],
+    );
+  }
+
   Future<void> clearSearchHistory() async {
     final db = await database;
     await db.delete('search_history');

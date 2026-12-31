@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../../data/db/app_database.dart';
 import '../../services/background_chart_collector.dart';
+import '../../services/guess_you_like_service.dart';
 import '../../services/hot_search_service.dart';
 import '../../services/search_engine.dart';
 import '../widgets/video_meta_card.dart';
@@ -31,9 +32,11 @@ class _SearchPageState extends State<SearchPage> {
   Timer? _suggestDebounce;
 
   List<String> _history = const [];
+  List<GuessRecommendation> _guessItems = const [];
+  bool _refreshingGuess = false;
   HotSearchSnapshot? _hotSnapshot;
-  bool _loadingHot = false;
   List<String> _suggestions = const [];
+  GuessYouLikeService? _guessService;
 
   SearchProgressEvent? _result;
   bool _localOnly = false;
@@ -56,25 +59,44 @@ class _SearchPageState extends State<SearchPage> {
     });
   }
 
-  Future<void> _loadInitialData({bool refreshHot = false}) async {
+  Future<void> _loadInitialData() async {
     final engine = context.read<MultiSourceSearchEngine>();
-    if (refreshHot) setState(() => _loadingHot = true);
+    _guessService ??= GuessYouLikeService(searchIndex: engine.localIndex);
 
     final histFuture = AppDatabase.instance.getSearchHistory(limit: 10);
-    final hotFuture = engine.hotSearchService.fetchHotSearches(
-      forceRefresh: refreshHot,
-    );
+    final hotFuture = engine.hotSearchService.fetchHotSearches();
 
     final results = await Future.wait([histFuture, hotFuture]);
     final hist = results[0] as List<String>;
     final hot = results[1] as HotSearchSnapshot;
     engine.localIndex.boostHotKeywords(hot.items.map((e) => e.title).toList());
 
+    final guesses = await _guessService!.getRecommendations(
+      recentSearches: hist,
+    );
+
     if (!mounted) return;
     setState(() {
       _history = hist;
       _hotSnapshot = hot;
-      _loadingHot = false;
+      _guessItems = guesses;
+    });
+  }
+
+  Future<void> _refreshGuessYouLike() async {
+    if (_refreshingGuess) return;
+    final engine = context.read<MultiSourceSearchEngine>();
+    _guessService ??= GuessYouLikeService(searchIndex: engine.localIndex);
+    setState(() => _refreshingGuess = true);
+
+    final next = await _guessService!.getRecommendations(
+      recentSearches: _history,
+      nextBatch: true,
+    );
+    if (!mounted) return;
+    setState(() {
+      _guessItems = next;
+      _refreshingGuess = false;
     });
   }
 
@@ -237,6 +259,52 @@ class _SearchPageState extends State<SearchPage> {
       return hits.where((h) => h.isInLibrary).toList();
     }
     return hits.where((h) => h.sourceNames.contains(f)).toList();
+  }
+
+  Future<void> _deleteSingleHistory(String kw) async {
+    await AppDatabase.instance.deleteSearchHistoryItem(kw);
+    if (!mounted) return;
+    final nextHist = _history.where((e) => e != kw).toList();
+    setState(() => _history = nextHist);
+    if (_guessService != null) {
+      final guesses = await _guessService!.getRecommendations(
+        recentSearches: nextHist,
+      );
+      if (mounted) setState(() => _guessItems = guesses);
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已删除「$kw」')),
+    );
+  }
+
+  Future<void> _confirmClearHistory() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('清空最近搜索'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('清空'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await AppDatabase.instance.clearSearchHistory();
+    if (!mounted) return;
+    setState(() => _history = const []);
+    if (_guessService != null) {
+      final guesses = await _guessService!.getRecommendations(
+        recentSearches: const [],
+      );
+      if (mounted) setState(() => _guessItems = guesses);
+    }
   }
 
   @override
@@ -536,10 +604,7 @@ class _SearchPageState extends State<SearchPage> {
               const Spacer(),
               InkWell(
                 borderRadius: BorderRadius.circular(6),
-                onTap: () async {
-                  await AppDatabase.instance.clearSearchHistory();
-                  if (mounted) setState(() => _history = const []);
-                },
+                onTap: _confirmClearHistory,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 6,
@@ -565,6 +630,7 @@ class _SearchPageState extends State<SearchPage> {
                     child: InkWell(
                       borderRadius: BorderRadius.circular(14),
                       onTap: () => _runSearch(kw),
+                      onLongPress: () => _deleteSingleHistory(kw),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
@@ -593,7 +659,112 @@ class _SearchPageState extends State<SearchPage> {
                 )
                 .toList(),
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 16),
+        ],
+        if (_guessItems.isNotEmpty) ...[
+          Row(
+            children: [
+              Text(
+                '猜你想看',
+                style: tt.labelLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: cs.onSurface,
+                ),
+              ),
+              const Spacer(),
+              InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: _refreshingGuess ? null : _refreshGuessYouLike,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 3,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_refreshingGuess)
+                        const SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(strokeWidth: 1.6),
+                        )
+                      else
+                        Icon(
+                          Icons.refresh_rounded,
+                          size: 14,
+                          color: cs.primary,
+                        ),
+                      const SizedBox(width: 3),
+                      Text(
+                        '刷新',
+                        style: tt.labelSmall?.copyWith(
+                          color: cs.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              mainAxisExtent: 34,
+              crossAxisSpacing: 10,
+            ),
+            itemCount: _guessItems.length,
+            itemBuilder: (_, idx) {
+              final g = _guessItems[idx];
+              return InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () => _runSearch(g.title),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 5,
+                        height: 5,
+                        decoration: BoxDecoration(
+                          color: cs.primary.withValues(alpha: 0.7),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          g.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: tt.bodySmall?.copyWith(
+                            color: cs.onSurface,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      if (g.score.isNotEmpty) ...[
+                        const SizedBox(width: 4),
+                        Text(
+                          g.score,
+                          style: tt.labelSmall?.copyWith(
+                            color: cs.onSurfaceVariant,
+                            fontSize: 10.5,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 16),
         ],
         Row(
           children: [
@@ -611,39 +782,6 @@ class _SearchPageState extends State<SearchPage> {
                 style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
               ),
             ],
-            const Spacer(),
-            InkWell(
-              borderRadius: BorderRadius.circular(6),
-              onTap: _loadingHot ? null : () => _loadInitialData(refreshHot: true),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_loadingHot)
-                      const SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(strokeWidth: 1.6),
-                      )
-                    else
-                      Icon(
-                        Icons.refresh_rounded,
-                        size: 14,
-                        color: cs.primary,
-                      ),
-                    const SizedBox(width: 3),
-                    Text(
-                      '刷新',
-                      style: tt.labelSmall?.copyWith(
-                        color: cs.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
           ],
         ),
         const SizedBox(height: 8),
