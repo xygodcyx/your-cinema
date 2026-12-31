@@ -67,12 +67,21 @@ if ($targetList -contains "windows" -or $targetList -contains "win") {
 
 if ($targetList -contains "android") {
   Write-Host "[release] 开始打包 Android..."
-  flutter --no-version-check build apk --release --split-per-abi
-  flutter --no-version-check build apk --release
-  flutter --no-version-check build appbundle --release
-
   $apkDir = Join-Path $RootDir "build\app\outputs\flutter-apk"
   $aabPath = Join-Path $RootDir "build\app\outputs\bundle\release\app-release.aab"
+
+  flutter --no-version-check build apk --release --split-per-abi
+  flutter --no-version-check build apk --release
+
+  if (Test-Path $aabPath) { Remove-Item $aabPath -Force }
+  $prevPref = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  flutter --no-version-check build appbundle --release
+  $aabExit = $LASTEXITCODE
+  $ErrorActionPreference = $prevPref
+  if ($aabExit -ne 0 -and -not (Test-Path $aabPath)) {
+    throw "Android AAB 构建失败"
+  }
   if (Test-Path "$apkDir\app-arm64-v8a-release.apk") {
     Copy-Item "$apkDir\app-arm64-v8a-release.apk" "$outDir\your-cinema-$tagName-android-arm64-v8a.apk" -Force
   }

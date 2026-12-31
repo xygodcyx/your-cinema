@@ -189,12 +189,21 @@ BUILT_COUNT=0
 # ==================== 1. Android ====================
 if [[ "$BUILD_ANDROID" == true ]]; then
   echo "[release] 开始打包 Android (Release APK + Split-ABI + AAB)..."
-  flutter --no-version-check build apk --release --split-per-abi
-  flutter --no-version-check build apk --release
-  flutter --no-version-check build appbundle --release
-
   APK_DIR="$ROOT_DIR/build/app/outputs/flutter-apk"
   AAB_PATH="$ROOT_DIR/build/app/outputs/bundle/release/app-release.aab"
+
+  flutter --no-version-check build apk --release --split-per-abi
+  flutter --no-version-check build apk --release
+
+  rm -f "$AAB_PATH"
+  if ! flutter --no-version-check build appbundle --release; then
+    if [[ -s "$AAB_PATH" && ! -d "${ANDROID_HOME:-}/cmdline-tools" ]]; then
+      echo "[release] 提示：Gradle 已成功生成 AAB，但本机缺少 Android cmdline-tools 导致 Flutter 符号校验跳过，继续收集产物。"
+    else
+      echo "[release] Android AAB 构建失败" >&2
+      exit 1
+    fi
+  fi
 
   if [[ -f "$APK_DIR/app-arm64-v8a-release.apk" ]]; then
     cp "$APK_DIR/app-arm64-v8a-release.apk" "$OUT_DIR/your-cinema-${TAG_NAME}-android-arm64-v8a.apk"
