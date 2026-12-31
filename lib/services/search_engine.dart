@@ -184,6 +184,7 @@ class MultiSourceSearchEngine {
     String rawKeyword, {
     CancelToken? cancelToken,
     bool localOnly = false,
+    bool recordHistory = true,
   }) {
     final controller = StreamController<SearchProgressEvent>();
     final keyword = rawKeyword.trim();
@@ -202,7 +203,9 @@ class MultiSourceSearchEngine {
         return;
       }
 
-      unawaited(_db.addSearchHistory(keyword));
+      if (recordHistory) {
+        unawaited(_db.addSearchHistory(keyword));
+      }
 
       final mergedByKey = <String, _MutableHit>{};
       final normQuery = TextNormalizer.normalize(keyword);
@@ -502,6 +505,217 @@ class MultiSourceSearchEngine {
     return sortedSnapshot();
   }
 
+  static final RegExp _fourDigitYearRegex = RegExp(r'(19|20)\d{2}');
+  static final RegExp _installmentNumRegex = RegExp(
+    r'(?:第\s*([0-9一二三四五六七八九十]+)\s*[季部集]|([0-9]+)$|\s+(II|III|IV|V|VI)$)',
+    caseSensitive: false,
+  );
+
+  static int? _extractYearInt(String primary, [String fallback = '']) {
+    final m1 = _fourDigitYearRegex.firstMatch(primary);
+    if (m1 != null) return int.tryParse(m1.group(0)!);
+    if (fallback.isNotEmpty) {
+      final m2 = _fourDigitYearRegex.firstMatch(fallback);
+      if (m2 != null) return int.tryParse(m2.group(0)!);
+    }
+    return null;
+  }
+
+  static int? _extractInstallmentNumber(String rawTitle) {
+    final cleaned = rawTitle
+        .replaceAll(
+          RegExp(
+            r'[（(][^）)]*(国语|粤语|英语|中字|HD|BD|4K|1080P|修复|未删减|加长|蓝光|抢先|20\d{2}|19\d{2})[^）)]*[）)]',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(RegExp(r'\b(19|20)\d{2}\b'), '')
+        .trim();
+    if (cleaned.isEmpty) return null;
+    final m = _installmentNumRegex.firstMatch(cleaned);
+    if (m == null) return null;
+    final g1 = m.group(1);
+    final g2 = m.group(2);
+    final g3 = m.group(3)?.toUpperCase();
+    if (g2 != null) {
+      final v = int.tryParse(g2);
+      if (v != null && v >= 1 && v <= 20) return v;
+    }
+    if (g1 != null) {
+      final v = int.tryParse(g1);
+      if (v != null && v >= 1 && v <= 20) return v;
+      const cnMap = {
+        '一': 1,
+        '二': 2,
+        '三': 3,
+        '四': 4,
+        '五': 5,
+        '六': 6,
+        '七': 7,
+        '八': 8,
+        '九': 9,
+        '十': 10,
+      };
+      return cnMap[g1];
+    }
+    if (g3 != null) {
+      const roman = {'II': 2, 'III': 3, 'IV': 4, 'V': 5, 'VI': 6};
+      return roman[g3];
+    }
+    return null;
+  }
+
+  static Set<String> _splitPersonNames(String raw) {
+    if (raw.trim().isEmpty) return const {};
+    return raw
+        .split(RegExp(r'[/,，、\s|]+'))
+        .map((s) => TextNormalizer.normalize(s))
+        .where((s) => s.length >= 2)
+        .toSet();
+  }
+
+  static int _countOverlap(Set<String> a, Set<String> b) {
+    if (a.isEmpty || b.isEmpty) return 0;
+    var count = 0;
+    for (final x in a) {
+      if (b.contains(x)) count++;
+    }
+    return count;
+  }
+
+  /// 严格校验远端候选片源是否与目标榜单条目为同一作品：
+  /// 返回 `-1` 表示不匹配（宁可提示「暂未找到可播片源」，也绝不张冠李戴成同名老片/其他续集）。
+  static int scoreChartCandidateMatch(
+    ChartEntry entry,
+    VideoItem candidate, {
+    List<String> extraAliases = const [],
+  }) {
+    final entryDouban = entry.doubanId.trim();
+    final candDouban = candidate.doubanId.trim();
+
+    // 1. 双方都有豆瓣 ID 时，直接作为权威同一性依据
+    if (entryDouban.isNotEmpty && candDouban.isNotEmpty) {
+      if (entryDouban != candDouban) return -1;
+      return 320 + candidate.sources.length * 4;
+    }
+
+    // 2. 年份强校验（防止 2026 新片误配成 1958 老片或 2001 老版）
+    final entryYear = _extractYearInt(entry.year, entry.releaseDate);
+    final candYear = _extractYearInt(candidate.year, candidate.releaseDate);
+    final entryDirs = _splitPersonNames(entry.director);
+    final candDirs = _splitPersonNames(candidate.director);
+    final entryActors = _splitPersonNames(entry.actors);
+    final candActors = _splitPersonNames(candidate.actors);
+    final dirOverlap = _countOverlap(entryDirs, candDirs);
+    final actorOverlap = _countOverlap(entryActors, candActors);
+    final hasCastMatch = dirOverlap > 0 || actorOverlap > 0;
+
+    var yearBonus = 0;
+    if (entryYear != null && candYear != null) {
+      final diff = (entryYear - candYear).abs();
+      if (diff == 0) {
+        yearBonus = 40;
+      } else if (diff == 1) {
+        yearBonus = 15;
+      } else if (diff == 2 && hasCastMatch) {
+        yearBonus = -10;
+      } else {
+        // 超过 2 年且无同主创证据，必定不是同一部作品
+        return -1;
+      }
+    }
+
+    // 3. 续集/季数编号冲突拦截（如 疯狂动物城2 绝不误配 疯狂动物城）
+    final entryInst = _extractInstallmentNumber(entry.title);
+    final candInst = _extractInstallmentNumber(candidate.title);
+    if (entryInst != candInst) {
+      // 允许 "第1部/1" 与无编号等价，但不允许 2/3/4 与无编号或不同编号混配
+      final oneVsNone = (entryInst == 1 && candInst == null) ||
+          (entryInst == null && candInst == 1);
+      if (!oneVsNone) return -1;
+    }
+
+    // 4. 片名与别名严格匹配
+    final targetKeys = <String>{
+      TextNormalizer.canonicalTitleKey(entry.title),
+      ...extraAliases
+          .map(TextNormalizer.canonicalTitleKey)
+          .where((e) => e.isNotEmpty),
+    }..removeWhere((e) => e.isEmpty);
+
+    final candTitleKey = TextNormalizer.canonicalTitleKey(candidate.title);
+    final candAliasKeys = <String>{
+      if (candTitleKey.isNotEmpty) candTitleKey,
+      ...candidate.subtitle
+          .split(RegExp(r'[/,，|]+'))
+          .map(TextNormalizer.canonicalTitleKey)
+          .where((e) => e.isNotEmpty),
+    };
+
+    var titlePts = -1;
+    for (final t in targetKeys) {
+      if (candTitleKey == t) {
+        titlePts = math.max(titlePts, 140);
+        continue;
+      }
+      if (candAliasKeys.contains(t)) {
+        titlePts = math.max(titlePts, 130);
+        continue;
+      }
+      // 候选片名仅在目标完整片名后附加极短后缀（如年份/版别），且未改副标题
+      if (candTitleKey.startsWith(t) &&
+          candTitleKey.length <= t.length + 4 &&
+          t.length >= 2) {
+        titlePts = math.max(titlePts, 105);
+        continue;
+      }
+      // 带冒号副标题的新片（如 林冲：风雪山神庙）绝不允许无主创+年份佐证地降级匹配成单前缀（如 林冲）
+      final colonIdx = entry.title.indexOf(RegExp(r'[：:]'));
+      if (colonIdx > 0) {
+        final subPart =
+            TextNormalizer.canonicalTitleKey(entry.title.substring(colonIdx + 1));
+        if (subPart.length >= 3 &&
+            (candTitleKey == subPart || candAliasKeys.contains(subPart))) {
+          if (yearBonus > 0 || hasCastMatch) {
+            titlePts = math.max(titlePts, 110);
+          }
+          continue;
+        }
+      }
+      // 若候选名严格比目标名短（如 目标=林冲风雪山神庙，候选=林冲），仅当同年且主创吻合才允许
+      if (t.startsWith(candTitleKey) && candTitleKey.length >= 2) {
+        if (entryYear != null &&
+            candYear != null &&
+            (entryYear - candYear).abs() <= 1 &&
+            hasCastMatch) {
+          titlePts = math.max(titlePts, 95);
+        }
+        continue;
+      }
+    }
+
+    if (titlePts < 0) return -1;
+
+    // 5. 若年份缺失且并非完全同名，必须有主创佐证才放行
+    if (candYear == null && entryYear != null && titlePts < 130 && !hasCastMatch) {
+      return -1;
+    }
+
+    // 6. 同名翻拍/短名撞车保护：若双方都有导演和演员信息，但完全无交集且年份不匹配/缺失，拒绝误配
+    if (entryDirs.isNotEmpty &&
+        candDirs.isNotEmpty &&
+        entryActors.isNotEmpty &&
+        candActors.isNotEmpty &&
+        !hasCastMatch &&
+        yearBonus <= 0) {
+      return -1;
+    }
+
+    final castBonus = dirOverlap * 50 + (actorOverlap * 30).clamp(0, 60);
+    return titlePts + yearBonus + castBonus + candidate.sources.length * 4;
+  }
+
   Future<VideoItem?> resolvePlayableForChartEntry(
     ChartEntry entry, {
     CancelToken? cancelToken,
@@ -513,7 +727,14 @@ class MultiSourceSearchEngine {
       title: entry.title,
       doubanId: entry.doubanId,
     );
-    if (existing != null && existing.sources.isNotEmpty) {
+    if (existing != null &&
+        existing.sources.isNotEmpty &&
+        scoreChartCandidateMatch(
+              entry,
+              existing,
+              extraAliases: extraSearchTerms,
+            ) >
+            0) {
       if (autoSpeedTest && !existing.sources.any((s) => s.hasSpeedResult)) {
         final tested = await _speedTester.testAndSortLines(
           existing.sources,
@@ -522,49 +743,39 @@ class MultiSourceSearchEngine {
         if (existing.id != null) {
           await _db.updateVideoSourcesSpeed(existing.id!, tested);
         }
-        return existing.copyWith(sources: tested);
+        return _mergeChartIdentity(entry, existing, tested);
       }
-      return existing;
+      return _mergeChartIdentity(entry, existing, existing.sources);
     }
 
     final queryCandidates = <String>[entry.title, ...extraSearchTerms];
-    if (entry.title.contains('：')) {
-      queryCandidates.add(entry.title.split('：').first.trim());
-    } else if (entry.title.contains(':')) {
-      queryCandidates.add(entry.title.split(':').first.trim());
+    // 带冒号副标题的作品，仅在完整标题搜不到时尝试用副标题（如 风雪山神庙）搜，
+    // 不再用过泛的主前缀（如 林冲）以免拉出大量同名老片。
+    final colonIdx = entry.title.indexOf(RegExp(r'[：:]'));
+    if (colonIdx > 0) {
+      final sub = entry.title.substring(colonIdx + 1).trim();
+      if (sub.length >= 3) {
+        queryCandidates.add(sub);
+      }
     }
-
-    final targetNorms = {
-      TextNormalizer.canonicalTitleKey(entry.title),
-      ...extraSearchTerms
-          .map(TextNormalizer.canonicalTitleKey)
-          .where((e) => e.isNotEmpty),
-    };
 
     VideoItem? bestMatch;
     var bestScore = -1;
 
     for (final q in queryCandidates.where((s) => s.trim().isNotEmpty).toSet()) {
       if (cancelToken?.isCancelled ?? false) break;
-      await for (final event in search(q, cancelToken: cancelToken)) {
+      await for (final event
+          in search(q, cancelToken: cancelToken, recordHistory: false)) {
         if (!event.isSearching) {
           for (final hit in event.hits) {
             final v = hit.video;
             if (v.sources.isEmpty) continue;
-            final candNorm = TextNormalizer.canonicalTitleKey(v.title);
-            var pts = -1;
-            for (final t in targetNorms) {
-              if (candNorm == t) {
-                pts = pts < 120 ? 120 : pts;
-              } else if (candNorm.startsWith(t) || t.startsWith(candNorm)) {
-                pts = pts < 75 ? 75 : pts;
-              } else if (candNorm.contains(t)) {
-                pts = pts < 45 ? 45 : pts;
-              }
-            }
+            final pts = scoreChartCandidateMatch(
+              entry,
+              v,
+              extraAliases: extraSearchTerms,
+            );
             if (pts < 0) continue;
-            if (entry.year.isNotEmpty && v.year == entry.year) pts += 30;
-            pts += v.sources.length * 4;
             if (pts > bestScore) {
               bestScore = pts;
               bestMatch = v;
@@ -572,10 +783,10 @@ class MultiSourceSearchEngine {
           }
         }
       }
-      if (bestMatch != null && bestScore >= 120) break;
+      if (bestMatch != null && bestScore >= 160) break;
     }
 
-    if (bestMatch == null) return existing;
+    if (bestMatch == null) return null;
 
     var finalLines = bestMatch.sources;
     if (autoSpeedTest && finalLines.isNotEmpty) {
@@ -585,29 +796,43 @@ class MultiSourceSearchEngine {
       );
     }
 
-    final enriched = bestMatch.copyWith(
-      doubanId:
-          entry.doubanId.isNotEmpty ? entry.doubanId : bestMatch.doubanId,
-      score: entry.score.isNotEmpty ? entry.score : bestMatch.score,
-      year: entry.year.isNotEmpty ? entry.year : bestMatch.year,
-      releaseDate: entry.releaseDate.isNotEmpty
-          ? entry.releaseDate
-          : bestMatch.releaseDate,
-      director: entry.director.isNotEmpty ? entry.director : bestMatch.director,
-      actors: entry.actors.isNotEmpty ? entry.actors : bestMatch.actors,
-      area: entry.region.isNotEmpty ? entry.region : bestMatch.area,
-      coverUrl:
-          bestMatch.coverUrl.isNotEmpty ? bestMatch.coverUrl : entry.coverUrl,
-      primarySourceName: finalLines.isNotEmpty
-          ? finalLines.first.sourceName
-          : bestMatch.primarySourceName,
-      sources: finalLines,
-    );
+    final enriched = _mergeChartIdentity(entry, bestMatch, finalLines);
 
     if (autoSave) {
       return _db.upsertVideoWithSources(enriched, finalLines, inLibrary: true);
     }
     return enriched;
+  }
+
+  /// 合并榜单权威元数据与远端片源，严格保留原榜单片名与官方海报不被远端覆盖
+  static VideoItem _mergeChartIdentity(
+    ChartEntry entry,
+    VideoItem matched,
+    List<VideoSourceLine> finalLines,
+  ) {
+    final canonicalKey = TextNormalizer.canonicalTitleKey(entry.title);
+    return matched.copyWith(
+      normalizedKey:
+          canonicalKey.isNotEmpty ? canonicalKey : matched.normalizedKey,
+      title: entry.title.isNotEmpty ? entry.title : matched.title,
+      doubanId:
+          entry.doubanId.isNotEmpty ? entry.doubanId : matched.doubanId,
+      score: entry.score.isNotEmpty ? entry.score : matched.score,
+      year: entry.year.isNotEmpty ? entry.year : matched.year,
+      releaseDate: entry.releaseDate.isNotEmpty
+          ? entry.releaseDate
+          : matched.releaseDate,
+      director: entry.director.isNotEmpty ? entry.director : matched.director,
+      actors: entry.actors.isNotEmpty ? entry.actors : matched.actors,
+      area: entry.region.isNotEmpty ? entry.region : matched.area,
+      typeName: entry.genres.isNotEmpty ? entry.genres : matched.typeName,
+      coverUrl:
+          entry.coverUrl.isNotEmpty ? entry.coverUrl : matched.coverUrl,
+      primarySourceName: finalLines.isNotEmpty
+          ? finalLines.first.sourceName
+          : matched.primarySourceName,
+      sources: finalLines,
+    );
   }
 
   static int computeRelevance(String normQuery, VideoItem v) {

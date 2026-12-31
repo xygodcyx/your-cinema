@@ -48,9 +48,11 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   int _selectedSourceIdx = 0;
   String? _userSelectedSourceKey;
   Map<int, String> _episodeNames = const {};
+  String _remoteSynopsis = '';
   CancelToken? _cancelToken;
   CancelToken? _speedToken;
   CancelToken? _epMetaToken;
+  CancelToken? _synopsisToken;
 
   String _sourceIdentity(VideoSourceLine s) => '${s.sourceName}|${s.playFrom}';
 
@@ -66,11 +68,16 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     ];
   }
 
-  String get _title => _video?.title ?? widget.chartEntry?.title ?? '';
+  String get _title {
+    final c = widget.chartEntry?.title ?? '';
+    if (c.isNotEmpty) return c;
+    return _video?.title ?? '';
+  }
+
   String get _coverUrl {
-    final v = _video?.coverUrl ?? '';
-    if (v.isNotEmpty) return v;
-    return widget.chartEntry?.coverUrl ?? '';
+    final c = widget.chartEntry?.coverUrl ?? '';
+    if (c.isNotEmpty) return c;
+    return _video?.coverUrl ?? '';
   }
 
   String get _score {
@@ -112,6 +119,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   String get _summary {
     final v = _video?.summary ?? '';
     if (v.isNotEmpty) return v;
+    if (_remoteSynopsis.isNotEmpty) return _remoteSynopsis;
     return widget.chartEntry?.quote ?? '';
   }
 
@@ -144,6 +152,17 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       );
     }
 
+    if (stored != null && widget.chartEntry != null) {
+      // 防止历史误缓存的同名旧片污染当前榜单条目
+      final score = MultiSourceSearchEngine.scoreChartCandidateMatch(
+        widget.chartEntry!,
+        stored,
+      );
+      if (score < 0) {
+        stored = null;
+      }
+    }
+
     if (stored != null) {
       // 保留内存中新搜到的未入库线路，与库中已有线路合并
       final incomingLines = _video?.sources ?? const <VideoSourceLine>[];
@@ -174,6 +193,31 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       await _matchRemoteSources();
     }
     _loadEpisodeTitlesIfMulti();
+    _loadSynopsisIfMissing();
+  }
+
+  void _loadSynopsisIfMissing() {
+    if ((_video?.summary ?? '').trim().isNotEmpty ||
+        _remoteSynopsis.isNotEmpty ||
+        _title.isEmpty) {
+      return;
+    }
+    _synopsisToken?.cancel();
+    final token = CancelToken();
+    _synopsisToken = token;
+    context
+        .read<CommunityCommentService>()
+        .fetchVideoSynopsis(
+          title: _title,
+          doubanId: _video?.doubanId.isNotEmpty == true
+              ? _video!.doubanId
+              : (widget.chartEntry?.doubanId ?? ''),
+          cancelToken: token,
+        )
+        .then((intro) {
+      if (!mounted || token.isCancelled || intro.isEmpty) return;
+      setState(() => _remoteSynopsis = intro);
+    });
   }
 
   void _loadEpisodeTitlesIfMulti() {
@@ -558,6 +602,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     _cancelToken?.cancel();
     _speedToken?.cancel();
     _epMetaToken?.cancel();
+    _synopsisToken?.cancel();
     super.dispose();
   }
 

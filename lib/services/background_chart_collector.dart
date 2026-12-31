@@ -8,6 +8,7 @@ import '../data/models/source_models.dart';
 import '../data/models/video_models.dart';
 import 'douban_chart_service.dart';
 import 'maccms_client.dart';
+import 'search_engine.dart';
 
 /// 空闲后台静默榜单片源采集器：
 /// - 完全静默运行，不弹任何提示或通知，不打扰用户；
@@ -120,7 +121,6 @@ class BackgroundChartCollector {
   ) async {
     final token = CancelToken();
     _currentToken = token;
-    final targetKey = TextNormalizer.canonicalTitleKey(entry.title);
 
     VideoItem? bestVideo;
     final collectedLines = <VideoSourceLine>[];
@@ -136,11 +136,9 @@ class BackgroundChartCollector {
           cancelToken: token,
         );
         for (final rec in page.records) {
-          final candKey = TextNormalizer.canonicalTitleKey(rec.video.title);
-          if (candKey != targetKey) continue;
-          if (entry.year.isNotEmpty &&
-              rec.video.year.isNotEmpty &&
-              rec.video.year != entry.year) {
+          final cand = rec.video.copyWith(sources: rec.lines);
+          if (MultiSourceSearchEngine.scoreChartCandidateMatch(entry, cand) <
+              0) {
             continue;
           }
           bestVideo ??= rec.video;
@@ -157,6 +155,8 @@ class BackgroundChartCollector {
     if (bestVideo == null || collectedLines.isEmpty) return false;
 
     final enriched = bestVideo.copyWith(
+      normalizedKey: TextNormalizer.canonicalTitleKey(entry.title),
+      title: entry.title,
       doubanId: entry.doubanId.isNotEmpty ? entry.doubanId : bestVideo.doubanId,
       score: entry.score.isNotEmpty ? entry.score : bestVideo.score,
       year: entry.year.isNotEmpty ? entry.year : bestVideo.year,
@@ -166,8 +166,9 @@ class BackgroundChartCollector {
       director: entry.director.isNotEmpty ? entry.director : bestVideo.director,
       actors: entry.actors.isNotEmpty ? entry.actors : bestVideo.actors,
       area: entry.region.isNotEmpty ? entry.region : bestVideo.area,
+      typeName: entry.genres.isNotEmpty ? entry.genres : bestVideo.typeName,
       coverUrl:
-          bestVideo.coverUrl.isNotEmpty ? bestVideo.coverUrl : entry.coverUrl,
+          entry.coverUrl.isNotEmpty ? entry.coverUrl : bestVideo.coverUrl,
       inLibrary: false,
     );
 
