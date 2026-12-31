@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_controller.dart';
 import 'data/db/app_database.dart';
+import 'services/background_chart_collector.dart';
 import 'services/crawler_service.dart';
 import 'services/dlna_cast_service.dart';
 import 'services/douban_chart_service.dart';
@@ -32,6 +33,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
   late final DlnaCastService _castService;
   late final DownloadManager _downloadManager;
   late final PlatformSyncService _platformSyncService;
+  late final BackgroundChartCollector _backgroundCollector;
 
   @override
   void initState() {
@@ -44,6 +46,9 @@ class _YourCinemaAppState extends State<YourCinemaApp>
     _castService = DlnaCastService();
     _downloadManager = DownloadManager();
     _platformSyncService = PlatformSyncService(searchEngine: _searchEngine);
+    _backgroundCollector = BackgroundChartCollector(
+      chartService: _chartService,
+    );
 
     if (widget.bootstrap) {
       _initAsync();
@@ -53,20 +58,37 @@ class _YourCinemaAppState extends State<YourCinemaApp>
   Future<void> _initAsync() async {
     await _themeController.init();
     await AppDatabase.instance.ensureDefaultSourcesSeeded();
+    await _chartService.ensureSeededFromAsset();
     await _downloadManager.init();
     await _platformSyncService.init();
+    // 后台静默预热本地拼音搜索引擎索引 + 实时热搜 + 空闲榜单片源预采
+    unawaited(_searchEngine.localIndex.ensureBuilt());
+    unawaited(
+      _searchEngine.hotSearchService.fetchHotSearches().then((snap) {
+        _searchEngine.localIndex.boostHotKeywords(
+          snap.items.map((e) => e.title).toList(),
+        );
+      }),
+    );
+    _backgroundCollector.startWhenIdle();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && widget.bootstrap) {
+    if (!widget.bootstrap) return;
+    if (state == AppLifecycleState.resumed) {
+      _backgroundCollector.setUserBusy(false);
       unawaited(_platformSyncService.triggerAutoSyncIfDue());
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _backgroundCollector.setUserBusy(true);
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _backgroundCollector.dispose();
     _themeController.dispose();
     _crawlerService.dispose();
     _castService.dispose();
@@ -82,6 +104,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
         ChangeNotifierProvider.value(value: _themeController),
         Provider.value(value: _chartService),
         Provider.value(value: _searchEngine),
+        Provider.value(value: _backgroundCollector),
         ChangeNotifierProvider.value(value: _crawlerService),
         ChangeNotifierProvider.value(value: _castService),
         ChangeNotifierProvider.value(value: _downloadManager),

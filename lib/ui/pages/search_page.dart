@@ -5,13 +5,16 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../data/db/app_database.dart';
-import '../../services/douban_chart_service.dart';
+import '../../services/background_chart_collector.dart';
+import '../../services/hot_search_service.dart';
 import '../../services/search_engine.dart';
 import '../widgets/video_meta_card.dart';
 import 'video_detail_page.dart';
 
 class SearchPage extends StatefulWidget {
-  const SearchPage({super.key});
+  const SearchPage({super.key, this.initialQuery});
+
+  final String? initialQuery;
 
   @override
   State<SearchPage> createState() => _SearchPageState();
@@ -24,9 +27,14 @@ class _SearchPageState extends State<SearchPage> {
   StreamSubscription<SearchProgressEvent>? _sub;
   CancelToken? _cancelToken;
   CancelToken? _speedToken;
+  CancelToken? _suggestToken;
+  Timer? _suggestDebounce;
 
   List<String> _history = const [];
-  List<String> _hotTerms = const [];
+  HotSearchSnapshot? _hotSnapshot;
+  bool _loadingHot = false;
+  List<String> _suggestions = const [];
+
   SearchProgressEvent? _result;
   bool _localOnly = false;
   bool _speedTesting = false;
@@ -35,21 +43,68 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void initState() {
     super.initState();
-    _loadSuggestions();
+    _loadInitialData();
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final initQ = widget.initialQuery?.trim() ?? '';
+      if (initQ.isNotEmpty) {
+        _runSearch(initQ);
+      } else {
+        _focusNode.requestFocus();
+      }
+    });
   }
 
-  Future<void> _loadSuggestions() async {
-    final chartSvc = context.read<DoubanChartService>();
-    final hist = await AppDatabase.instance.getSearchHistory();
-    final hotMovies = await chartSvc.loadChart('hot_movie', limit: 8);
-    final hotTv = await chartSvc.loadChart('hot_tv', limit: 6);
+  Future<void> _loadInitialData({bool refreshHot = false}) async {
+    final engine = context.read<MultiSourceSearchEngine>();
+    if (refreshHot) setState(() => _loadingHot = true);
+
+    final histFuture = AppDatabase.instance.getSearchHistory(limit: 10);
+    final hotFuture = engine.hotSearchService.fetchHotSearches(
+      forceRefresh: refreshHot,
+    );
+
+    final results = await Future.wait([histFuture, hotFuture]);
+    final hist = results[0] as List<String>;
+    final hot = results[1] as HotSearchSnapshot;
+    engine.localIndex.boostHotKeywords(hot.items.map((e) => e.title).toList());
+
     if (!mounted) return;
     setState(() {
       _history = hist;
-      _hotTerms = {
-        ...hotMovies.map((e) => e.title),
-        ...hotTv.map((e) => e.title),
-      }.take(12).toList();
+      _hotSnapshot = hot;
+      _loadingHot = false;
+    });
+  }
+
+  void _onInputChanged(String val) {
+    setState(() {});
+    _suggestDebounce?.cancel();
+    _suggestToken?.cancel();
+
+    final trimmed = val.trim();
+    if (trimmed.isEmpty) {
+      setState(() {
+        _suggestions = const [];
+        _result = null;
+        _selectedSourceFilter = null;
+      });
+      return;
+    }
+
+    if (_result != null) {
+      // 用户修改关键词时回到输入联想态
+      setState(() => _result = null);
+    }
+
+    _suggestDebounce = Timer(const Duration(milliseconds: 140), () async {
+      final token = CancelToken();
+      _suggestToken = token;
+      final engine = context.read<MultiSourceSearchEngine>();
+      final list = await engine.suggest(trimmed, cancelToken: token);
+      if (!mounted || token.isCancelled || _result != null) return;
+      setState(() => _suggestions = list);
     });
   }
 
@@ -59,6 +114,8 @@ class _SearchPageState extends State<SearchPage> {
     _controller.text = kw;
     _controller.selection = TextSelection.collapsed(offset: kw.length);
     _focusNode.unfocus();
+    _suggestDebounce?.cancel();
+    _suggestToken?.cancel();
 
     _cancelToken?.cancel();
     _speedToken?.cancel();
@@ -66,7 +123,11 @@ class _SearchPageState extends State<SearchPage> {
     final token = CancelToken();
     _cancelToken = token;
 
+    final collector = context.read<BackgroundChartCollector?>();
+    collector?.setUserBusy(true);
+
     setState(() {
+      _suggestions = const [];
       _selectedSourceFilter = null;
       _speedTesting = false;
     });
@@ -78,7 +139,8 @@ class _SearchPageState extends State<SearchPage> {
       if (!mounted) return;
       setState(() => _result = event);
       if (!event.isSearching) {
-        _loadSuggestions();
+        collector?.setUserBusy(false);
+        _loadInitialData();
       }
     });
   }
@@ -104,6 +166,7 @@ class _SearchPageState extends State<SearchPage> {
             hits: partial,
             sourceStatuses: current.sourceStatuses,
             isSearching: false,
+            resolvedQueries: current.resolvedQueries,
           );
         });
       },
@@ -117,6 +180,7 @@ class _SearchPageState extends State<SearchPage> {
         hits: sorted,
         sourceStatuses: current.sourceStatuses,
         isSearching: false,
+        resolvedQueries: current.resolvedQueries,
       );
     });
   }
@@ -141,6 +205,7 @@ class _SearchPageState extends State<SearchPage> {
           hits: updatedHits,
           sourceStatuses: cur.sourceStatuses,
           isSearching: cur.isSearching,
+          resolvedQueries: cur.resolvedQueries,
         );
       });
     }
@@ -152,20 +217,23 @@ class _SearchPageState extends State<SearchPage> {
   void _clearQuery() {
     _cancelToken?.cancel();
     _speedToken?.cancel();
+    _suggestToken?.cancel();
     _sub?.cancel();
     _controller.clear();
     setState(() {
       _result = null;
+      _suggestions = const [];
       _selectedSourceFilter = null;
       _speedTesting = false;
     });
+    _focusNode.requestFocus();
   }
 
   List<SearchHit> get _visibleHits {
     final hits = _result?.hits ?? const <SearchHit>[];
     final f = _selectedSourceFilter;
     if (f == null) return hits;
-    if (f == '本地片库') {
+    if (f == '本地') {
       return hits.where((h) => h.isInLibrary).toList();
     }
     return hits.where((h) => h.sourceNames.contains(f)).toList();
@@ -173,8 +241,11 @@ class _SearchPageState extends State<SearchPage> {
 
   @override
   void dispose() {
+    context.read<BackgroundChartCollector?>()?.setUserBusy(false);
     _cancelToken?.cancel();
     _speedToken?.cancel();
+    _suggestToken?.cancel();
+    _suggestDebounce?.cancel();
     _sub?.cancel();
     _controller.dispose();
     _focusNode.dispose();
@@ -189,91 +260,78 @@ class _SearchPageState extends State<SearchPage> {
     final hits = _visibleHits;
 
     return Scaffold(
+      resizeToAvoidBottomInset: true,
       appBar: AppBar(
-        toolbarHeight: 48,
-        title: const Text('搜索'),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: FilterChip(
-              visualDensity: VisualDensity.compact,
-              label: const Text('仅片库'),
-              selected: _localOnly,
-              onSelected: (v) {
-                setState(() => _localOnly = v);
-                if (_controller.text.trim().isNotEmpty) {
-                  _runSearch(_controller.text);
-                }
-              },
+        toolbarHeight: 54,
+        titleSpacing: 0,
+        title: Padding(
+          padding: const EdgeInsets.only(right: 4),
+          child: SizedBox(
+            height: 40,
+            child: TextField(
+              controller: _controller,
+              focusNode: _focusNode,
+              autofocus: widget.initialQuery == null,
+              textInputAction: TextInputAction.search,
+              onSubmitted: _runSearch,
+              onChanged: _onInputChanged,
+              style: tt.bodyMedium,
+              decoration: InputDecoration(
+                hintText: '片名 / 拼音 / 导演 / 主演',
+                prefixIcon: const Icon(Icons.search_rounded, size: 19),
+                suffixIcon: _controller.text.isNotEmpty
+                    ? IconButton(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: _clearQuery,
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                      )
+                    : null,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+              ),
             ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => _runSearch(_controller.text),
+            child: const Text('搜索'),
           ),
         ],
       ),
       body: Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _controller,
-                    focusNode: _focusNode,
-                    textInputAction: TextInputAction.search,
-                    onSubmitted: _runSearch,
-                    decoration: InputDecoration(
-                      hintText: '片名 / 导演 / 主演',
-                      prefixIcon: const Icon(Icons.search_rounded, size: 20),
-                      suffixIcon: _controller.text.isNotEmpty || res != null
-                          ? IconButton(
-                              onPressed: _clearQuery,
-                              icon: const Icon(Icons.close_rounded, size: 18),
-                            )
-                          : null,
-                      isDense: true,
-                    ),
-                    onChanged: (_) => setState(() {}),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                FilledButton(
-                  onPressed: () => _runSearch(_controller.text),
-                  child: const Text('搜索'),
-                ),
-              ],
-            ),
-          ),
           if ((res != null && res.isSearching) || _speedTesting)
             const LinearProgressIndicator(minHeight: 2),
           if (res != null && res.sourceStatuses.isNotEmpty)
             SizedBox(
-              height: 44,
+              height: 40,
               child: ListView.separated(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
                 scrollDirection: Axis.horizontal,
                 itemCount: res.sourceStatuses.length + 1,
                 separatorBuilder: (_, _) => const SizedBox(width: 6),
                 itemBuilder: (_, idx) {
                   if (idx == 0) {
-                    return ChoiceChip(
-                      label: Text('全部 (${res.hits.length})'),
+                    return _MiniChip(
+                      label: '全部 ${res.hits.length}',
                       selected: _selectedSourceFilter == null,
-                      onSelected: (_) =>
-                          setState(() => _selectedSourceFilter = null),
+                      onTap: () => setState(() => _selectedSourceFilter = null),
                     );
                   }
                   final st = res.sourceStatuses[idx - 1];
                   final label = switch (st.state) {
                     SourceQueryState.searching => '${st.sourceName} …',
-                    SourceQueryState.done => st.latencyMs != null
-                        ? '${st.sourceName} ${st.hitCount} · ${st.latencyMs}ms'
-                        : '${st.sourceName} ${st.hitCount}',
-                    SourceQueryState.error => '${st.sourceName} 失败',
+                    SourceQueryState.done => '${st.sourceName} ${st.hitCount}',
+                    SourceQueryState.error => '${st.sourceName} ×',
                   };
-                  return ChoiceChip(
-                    label: Text(label),
+                  return _MiniChip(
+                    label: label,
                     selected: _selectedSourceFilter == st.sourceName,
-                    onSelected: (_) => setState(() {
+                    onTap: () => setState(() {
                       _selectedSourceFilter =
                           _selectedSourceFilter == st.sourceName
                               ? null
@@ -285,182 +343,434 @@ class _SearchPageState extends State<SearchPage> {
             ),
           if (res != null)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 2, 12, 4),
+              padding: const EdgeInsets.fromLTRB(12, 2, 8, 2),
               child: Row(
                 children: [
-                  Text(
-                    res.isSearching
-                        ? '已命中 ${hits.length} 条'
-                        : '共 ${hits.length} 条',
-                    style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
+                  Expanded(
+                    child: Text(
+                      res.resolvedQueries.isNotEmpty
+                          ? '已联想：${res.resolvedQueries.join(' / ')} · 共 ${hits.length} 条'
+                          : (res.isSearching
+                              ? '搜索中 · ${hits.length} 条'
+                              : '共 ${hits.length} 条'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
+                    ),
                   ),
-                  const Spacer(),
+                  FilterChip(
+                    visualDensity: VisualDensity.compact,
+                    label: const Text('仅片库'),
+                    selected: _localOnly,
+                    onSelected: (v) {
+                      setState(() => _localOnly = v);
+                      if (_controller.text.trim().isNotEmpty) {
+                        _runSearch(_controller.text);
+                      }
+                    },
+                  ),
                   if (hits.isNotEmpty && !res.isSearching)
                     TextButton.icon(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
                       onPressed: _speedTesting ? null : _runSpeedTest,
-                      icon: const Icon(Icons.speed_rounded, size: 16),
+                      icon: const Icon(Icons.speed_rounded, size: 15),
                       label: Text(_speedTesting ? '测速中' : '测速排序'),
                     ),
                 ],
               ),
             ),
           Expanded(
-            child: res == null
-                ? _buildLandingSuggestions(context)
-                : hits.isEmpty
-                    ? Center(
-                        child: Text(
-                          res.isSearching ? '正在搜索' : '未找到相关影片',
-                          style: TextStyle(color: cs.onSurfaceVariant),
-                        ),
-                      )
-                    : ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
-                        itemCount: hits.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 8),
-                        itemBuilder: (_, idx) {
-                          final hit = hits[idx];
-                          final v = hit.video;
-                          final badges = <String>[
-                            for (final line in v.sources.take(4))
-                              line.hasSpeedResult
-                                  ? '${line.sourceName} · ${line.speedBadgeText}'
-                                  : (hit.sourceLatencies[line.sourceName] != null
-                                      ? '${line.sourceName} · ${hit.sourceLatencies[line.sourceName]}ms'
-                                      : line.sourceName),
-                          ];
-                          if (badges.isEmpty) {
-                            badges.addAll(hit.sourceNames);
-                          }
-
-                          return VideoMetaCard(
-                            title: v.title,
-                            coverUrl: v.coverUrl,
-                            score: v.score,
-                            dateText: v.displayDate,
-                            region: v.area,
-                            genres: v.typeName,
-                            director: v.director,
-                            actors: v.actors,
-                            remarks: v.remarks,
-                            sourceBadges: badges,
-                            trailing: hit.isInLibrary
-                                ? IconButton(
-                                    tooltip: '已在片库',
-                                    visualDensity: VisualDensity.compact,
-                                    onPressed: null,
-                                    icon: Icon(
-                                      Icons.library_add_check_rounded,
-                                      size: 20,
-                                      color: cs.primary,
-                                    ),
-                                  )
-                                : IconButton(
-                                    tooltip: '加入片库',
-                                    visualDensity: VisualDensity.compact,
-                                    onPressed: () => _addHitToLibrary(hit),
-                                    icon: const Icon(
-                                      Icons.library_add_outlined,
-                                      size: 20,
-                                    ),
-                                  ),
-                            onTap: () {
-                              Navigator.of(context)
-                                  .push(
-                                MaterialPageRoute<void>(
-                                  builder: (_) =>
-                                      VideoDetailPage.fromVideo(video: v),
-                                ),
-                              )
-                                  .then((_) async {
-                                // 若在详情页手动加入片库，同步刷新徽标状态
-                                final keys = await AppDatabase.instance
-                                    .getLibraryNormalizedKeys();
-                                if (!mounted || _result == null) return;
-                                setState(() {
-                                  _result = SearchProgressEvent(
-                                    keyword: _result!.keyword,
-                                    hits: _result!.hits
-                                        .map(
-                                          (h) => h.copyWith(
-                                            isInLibrary: keys.contains(
-                                              h.video.normalizedKey,
-                                            ),
-                                          ),
-                                        )
-                                        .toList(),
-                                    sourceStatuses: _result!.sourceStatuses,
-                                    isSearching: _result!.isSearching,
-                                  );
-                                });
-                              });
-                            },
-                          );
-                        },
-                      ),
+            child: res != null
+                ? _buildResultsList(hits, res, cs)
+                : (_suggestions.isNotEmpty && _controller.text.trim().isNotEmpty)
+                    ? _buildSuggestionsList(cs)
+                    : _buildLandingView(context),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildLandingSuggestions(BuildContext context) {
+  Widget _buildSuggestionsList(ColorScheme cs) {
+    return ListView.separated(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      itemCount: _suggestions.length,
+      separatorBuilder: (_, _) => const Divider(height: 1, indent: 44),
+      itemBuilder: (_, idx) {
+        final s = _suggestions[idx];
+        return ListTile(
+          dense: true,
+          visualDensity: VisualDensity.compact,
+          leading: Icon(
+            Icons.search_rounded,
+            size: 18,
+            color: cs.onSurfaceVariant,
+          ),
+          title: Text(s, maxLines: 1, overflow: TextOverflow.ellipsis),
+          trailing: Icon(
+            Icons.north_west_rounded,
+            size: 15,
+            color: cs.onSurfaceVariant,
+          ),
+          onTap: () => _runSearch(s),
+        );
+      },
+    );
+  }
+
+  Widget _buildResultsList(
+    List<SearchHit> hits,
+    SearchProgressEvent res,
+    ColorScheme cs,
+  ) {
+    if (hits.isEmpty) {
+      return Center(
+        child: Text(
+          res.isSearching ? '搜索中...' : '未找到相关影片',
+          style: TextStyle(color: cs.onSurfaceVariant),
+        ),
+      );
+    }
+
+    return ListView.separated(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+      itemCount: hits.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      itemBuilder: (_, idx) {
+        final hit = hits[idx];
+        final v = hit.video;
+        final badges = <String>[
+          for (final line in v.sources.take(4))
+            line.hasSpeedResult
+                ? '${line.sourceName} · ${line.speedBadgeText}'
+                : (hit.sourceLatencies[line.sourceName] != null
+                    ? '${line.sourceName} · ${hit.sourceLatencies[line.sourceName]}ms'
+                    : line.sourceName),
+        ];
+        if (badges.isEmpty) badges.addAll(hit.sourceNames);
+
+        return VideoMetaCard(
+          title: v.title,
+          coverUrl: v.coverUrl,
+          score: v.score,
+          dateText: v.displayDate,
+          region: v.area,
+          genres: v.typeName,
+          director: v.director,
+          actors: v.actors,
+          remarks: v.remarks,
+          sourceBadges: badges,
+          trailing: hit.isInLibrary
+              ? IconButton(
+                  tooltip: '已在片库',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: null,
+                  icon: Icon(
+                    Icons.library_add_check_rounded,
+                    size: 19,
+                    color: cs.primary,
+                  ),
+                )
+              : IconButton(
+                  tooltip: '加入片库',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => _addHitToLibrary(hit),
+                  icon: const Icon(Icons.library_add_outlined, size: 19),
+                ),
+          onTap: () {
+            Navigator.of(context)
+                .push(
+              MaterialPageRoute<void>(
+                builder: (_) => VideoDetailPage.fromVideo(video: v),
+              ),
+            )
+                .then((_) async {
+              final keys = await AppDatabase.instance.getLibraryNormalizedKeys();
+              if (!mounted || _result == null) return;
+              setState(() {
+                _result = SearchProgressEvent(
+                  keyword: _result!.keyword,
+                  hits: _result!.hits
+                      .map(
+                        (h) => h.copyWith(
+                          isInLibrary: keys.contains(h.video.normalizedKey),
+                        ),
+                      )
+                      .toList(),
+                  sourceStatuses: _result!.sourceStatuses,
+                  isSearching: _result!.isSearching,
+                  resolvedQueries: _result!.resolvedQueries,
+                );
+              });
+            });
+          },
+        );
+      },
+    );
+  }
+
+  /// 「最近搜索」用浅底无框胶囊；「实时热搜」用双列数字排行卡片，层次分明不混乱
+  Widget _buildLandingView(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
+    final hotItems = _hotSnapshot?.items ?? const <HotSearchItem>[];
+
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
       children: [
         if (_history.isNotEmpty) ...[
           Row(
             children: [
               Text(
                 '最近搜索',
-                style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                style: tt.labelLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: cs.onSurfaceVariant,
+                ),
               ),
               const Spacer(),
-              TextButton(
-                onPressed: () async {
+              InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () async {
                   await AppDatabase.instance.clearSearchHistory();
                   if (mounted) setState(() => _history = const []);
                 },
-                child: const Text('清空'),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 3,
+                  ),
+                  child: Text(
+                    '清空',
+                    style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
+                  ),
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: _history
                 .map(
-                  (kw) => ActionChip(
-                    label: Text(kw),
-                    onPressed: () => _runSearch(kw),
+                  (kw) => Material(
+                    color: cs.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(14),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () => _runSearch(kw),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.history_rounded,
+                              size: 13,
+                              color: cs.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              kw,
+                              style: tt.bodySmall?.copyWith(
+                                color: cs.onSurface,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
                 )
                 .toList(),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 18),
         ],
-        if (_hotTerms.isNotEmpty) ...[
-          Text(
-            '近期热搜',
-            style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+        Row(
+          children: [
+            Text(
+              '实时热搜',
+              style: tt.labelLarge?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: cs.onSurface,
+              ),
+            ),
+            if (_hotSnapshot != null) ...[
+              const SizedBox(width: 6),
+              Text(
+                _hotSnapshot!.updatedLabel,
+                style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
+              ),
+            ],
+            const Spacer(),
+            InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: _loadingHot ? null : () => _loadInitialData(refreshHot: true),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_loadingHot)
+                      const SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(strokeWidth: 1.6),
+                      )
+                    else
+                      Icon(
+                        Icons.refresh_rounded,
+                        size: 14,
+                        color: cs.primary,
+                      ),
+                    const SizedBox(width: 3),
+                    Text(
+                      '刷新',
+                      style: tt.labelSmall?.copyWith(
+                        color: cs.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (hotItems.isNotEmpty)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              child: GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2,
+                  mainAxisExtent: 36,
+                  crossAxisSpacing: 8,
+                ),
+                itemCount: hotItems.length,
+                itemBuilder: (_, idx) {
+                  final item = hotItems[idx];
+                  final isTop3 = item.rank <= 3;
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () => _runSearch(item.title),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 18,
+                            child: Text(
+                              '${item.rank}',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: isTop3
+                                    ? FontWeight.w800
+                                    : FontWeight.w500,
+                                color: isTop3
+                                    ? cs.primary
+                                    : cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              item.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: tt.bodySmall?.copyWith(
+                                fontWeight: isTop3
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                                color: cs.onSurface,
+                              ),
+                            ),
+                          ),
+                          if (item.badge.isNotEmpty) ...[
+                            const SizedBox(width: 4),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: item.badge == '热'
+                                    ? cs.primary.withValues(alpha: 0.14)
+                                    : cs.secondaryContainer,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                item.badge,
+                                style: TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: item.badge == '热'
+                                      ? cs.primary
+                                      : cs.onSecondaryContainer,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
           ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: _hotTerms
-                .map(
-                  (kw) => ActionChip(
-                    label: Text(kw),
-                    onPressed: () => _runSearch(kw),
-                  ),
-                )
-                .toList(),
-          ),
-        ],
       ],
+    );
+  }
+}
+
+class _MiniChip extends StatelessWidget {
+  const _MiniChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: selected ? cs.primary : cs.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          child: Center(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                color: selected ? cs.onPrimary : cs.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

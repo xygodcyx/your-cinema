@@ -10,6 +10,7 @@ import '../../core/platform/native_bridge.dart';
 import '../../data/db/app_database.dart';
 import '../../data/models/media_models.dart';
 import '../../data/models/video_models.dart';
+import '../../services/background_chart_collector.dart';
 import '../../services/download_manager.dart';
 import '../widgets/cast_sheet.dart';
 
@@ -53,6 +54,7 @@ class _PlayerPageState extends State<PlayerPage> {
   Timer? _hideTimer;
   Timer? _historyTimer;
   bool _autoNextTriggered = false;
+  BackgroundChartCollector? _bgCollector;
 
   static const _speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
 
@@ -75,6 +77,8 @@ class _PlayerPageState extends State<PlayerPage> {
         ? _episodes[_episodeIdx].title
         : '正片';
     NativeBridge.setKeepScreenOn(true);
+    _bgCollector = context.read<BackgroundChartCollector?>();
+    _bgCollector?.setUserBusy(true);
     _initPlayer(_currentUrl, seekMs: widget.initialPositionMs);
   }
 
@@ -265,6 +269,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
   @override
   void dispose() {
+    _bgCollector?.setUserBusy(false);
     _hideTimer?.cancel();
     _historyTimer?.cancel();
     unawaited(_saveWatchHistory());

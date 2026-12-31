@@ -15,9 +15,14 @@ import 'player_page.dart';
 import 'video_detail_page.dart';
 
 class LibraryPage extends StatefulWidget {
-  const LibraryPage({super.key, this.isActive = true});
+  const LibraryPage({
+    super.key,
+    this.isActive = true,
+    this.onJumpSearch,
+  });
 
   final bool isActive;
+  final VoidCallback? onJumpSearch;
 
   @override
   State<LibraryPage> createState() => _LibraryPageState();
@@ -199,6 +204,12 @@ class _LibraryPageState extends State<LibraryPage>
         toolbarHeight: 48,
         title: const Text('片库'),
         actions: [
+          if (widget.onJumpSearch != null)
+            IconButton(
+              tooltip: '搜索',
+              onPressed: widget.onJumpSearch,
+              icon: const Icon(Icons.search_rounded, size: 22),
+            ),
           IconButton(
             tooltip: '刷新',
             onPressed: () {
