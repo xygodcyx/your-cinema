@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/ui/responsive.dart';
 import '../../services/app_update_service.dart';
 import 'discover_page.dart';
 import 'library_page.dart';
@@ -76,21 +77,48 @@ class _HomeShellState extends State<HomeShell> {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final hasAppUpdate = context.watch<AppUpdateService?>()?.hasUpdate ?? false;
+    final width = MediaQuery.sizeOf(context).width;
+    final isDesktop = width >= AppBreakpoints.desktopWidth;
+    final extendedRail = width >= AppBreakpoints.wideDesktopWidth;
+
+    final bodyStack = IndexedStack(
+      index: _index,
+      children: [
+        DiscoverPage(onJumpSearch: _openSearch),
+        LibraryPage(
+          isActive: _index == 1,
+          onJumpSearch: _openSearch,
+          requestedSection: _requestedLibrarySection,
+          selectionSeq: _librarySelectionSeq,
+        ),
+        SourcesPage(isActive: _index == 2),
+      ],
+    );
+
+    if (isDesktop) {
+      return Scaffold(
+        body: Row(
+          children: [
+            _DesktopSidebar(
+              selectedIndex: _index,
+              extended: extendedRail,
+              hasAppUpdate: hasAppUpdate,
+              onSelect: (idx) => setState(() => _index = idx),
+              onSearch: _openSearch,
+            ),
+            VerticalDivider(
+              width: 1,
+              thickness: 1,
+              color: cs.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.6),
+            ),
+            Expanded(child: bodyStack),
+          ],
+        ),
+      );
+    }
 
     return Scaffold(
-      body: IndexedStack(
-        index: _index,
-        children: [
-          DiscoverPage(onJumpSearch: _openSearch),
-          LibraryPage(
-            isActive: _index == 1,
-            onJumpSearch: _openSearch,
-            requestedSection: _requestedLibrarySection,
-            selectionSeq: _librarySelectionSeq,
-          ),
-          SourcesPage(isActive: _index == 2),
-        ],
-      ),
+      body: bodyStack,
       bottomNavigationBar: SafeArea(
         top: false,
         child: Padding(
@@ -138,6 +166,198 @@ class _HomeShellState extends State<HomeShell> {
                   onTap: () => setState(() => _index = 2),
                 ),
               ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DesktopSidebar extends StatelessWidget {
+  const _DesktopSidebar({
+    required this.selectedIndex,
+    required this.extended,
+    required this.hasAppUpdate,
+    required this.onSelect,
+    required this.onSearch,
+  });
+
+  final int selectedIndex;
+  final bool extended;
+  final bool hasAppUpdate;
+  final ValueChanged<int> onSelect;
+  final VoidCallback onSearch;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Container(
+      width: extended ? 176 : 72,
+      color: isDark ? const Color(0xFF171719) : cs.surfaceContainerLowest,
+      padding: EdgeInsets.fromLTRB(
+        extended ? 12 : 10,
+        14,
+        extended ? 12 : 10,
+        14,
+      ),
+      child: Column(
+        crossAxisAlignment:
+            extended ? CrossAxisAlignment.stretch : CrossAxisAlignment.center,
+        children: [
+          Row(
+            mainAxisAlignment:
+                extended ? MainAxisAlignment.start : MainAxisAlignment.center,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.asset(
+                  'assets/icon/app_icon_rounded.png',
+                  width: 28,
+                  height: 28,
+                ),
+              ),
+              if (extended) ...[
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    'Your Cinema',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: tt.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 16),
+          _SidebarNavTile(
+            icon: Icons.explore_outlined,
+            activeIcon: Icons.explore_rounded,
+            label: '发现',
+            selected: selectedIndex == 0,
+            extended: extended,
+            onTap: () => onSelect(0),
+          ),
+          const SizedBox(height: 4),
+          _SidebarNavTile(
+            icon: Icons.video_library_outlined,
+            activeIcon: Icons.video_library_rounded,
+            label: '片库',
+            selected: selectedIndex == 1,
+            extended: extended,
+            onTap: () => onSelect(1),
+          ),
+          const SizedBox(height: 4),
+          _SidebarNavTile(
+            icon: Icons.tune_outlined,
+            activeIcon: Icons.tune_rounded,
+            label: '源站',
+            selected: selectedIndex == 2,
+            extended: extended,
+            showDot: hasAppUpdate,
+            onTap: () => onSelect(2),
+          ),
+          const Spacer(),
+          _SidebarNavTile(
+            icon: Icons.search_rounded,
+            activeIcon: Icons.search_rounded,
+            label: '搜索',
+            selected: false,
+            extended: extended,
+            onTap: onSearch,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SidebarNavTile extends StatelessWidget {
+  const _SidebarNavTile({
+    required this.icon,
+    required this.activeIcon,
+    required this.label,
+    required this.selected,
+    required this.extended,
+    this.showDot = false,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final IconData activeIcon;
+  final String label;
+  final bool selected;
+  final bool extended;
+  final bool showDot;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final iconWidget = Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Icon(
+          selected ? activeIcon : icon,
+          size: 20,
+          color: selected ? cs.primary : cs.onSurfaceVariant,
+        ),
+        if (showDot)
+          Positioned(
+            right: -3,
+            top: -2,
+            child: Container(
+              width: 6.5,
+              height: 6.5,
+              decoration: BoxDecoration(
+                color: cs.primary,
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+      ],
+    );
+
+    return Tooltip(
+      message: extended ? '' : label,
+      child: Material(
+        color: selected
+            ? cs.primary.withValues(alpha: 0.14)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: SizedBox(
+            height: 40,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: extended ? 12 : 0),
+              child: Row(
+                mainAxisAlignment: extended
+                    ? MainAxisAlignment.start
+                    : MainAxisAlignment.center,
+                children: [
+                  iconWidget,
+                  if (extended) ...[
+                    const SizedBox(width: 10),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.w500,
+                        color: selected ? cs.primary : cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
         ),

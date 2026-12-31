@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../core/platform/native_bridge.dart';
+import '../../core/ui/responsive.dart';
 import '../../data/db/app_database.dart';
 import '../../data/models/community_models.dart';
 import '../../data/models/media_models.dart';
@@ -926,6 +927,8 @@ class _PlayerPageState extends State<PlayerPage> {
           DeviceOrientation.portraitUp,
         ]);
       }
+    } else if (Platform.isMacOS) {
+      await NativeBridge.setDesktopFullscreen(_isFullscreen);
     }
     if (mounted) setState(() {});
   }
@@ -1029,6 +1032,10 @@ class _PlayerPageState extends State<PlayerPage> {
       _scheduleHudHide();
       return KeyEventResult.handled;
     }
+    if (key == LogicalKeyboardKey.keyF) {
+      _toggleFullscreen();
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.escape && _isFullscreen) {
       _toggleFullscreen();
       return KeyEventResult.handled;
@@ -1096,10 +1103,18 @@ class _PlayerPageState extends State<PlayerPage> {
           final boxW = constraints.maxWidth;
           final boxH = constraints.maxHeight;
 
-          return Focus(
-            focusNode: _keyboardFocus,
-            autofocus: true,
-            onKeyEvent: _handleKeyEvent,
+          return MouseRegion(
+            onHover: (_) {
+              if (_isLocked) return;
+              if (!_showControls) {
+                setState(() => _showControls = true);
+              }
+              _scheduleControlsHide();
+            },
+            child: Focus(
+              focusNode: _keyboardFocus,
+              autofocus: true,
+              onKeyEvent: _handleKeyEvent,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: _handleSingleTap,
@@ -1315,9 +1330,164 @@ class _PlayerPageState extends State<PlayerPage> {
                 ),
               ),
             ),
+          ),
           );
         },
       ),
+    );
+
+    final isDesktopSplit = !_isFullscreen &&
+        MediaQuery.sizeOf(context).width >= AppBreakpoints.playerSplitWidth;
+
+    final infoListView = ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    widget.title,
+                    style: Theme.of(context)
+                        .textTheme
+                        .titleLarge
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    widget.isLocalFile
+                        ? '离线 $_currentEpisodeTitle'
+                        : '${_activeSource?.sourceName ?? ''} $_currentEpisodeTitle'
+                            .trim(),
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: cs.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+            IconButton.filledTonal(
+              tooltip: '投屏',
+              onPressed: () => CastSheet.show(
+                context,
+                title: '${widget.title} $_currentEpisodeTitle',
+                mediaUrl: _currentUrl,
+                isLocalFile: widget.isLocalFile,
+              ),
+              icon: const Icon(Icons.cast_rounded),
+            ),
+            if (!widget.isLocalFile) ...[
+              const SizedBox(width: 8),
+              IconButton.filledTonal(
+                tooltip: '下载',
+                onPressed: _enqueueDownload,
+                icon: const Icon(Icons.download_rounded),
+              ),
+            ],
+          ],
+        ),
+        if (_sources.length > 1) ...[
+          const SizedBox(height: 16),
+          Text(
+            '来源线路',
+            style: Theme.of(context)
+                .textTheme
+                .titleSmall
+                ?.copyWith(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Builder(
+              builder: (_) {
+                final distinctNames = _distinctSourceNames(_sources);
+                return Row(
+                  children: [
+                    for (var i = 0; i < _sources.length; i++)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          showCheckmark: false,
+                          visualDensity: VisualDensity.compact,
+                          label: Text(
+                            _sources[i].hasSpeedResult
+                                ? '${distinctNames[i]} ${_sources[i].speedBadgeText}'
+                                : distinctNames[i],
+                          ),
+                          selected: i == _sourceIdx,
+                          onSelected: (_) => _switchSource(i),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ],
+        if (_episodes.length > 1) ...[
+          const SizedBox(height: 16),
+          EpisodePickerSection(
+            episodes: _episodes,
+            activeIndex: _episodeIdx,
+            activeTitle: _currentEpisodeTitle,
+            episodeNames: _episodeNames,
+            onSelectEpisode: _switchEpisode,
+          ),
+        ],
+        if (_summary.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Text(
+                '简介',
+                style: Theme.of(context)
+                    .textTheme
+                    .titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              const Spacer(),
+              if (_summary.length > 68 || _summary.contains('\n'))
+                GestureDetector(
+                  onTap: () =>
+                      setState(() => _summaryExpanded = !_summaryExpanded),
+                  child: Text(
+                    _summaryExpanded ? '收起' : '展开',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          color: cs.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topLeft,
+            child: Text(
+              _summary,
+              maxLines: _summaryExpanded ? null : 3,
+              overflow: _summaryExpanded
+                  ? TextOverflow.visible
+                  : TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: cs.onSurfaceVariant,
+                    height: 1.5,
+                  ),
+            ),
+          ),
+        ],
+        const SizedBox(height: 18),
+        CommunityReviewsSection(
+          title: widget.title,
+          doubanId: _doubanId,
+        ),
+      ],
     );
 
     final bodyContent = _isFullscreen
@@ -1325,173 +1495,40 @@ class _PlayerPageState extends State<PlayerPage> {
             backgroundColor: Colors.black,
             body: playerArea,
           )
-        : Scaffold(
-            body: SafeArea(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  playerArea,
-                  Expanded(
-                    child: ListView(
-                      padding: const EdgeInsets.all(16),
-                      children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    widget.title,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleLarge
-                                        ?.copyWith(fontWeight: FontWeight.w700),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    widget.isLocalFile
-                                        ? '离线 $_currentEpisodeTitle'
-                                        : '${_activeSource?.sourceName ?? ''} $_currentEpisodeTitle'
-                                            .trim(),
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodySmall
-                                        ?.copyWith(color: cs.onSurfaceVariant),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            IconButton.filledTonal(
-                              tooltip: '投屏',
-                              onPressed: () => CastSheet.show(
-                                context,
-                                title: '${widget.title} $_currentEpisodeTitle',
-                                mediaUrl: _currentUrl,
-                                isLocalFile: widget.isLocalFile,
-                              ),
-                              icon: const Icon(Icons.cast_rounded),
-                            ),
-                            if (!widget.isLocalFile) ...[
-                              const SizedBox(width: 8),
-                              IconButton.filledTonal(
-                                tooltip: '下载',
-                                onPressed: _enqueueDownload,
-                                icon: const Icon(Icons.download_rounded),
-                              ),
-                            ],
-                          ],
-                        ),
-                        if (_sources.length > 1) ...[
-                          const SizedBox(height: 16),
-                          Text(
-                            '来源线路',
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleSmall
-                                ?.copyWith(fontWeight: FontWeight.w600),
-                          ),
-                          const SizedBox(height: 8),
-                          SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Builder(
-                              builder: (_) {
-                                final distinctNames =
-                                    _distinctSourceNames(_sources);
-                                return Row(
-                                  children: [
-                                    for (var i = 0; i < _sources.length; i++)
-                                      Padding(
-                                        padding:
-                                            const EdgeInsets.only(right: 8),
-                                        child: ChoiceChip(
-                                          showCheckmark: false,
-                                          visualDensity: VisualDensity.compact,
-                                          label: Text(
-                                            _sources[i].hasSpeedResult
-                                                ? '${distinctNames[i]} ${_sources[i].speedBadgeText}'
-                                                : distinctNames[i],
-                                          ),
-                                          selected: i == _sourceIdx,
-                                          onSelected: (_) => _switchSource(i),
-                                        ),
-                                      ),
-                                  ],
-                                );
-                              },
-                            ),
-                          ),
-                        ],
-                        if (_episodes.length > 1) ...[
-                          const SizedBox(height: 16),
-                          EpisodePickerSection(
-                            episodes: _episodes,
-                            activeIndex: _episodeIdx,
-                            activeTitle: _currentEpisodeTitle,
-                            episodeNames: _episodeNames,
-                            onSelectEpisode: _switchEpisode,
-                          ),
-                        ],
-                        if (_summary.isNotEmpty) ...[
-                          const SizedBox(height: 16),
-                          Row(
-                            children: [
-                              Text(
-                                '简介',
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .titleSmall
-                                    ?.copyWith(fontWeight: FontWeight.w700),
-                              ),
-                              const Spacer(),
-                              if (_summary.length > 68 ||
-                                  _summary.contains('\n'))
-                                GestureDetector(
-                                  onTap: () => setState(
-                                    () => _summaryExpanded = !_summaryExpanded,
-                                  ),
-                                  child: Text(
-                                    _summaryExpanded ? '收起' : '展开',
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .labelMedium
-                                        ?.copyWith(
-                                          color: cs.primary,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            _summary,
-                            maxLines: _summaryExpanded ? null : 3,
-                            overflow: _summaryExpanded
-                                ? TextOverflow.visible
-                                : TextOverflow.ellipsis,
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodyMedium
-                                ?.copyWith(
-                                  color: cs.onSurfaceVariant,
-                                  height: 1.5,
-                                ),
-                          ),
-                        ],
-                        const SizedBox(height: 18),
-                        CommunityReviewsSection(
-                          title: widget.title,
-                          doubanId: _doubanId,
-                        ),
-                      ],
+        : isDesktopSplit
+            ? Scaffold(
+                body: Row(
+                  children: [
+                    Expanded(
+                      child: Container(
+                        color: Colors.black,
+                        alignment: Alignment.center,
+                        child: playerArea,
+                      ),
                     ),
+                    VerticalDivider(
+                      width: 1,
+                      thickness: 1,
+                      color: cs.outlineVariant.withValues(alpha: 0.5),
+                    ),
+                    SizedBox(
+                      width: 370,
+                      child: SafeArea(left: false, child: infoListView),
+                    ),
+                  ],
+                ),
+              )
+            : Scaffold(
+                body: SafeArea(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      playerArea,
+                      Expanded(child: infoListView),
+                    ],
                   ),
-                ],
-              ),
-            ),
-          );
+                ),
+              );
 
     return PopScope(
       canPop: !_isLocked && !_isFullscreen,

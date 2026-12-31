@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/ui/responsive.dart';
 import '../../data/db/app_database.dart';
 import '../../data/models/chart_models.dart';
 import '../../data/models/media_models.dart';
@@ -18,6 +19,7 @@ import '../widgets/cast_sheet.dart';
 import '../widgets/loading_progress_bar.dart';
 import '../widgets/poster_image.dart';
 import '../widgets/skeleton.dart';
+import '../widgets/tactile_widgets.dart';
 import '../widgets/video_meta_card.dart';
 import 'player_page.dart';
 import 'video_detail_page.dart';
@@ -546,38 +548,64 @@ class _LibraryPageState extends State<LibraryPage> {
           ),
         ],
       ),
-      body: Column(
-        children: [
-          // 5 分类等宽单行完整展示，直接直达目标分类不逐格跳动
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-            child: Container(
-              height: 38,
-              padding: const EdgeInsets.all(3),
-              decoration: BoxDecoration(
-                color: cs.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: [
-                  for (final sec in LibrarySection.values)
-                    Expanded(
-                      child: _SectionSegmentItem(
-                        label: sec.label,
-                        count: _sectionCount(
-                          sec,
-                          followingCount: subscriptions.length,
-                          watchlistCount: syncSvc.items.length,
-                          downloadsCount: downloadGroups.length,
+      body: ResponsiveCenter(
+        maxWidth: 1080,
+        child: Column(
+          children: [
+            // 5 分类等宽单行完整展示 + 丝滑滑动胶囊指示条
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+              child: Container(
+                height: 38,
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: LayoutBuilder(
+                  builder: (_, box) {
+                    const count = 5;
+                    final segW = box.maxWidth / count;
+                    return Stack(
+                      children: [
+                        AnimatedPositioned(
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOutCubic,
+                          left: _activeSection.index * segW,
+                          top: 0,
+                          bottom: 0,
+                          width: segW,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: cs.primary,
+                              borderRadius: BorderRadius.circular(9),
+                            ),
+                          ),
                         ),
-                        selected: sec == _activeSection,
-                        onTap: () => _selectSection(sec),
-                      ),
-                    ),
-                ],
+                        Row(
+                          children: [
+                            for (final sec in LibrarySection.values)
+                              Expanded(
+                                child: _SectionSegmentItem(
+                                  label: sec.label,
+                                  count: _sectionCount(
+                                    sec,
+                                    followingCount: subscriptions.length,
+                                    watchlistCount: syncSvc.items.length,
+                                    downloadsCount: downloadGroups.length,
+                                  ),
+                                  selected: sec == _activeSection,
+                                  onTap: () => _selectSection(sec),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    );
+                  },
+                ),
               ),
             ),
-          ),
           // 全分类统一即时筛选栏 + 右侧当前分类上下文操作
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
@@ -647,6 +675,7 @@ class _LibraryPageState extends State<LibraryPage> {
             ),
           ),
         ],
+      ),
       ),
     );
   }
@@ -1773,11 +1802,14 @@ class _LibraryPageState extends State<LibraryPage> {
                                   children: [
                                     Text(expanded ? '收起' : '选集'),
                                     const SizedBox(width: 2),
-                                    Icon(
-                                      expanded
-                                          ? Icons.expand_less_rounded
-                                          : Icons.expand_more_rounded,
-                                      size: 17,
+                                    AnimatedRotation(
+                                      turns: expanded ? 0.5 : 0.0,
+                                      duration: const Duration(milliseconds: 190),
+                                      curve: Curves.easeOutCubic,
+                                      child: const Icon(
+                                        Icons.expand_more_rounded,
+                                        size: 17,
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -1800,93 +1832,119 @@ class _LibraryPageState extends State<LibraryPage> {
               ),
             ),
           ),
-          if (expanded) ...[
-            const Divider(height: 1),
-            ListView.separated(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              itemCount: group.tasks.length,
-              separatorBuilder: (_, _) => const Divider(height: 1),
-              itemBuilder: (_, epIdx) {
-                final t = group.tasks[epIdx];
-                final isDone = t.status == DownloadStatus.completed;
-                final isRunning = t.status == DownloadStatus.downloading ||
-                    t.status == DownloadStatus.queued;
-                return InkWell(
-                  borderRadius: BorderRadius.circular(6),
-                  onTap: isDone ? () => _playOfflineGroup(group, t) : null,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Row(
-                    children: [
-                      SizedBox(
-                        width: 72,
-                        child: Text(
-                          t.episodeTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: tt.bodySmall?.copyWith(
-                            fontWeight: FontWeight.w600,
+          if (isMulti)
+            SmoothCollapse(
+              expanded: expanded,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Divider(height: 1),
+                  ListView.separated(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    itemCount: group.tasks.length,
+                    separatorBuilder: (_, _) => const Divider(height: 1),
+                    itemBuilder: (_, epIdx) {
+                      final t = group.tasks[epIdx];
+                      final isDone = t.status == DownloadStatus.completed;
+                      final isRunning = t.status == DownloadStatus.downloading ||
+                          t.status == DownloadStatus.queued;
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: isDone ? () => _playOfflineGroup(group, t) : null,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 72,
+                                child: Text(
+                                  t.episodeTitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: tt.bodySmall?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: Text(
+                                  _downloadStatusText(t),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: tt.labelSmall?.copyWith(
+                                    color: cs.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                              if (isDone) ...[
+                                IconButton(
+                                  tooltip: '播放',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () => _playOfflineGroup(group, t),
+                                  icon: const Icon(
+                                    Icons.play_arrow_rounded,
+                                    size: 19,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: '投屏',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () => CastSheet.show(
+                                    context,
+                                    title: '${t.videoTitle} ${t.episodeTitle}',
+                                    mediaUrl: t.localPath,
+                                    isLocalFile: true,
+                                  ),
+                                  icon: const Icon(
+                                    Icons.cast_rounded,
+                                    size: 17,
+                                  ),
+                                ),
+                              ] else if (isRunning)
+                                IconButton(
+                                  tooltip: '暂停',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () => dm.pause(t.taskKey),
+                                  icon: const Icon(
+                                    Icons.pause_rounded,
+                                    size: 18,
+                                  ),
+                                )
+                              else
+                                IconButton(
+                                  tooltip: t.status == DownloadStatus.failed
+                                      ? '重试'
+                                      : '继续',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () => dm.resume(t.taskKey),
+                                  icon: const Icon(
+                                    Icons.download_rounded,
+                                    size: 18,
+                                  ),
+                                ),
+                              IconButton(
+                                tooltip: '删除',
+                                visualDensity: VisualDensity.compact,
+                                onPressed: () => dm.delete(t.taskKey),
+                                icon: const Icon(
+                                  Icons.close_rounded,
+                                  size: 16,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ),
-                      Expanded(
-                        child: Text(
-                          _downloadStatusText(t),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: tt.labelSmall?.copyWith(
-                            color: cs.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                      if (isDone) ...[
-                        IconButton(
-                          tooltip: '播放',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () => _playOfflineGroup(group, t),
-                          icon: const Icon(Icons.play_arrow_rounded, size: 19),
-                        ),
-                        IconButton(
-                          tooltip: '投屏',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () => CastSheet.show(
-                            context,
-                            title: '${t.videoTitle} ${t.episodeTitle}',
-                            mediaUrl: t.localPath,
-                            isLocalFile: true,
-                          ),
-                          icon: const Icon(Icons.cast_rounded, size: 17),
-                        ),
-                      ] else if (isRunning)
-                        IconButton(
-                          tooltip: '暂停',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () => dm.pause(t.taskKey),
-                          icon: const Icon(Icons.pause_rounded, size: 18),
-                        )
-                      else
-                        IconButton(
-                          tooltip:
-                              t.status == DownloadStatus.failed ? '重试' : '继续',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () => dm.resume(t.taskKey),
-                          icon: const Icon(Icons.download_rounded, size: 18),
-                        ),
-                      IconButton(
-                        tooltip: '删除',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => dm.delete(t.taskKey),
-                        icon: const Icon(Icons.close_rounded, size: 16),
-                      ),
-                    ],
+                      );
+                    },
                   ),
-                ),
-                );
-              },
+                ],
+              ),
             ),
-          ],
         ],
       ),
     );
@@ -1913,7 +1971,7 @@ class _SectionSegmentItem extends StatelessWidget {
     final countText = count > 99 ? '99+' : '$count';
 
     return Material(
-      color: selected ? cs.primary : Colors.transparent,
+      color: Colors.transparent,
       borderRadius: BorderRadius.circular(9),
       child: InkWell(
         borderRadius: BorderRadius.circular(9),
@@ -1926,18 +1984,21 @@ class _SectionSegmentItem extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    label,
+                  AnimatedDefaultTextStyle(
+                    duration: const Duration(milliseconds: 190),
+                    curve: Curves.easeOutCubic,
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                       color: fg,
                     ),
+                    child: Text(label),
                   ),
                   if (count > 0) ...[
                     const SizedBox(width: 2.5),
-                    Text(
-                      countText,
+                    AnimatedDefaultTextStyle(
+                      duration: const Duration(milliseconds: 190),
+                      curve: Curves.easeOutCubic,
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
@@ -1946,6 +2007,7 @@ class _SectionSegmentItem extends StatelessWidget {
                             : cs.onSurfaceVariant.withValues(alpha: 0.78),
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
+                      child: Text(countText),
                     ),
                   ],
                 ],

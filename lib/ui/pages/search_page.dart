@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/ui/responsive.dart';
 import '../../data/db/app_database.dart';
 import '../../services/background_chart_collector.dart';
 import '../../services/guess_you_like_service.dart';
@@ -437,8 +438,10 @@ class _SearchPageState extends State<SearchPage> {
           ),
         ],
       ),
-      body: Column(
-        children: [
+      body: ResponsiveCenter(
+        maxWidth: 1040,
+        child: Column(
+          children: [
           if (_searchPending || (res != null && res.isSearching))
             Builder(
               builder: (_) {
@@ -551,6 +554,7 @@ class _SearchPageState extends State<SearchPage> {
                         : _buildLandingView(context),
           ),
         ],
+      ),
       ),
     );
   }

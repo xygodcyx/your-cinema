@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/theme_controller.dart';
+import '../../core/ui/responsive.dart';
 import '../../data/db/app_database.dart';
 import '../../data/models/media_models.dart';
 import '../../data/models/source_models.dart';
@@ -373,9 +374,11 @@ class _SourcesPageState extends State<SourcesPage> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
-        children: [
+      body: ResponsiveCenter(
+        maxWidth: 920,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+          children: [
           if (_testingAll) ...[
             Card(
               child: LoadingProgressBar(
@@ -676,6 +679,7 @@ class _SourcesPageState extends State<SourcesPage> {
             ),
           ),
         ],
+      ),
       ),
     );
   }

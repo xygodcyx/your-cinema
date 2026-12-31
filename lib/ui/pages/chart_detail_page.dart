@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/ui/responsive.dart';
 import '../../data/charts/chart_catalog.dart';
 import '../../data/models/chart_models.dart';
 import '../../services/douban_chart_service.dart';
@@ -205,53 +206,66 @@ class _ChartDetailPageState extends State<ChartDetailPage> {
             ),
         ],
       ),
-      body: Column(
-        children: [
-          if (_refreshing || _loading)
-            LoadingProgressBar(
-              label: _refreshing ? '刷新榜单' : '加载榜单',
-            ),
-          // 页内直切同组分类
-          SizedBox(
-            height: 36,
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-              scrollDirection: Axis.horizontal,
-              itemCount: siblings.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 6),
-              itemBuilder: (_, idx) {
-                final def = siblings[idx];
-                final selected = def.key == _currentDef.key;
-                return Material(
-                  color: selected ? cs.primary : cs.surfaceContainerHigh,
-                  borderRadius: BorderRadius.circular(14),
-                  child: InkWell(
+      body: ResponsiveCenter(
+        maxWidth: 1080,
+        child: Column(
+          children: [
+            if (_refreshing || _loading)
+              LoadingProgressBar(
+                label: _refreshing ? '刷新榜单' : '加载榜单',
+              ),
+            // 页内直切同组分类
+            SizedBox(
+              height: 36,
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+                scrollDirection: Axis.horizontal,
+                itemCount: siblings.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
+                itemBuilder: (_, idx) {
+                  final def = siblings[idx];
+                  final selected = def.key == _currentDef.key;
+                  return Material(
+                    color: Colors.transparent,
                     borderRadius: BorderRadius.circular(14),
-                    onTap: () => _switchCategory(def),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      child: Center(
-                        child: Text(
-                          def.title,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight:
-                                selected ? FontWeight.w600 : FontWeight.w500,
-                            color: selected
-                                ? cs.onPrimary
-                                : cs.onSurfaceVariant,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () => _switchCategory(def),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 170),
+                        curve: Curves.easeOutCubic,
+                        decoration: BoxDecoration(
+                          color: selected
+                              ? cs.primary
+                              : cs.surfaceContainerHigh,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        child: Center(
+                          child: AnimatedDefaultTextStyle(
+                            duration: const Duration(milliseconds: 170),
+                            curve: Curves.easeOutCubic,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: selected
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                              color: selected
+                                  ? cs.onPrimary
+                                  : cs.onSurfaceVariant,
+                            ),
+                            child: Text(def.title),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
-          ),
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
             child: SizedBox(
@@ -326,6 +340,7 @@ class _ChartDetailPageState extends State<ChartDetailPage> {
                       ),
           ),
         ],
+      ),
       ),
     );
   }

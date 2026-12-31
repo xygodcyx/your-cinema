@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_controller.dart';
+import 'core/ui/responsive.dart';
 import 'data/db/app_database.dart';
 import 'services/app_update_service.dart';
 import 'services/background_chart_collector.dart';
@@ -170,6 +171,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
           scaffoldMessengerKey: _messengerKey,
           title: 'Your Cinema',
           debugShowCheckedModeBanner: false,
+          scrollBehavior: const DesktopScrollBehavior(),
           theme: AppTheme.light(),
           darkTheme: AppTheme.dark(),
           themeMode: themeCtrl.mode,

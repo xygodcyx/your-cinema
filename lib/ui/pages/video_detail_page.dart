@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/ui/responsive.dart';
 import '../../data/db/app_database.dart';
 import '../../data/models/chart_models.dart';
 import '../../data/models/media_models.dart';
@@ -252,7 +253,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     });
   }
 
-  Future<void> _matchRemoteSources() async {
+  Future<void> _matchRemoteSources({bool fullScan = false}) async {
     if (_resolvingSources) return;
     _cancelToken?.cancel();
     final token = CancelToken();
@@ -282,11 +283,37 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
           updatedAt: DateTime.now().millisecondsSinceEpoch,
         );
 
+    void applyMatched(VideoItem incoming) {
+      if (!mounted || token.isCancelled) return;
+      final merged = incoming.copyWith(id: _video?.id ?? incoming.id);
+      // 尊重用户已手动选中的线路；未手动选择时默认跟随最快/首个达标线路
+      final keptIdx = _userSelectedSourceKey != null
+          ? merged.sources
+              .indexWhere((s) => _sourceIdentity(s) == _userSelectedSourceKey)
+          : -1;
+      setState(() {
+        _video = merged;
+        if (merged.sources.isNotEmpty) {
+          _hydrating = false;
+        }
+        if (keptIdx >= 0) {
+          _selectedSourceIdx = keptIdx;
+        } else {
+          _selectedSourceIdx = 0;
+        }
+      });
+      _loadEpisodeTitlesIfMulti();
+    }
+
     final matched = await engine.resolvePlayableForChartEntry(
       entry,
       cancelToken: token,
       autoSave: false,
       autoSpeedTest: false,
+      probeInlineForFastSource: true,
+      stopOnExpectedSpeed: !fullScan,
+      minSourcesBeforeEarlyStop: 3,
+      earlyStopGrace: const Duration(milliseconds: 700),
       onProgress: (done, total) {
         if (!mounted || token.isCancelled) return;
         setState(() {
@@ -294,20 +321,18 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
           _resolveTotal = total;
         });
       },
+      onPartial: applyMatched,
     );
 
     if (!mounted || token.isCancelled) return;
+    if (matched != null) {
+      applyMatched(matched);
+    }
     setState(() {
-      if (matched != null) {
-        _video = matched.copyWith(id: _video?.id ?? matched.id);
-        _selectedSourceIdx = 0;
-        _userSelectedSourceKey = null;
-      }
       _resolvingSources = false;
       _resolveDone = 0;
       _resolveTotal = 0;
     });
-    _loadEpisodeTitlesIfMulti();
   }
 
   Future<void> _runSpeedTest() async {
@@ -695,14 +720,18 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
           ),
           IconButton(
             tooltip: '重新搜源',
-            onPressed: _resolvingSources ? null : _matchRemoteSources,
+            onPressed: _resolvingSources
+                ? null
+                : () => _matchRemoteSources(fullScan: true),
             icon: const Icon(Icons.sync_rounded),
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
-        children: [
+      body: ResponsiveCenter(
+        maxWidth: 1040,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+          children: [
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -875,35 +904,40 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                 padding: const EdgeInsets.only(bottom: 6),
               ),
             const SizedBox(height: 6),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Builder(
-                builder: (_) {
-                  final distinctNames = _distinctSourceNames(_sources);
-                  return Row(
-                    children: [
-                      for (var i = 0; i < _sources.length; i++)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: ChoiceChip(
-                            showCheckmark: false,
-                            visualDensity: VisualDensity.compact,
-                            label: Text(
-                              _sources[i].hasSpeedResult
-                                  ? '${distinctNames[i]} ${_sources[i].speedBadgeText}'
-                                  : distinctNames[i],
+            AnimatedSize(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.centerLeft,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Builder(
+                  builder: (_) {
+                    final distinctNames = _distinctSourceNames(_sources);
+                    return Row(
+                      children: [
+                        for (var i = 0; i < _sources.length; i++)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              showCheckmark: false,
+                              visualDensity: VisualDensity.compact,
+                              label: Text(
+                                _sources[i].hasSpeedResult
+                                    ? '${distinctNames[i]} ${_sources[i].speedBadgeText}'
+                                    : distinctNames[i],
+                              ),
+                              selected: i == _selectedSourceIdx,
+                              onSelected: (_) => setState(() {
+                                _selectedSourceIdx = i;
+                                _userSelectedSourceKey =
+                                    _sourceIdentity(_sources[i]);
+                              }),
                             ),
-                            selected: i == _selectedSourceIdx,
-                            onSelected: (_) => setState(() {
-                              _selectedSourceIdx = i;
-                              _userSelectedSourceKey =
-                                  _sourceIdentity(_sources[i]);
-                            }),
                           ),
-                        ),
-                    ],
-                  );
-                },
+                      ],
+                    );
+                  },
+                ),
               ),
             ),
             const SizedBox(height: 16),
@@ -965,6 +999,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
             ),
           ],
         ],
+      ),
       ),
     );
   }
