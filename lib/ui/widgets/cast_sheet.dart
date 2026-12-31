@@ -44,13 +44,17 @@ class CastSheet extends StatefulWidget {
 
 class _CastSheetState extends State<CastSheet> {
   String? _lanUrl;
+  bool _initializingScan = true;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      context.read<DlnaCastService>().discover();
+      context.read<DlnaCastService>().discover().whenComplete(() {
+        if (mounted) setState(() => _initializingScan = false);
+      });
+      if (mounted) setState(() => _initializingScan = false);
       _prepareLanLink();
     });
   }
@@ -72,6 +76,8 @@ class _CastSheetState extends State<CastSheet> {
     final cs = Theme.of(context).colorScheme;
     final active = cast.activeDevice;
 
+    final isScanning = cast.isScanning || _initializingScan;
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
       child: Column(
@@ -90,7 +96,7 @@ class _CastSheetState extends State<CastSheet> {
                       ),
                 ),
               ),
-              if (cast.isScanning)
+              if (isScanning)
                 const SizedBox(
                   width: 18,
                   height: 18,
@@ -104,7 +110,7 @@ class _CastSheetState extends State<CastSheet> {
                 ),
             ],
           ),
-          if (cast.isScanning)
+          if (isScanning)
             const LoadingProgressBar(
               label: '扫描局域网设备',
               padding: EdgeInsets.only(top: 6, bottom: 2),
@@ -211,7 +217,7 @@ class _CastSheetState extends State<CastSheet> {
                     padding: const EdgeInsets.symmetric(vertical: 20),
                     child: Center(
                       child: Text(
-                        cast.isScanning ? '正在查找附近电视设备' : '暂无可用设备',
+                        isScanning ? '正在查找附近电视设备' : '暂无可用设备',
                         style: TextStyle(color: cs.onSurfaceVariant),
                       ),
                     ),

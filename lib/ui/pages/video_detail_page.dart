@@ -47,6 +47,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   VideoItem? _video;
   WatchHistoryEntry? _history;
   bool _isInLibrary = false;
+  bool _hydrating = true;
   bool _resolvingSources = false;
   int _resolveDone = 0;
   int _resolveTotal = 0;
@@ -195,10 +196,14 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     if (!mounted) return;
     setState(() {
       _history = hist;
+      if (_sources.isNotEmpty) _hydrating = false;
     });
 
     if (_sources.isEmpty) {
       await _matchRemoteSources();
+    }
+    if (mounted && _hydrating) {
+      setState(() => _hydrating = false);
     }
     _loadEpisodeTitlesIfMulti();
     _loadSynopsisIfMissing();
@@ -777,7 +782,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
               ),
             ],
           ),
-          if (_resolvingSources && _sources.isEmpty) ...[
+          if ((_hydrating || _resolvingSources) && _sources.isEmpty) ...[
             const SizedBox(height: 12),
             LoadingProgressBar(
               label: '匹配片源',
@@ -800,7 +805,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
               padding: EdgeInsets.zero,
             ),
           ],
-          if (!_resolvingSources && _sources.isEmpty) ...[
+          if (!_hydrating && !_resolvingSources && _sources.isEmpty) ...[
             const SizedBox(height: 16),
             Card(
               child: Padding(

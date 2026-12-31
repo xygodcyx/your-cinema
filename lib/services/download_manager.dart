@@ -253,6 +253,9 @@ class DownloadManager extends ChangeNotifier {
   final Map<String, Timer> _retryTimers = {};
   final Set<String> _commentsSyncedGroups = {};
   final Set<String> _syncingExtrasGroups = {};
+  bool _initialized = false;
+
+  bool get initialized => _initialized;
 
   bool isSyncingExtras(String groupKey) =>
       _syncingExtrasGroups.contains(groupKey);
@@ -381,6 +384,7 @@ class DownloadManager extends ChangeNotifier {
         _tasks[t.taskKey] = t;
       }
     }
+    _initialized = true;
     notifyListeners();
   }
 

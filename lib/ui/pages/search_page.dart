@@ -57,6 +57,7 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void initState() {
     super.initState();
+    _searchPending = widget.initialQuery?.trim().isNotEmpty ?? false;
     _loadInitialData();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {

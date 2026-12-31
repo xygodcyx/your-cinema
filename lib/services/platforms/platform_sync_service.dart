@@ -33,6 +33,9 @@ class PlatformSyncService extends ChangeNotifier {
   List<PlatformSyncItem> _items = const [];
   List<PlatformSyncItem> get items => _items;
 
+  bool _initialized = false;
+  bool get initialized => _initialized;
+
   bool _syncing = false;
   bool get isSyncing => _syncing;
 
@@ -63,6 +66,7 @@ class PlatformSyncService extends ChangeNotifier {
   Future<void> reload() async {
     _accounts = await _db.getPlatformAccounts();
     _items = await _db.getPlatformSyncItems();
+    _initialized = true;
     notifyListeners();
   }
 

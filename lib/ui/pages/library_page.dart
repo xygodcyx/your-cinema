@@ -576,7 +576,12 @@ class _LibraryPageState extends State<LibraryPage> {
   Widget _buildSavedView() {
     final cs = Theme.of(context).colorScheme;
     if (_loading) {
-      return const SkeletonVideoCardList(count: 5);
+      return const Column(
+        children: [
+          LoadingProgressBar(label: '加载已存'),
+          Expanded(child: SkeletonVideoCardList(count: 5)),
+        ],
+      );
     }
 
     final filtered = _localVideos
@@ -659,6 +664,15 @@ class _LibraryPageState extends State<LibraryPage> {
   }) {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
+
+    if (seriesSvc != null && !seriesSvc.initialized) {
+      return const Column(
+        children: [
+          LoadingProgressBar(label: '加载追片'),
+          Expanded(child: SkeletonVideoCardList(count: 4)),
+        ],
+      );
+    }
 
     final filtered = subscriptions
         .where(
@@ -855,6 +869,14 @@ class _LibraryPageState extends State<LibraryPage> {
   Widget _buildWatchlistView(PlatformSyncService syncSvc) {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
+    if (!syncSvc.initialized) {
+      return const Column(
+        children: [
+          LoadingProgressBar(label: '加载想看'),
+          Expanded(child: SkeletonVideoCardList(count: 4)),
+        ],
+      );
+    }
     final accounts = syncSvc.accounts;
     final filtered = syncSvc.items
         .where(
@@ -1070,6 +1092,14 @@ class _LibraryPageState extends State<LibraryPage> {
 
   Widget _buildHistoryView() {
     final cs = Theme.of(context).colorScheme;
+    if (_loading) {
+      return const Column(
+        children: [
+          LoadingProgressBar(label: '加载历史'),
+          Expanded(child: SkeletonVideoCardList(count: 5)),
+        ],
+      );
+    }
     final filtered = _history
         .where(
           (h) => LibraryFilter.matches(_filterQuery, [
@@ -1323,6 +1353,14 @@ class _LibraryPageState extends State<LibraryPage> {
     required SeriesAutoDownloadService? seriesSvc,
   }) {
     final cs = Theme.of(context).colorScheme;
+    if (!dm.initialized) {
+      return const Column(
+        children: [
+          LoadingProgressBar(label: '加载下载'),
+          Expanded(child: SkeletonVideoCardList(count: 4)),
+        ],
+      );
+    }
     final filtered = groups
         .where(
           (g) => LibraryFilter.matches(_filterQuery, [

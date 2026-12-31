@@ -13,6 +13,7 @@ import '../../services/maccms_client.dart';
 import '../widgets/about_disclaimer_sheet.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/loading_progress_bar.dart';
+import '../widgets/skeleton.dart';
 
 class SourcesPage extends StatefulWidget {
   const SourcesPage({super.key, this.isActive = true});
@@ -27,6 +28,7 @@ class _SourcesPageState extends State<SourcesPage> {
   final MacCmsClient _client = MacCmsClient();
   List<CollectSource> _sources = const [];
   LibraryStats? _stats;
+  bool _loading = true;
   bool _testingAll = false;
   int _testDone = 0;
   int _testTotal = 0;
@@ -54,6 +56,7 @@ class _SourcesPageState extends State<SourcesPage> {
     setState(() {
       _sources = list;
       _stats = stats;
+      _loading = false;
     });
   }
 
@@ -429,7 +432,33 @@ class _SourcesPageState extends State<SourcesPage> {
             ),
             const SizedBox(height: 10),
           ],
-          if (_sources.isEmpty)
+          if (_loading && _sources.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    LoadingProgressBar(
+                      label: '加载源站',
+                      padding: EdgeInsets.only(bottom: 10),
+                    ),
+                    SkeletonScope(
+                      child: Column(
+                        children: [
+                          SkeletonBox(width: double.infinity, height: 34),
+                          SizedBox(height: 8),
+                          SkeletonBox(width: double.infinity, height: 34),
+                          SizedBox(height: 8),
+                          SkeletonBox(width: double.infinity, height: 34),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else if (_sources.isEmpty)
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),
