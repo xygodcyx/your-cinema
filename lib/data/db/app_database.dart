@@ -3,6 +3,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../models/chart_models.dart';
 import '../models/media_models.dart';
+import '../models/platform_models.dart';
 import '../models/source_models.dart';
 import '../models/video_models.dart';
 
@@ -11,7 +12,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
 
   static const _dbName = 'your_cinema.db';
-  static const _dbVersion = 1;
+  static const _dbVersion = 2;
 
   Database? _db;
 
@@ -28,6 +29,7 @@ class AppDatabase {
         await db.rawQuery('PRAGMA journal_mode = WAL');
       },
       onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
     );
     return _db!;
   }
@@ -69,6 +71,10 @@ class AppDatabase {
         play_url_raw TEXT NOT NULL,
         down_url_raw TEXT NOT NULL DEFAULT '',
         remote_vod_id TEXT NOT NULL DEFAULT '',
+        speed_latency_ms INTEGER,
+        speed_kbps INTEGER,
+        speed_grade TEXT NOT NULL DEFAULT '',
+        speed_tested_at INTEGER,
         updated_at INTEGER NOT NULL,
         UNIQUE(video_id, source_name, play_from),
         FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE CASCADE
@@ -184,6 +190,68 @@ class AppDatabase {
     ''');
     await db.execute(
       'CREATE INDEX idx_downloads_updated ON downloads(updated_at DESC)',
+    );
+
+    await _createPlatformTables(db);
+  }
+
+  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      await db.execute('ALTER TABLE video_sources ADD COLUMN speed_latency_ms INTEGER');
+      await db.execute('ALTER TABLE video_sources ADD COLUMN speed_kbps INTEGER');
+      await db.execute("ALTER TABLE video_sources ADD COLUMN speed_grade TEXT NOT NULL DEFAULT ''");
+      await db.execute('ALTER TABLE video_sources ADD COLUMN speed_tested_at INTEGER');
+      await _createPlatformTables(db);
+    }
+  }
+
+  Future<void> _createPlatformTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS platform_accounts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        platform TEXT NOT NULL,
+        identifier TEXT NOT NULL,
+        display_name TEXT NOT NULL DEFAULT '',
+        token TEXT NOT NULL DEFAULT '',
+        include_doing INTEGER NOT NULL DEFAULT 0,
+        auto_sync INTEGER NOT NULL DEFAULT 1,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_sync_at INTEGER,
+        last_status TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        UNIQUE(platform, identifier)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS platform_sync_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL,
+        platform TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        original_title TEXT NOT NULL DEFAULT '',
+        year TEXT NOT NULL DEFAULT '',
+        release_date TEXT NOT NULL DEFAULT '',
+        cover_url TEXT NOT NULL DEFAULT '',
+        score TEXT NOT NULL DEFAULT '',
+        director TEXT NOT NULL DEFAULT '',
+        actors TEXT NOT NULL DEFAULT '',
+        genres TEXT NOT NULL DEFAULT '',
+        media_type TEXT NOT NULL DEFAULT 'movie',
+        sync_status TEXT NOT NULL DEFAULT 'pending',
+        matched_video_id INTEGER,
+        fastest_source_name TEXT NOT NULL DEFAULT '',
+        fastest_latency_ms INTEGER,
+        fastest_speed_kbps INTEGER,
+        added_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(account_id, external_id),
+        FOREIGN KEY (account_id) REFERENCES platform_accounts(id) ON DELETE CASCADE
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_psi_updated ON platform_sync_items(updated_at DESC)',
     );
   }
 
@@ -367,6 +435,10 @@ class AppDatabase {
             playUrlRaw: line.playUrlRaw,
             downUrlRaw: line.downUrlRaw,
             remoteVodId: line.remoteVodId,
+            speedLatencyMs: line.speedLatencyMs,
+            speedKbps: line.speedKbps,
+            speedGrade: line.speedGrade,
+            speedTestedAt: line.speedTestedAt,
             updatedAt: now,
           ).toMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
@@ -449,6 +521,10 @@ class AppDatabase {
               playUrlRaw: line.playUrlRaw,
               downUrlRaw: line.downUrlRaw,
               remoteVodId: line.remoteVodId,
+              speedLatencyMs: line.speedLatencyMs,
+              speedKbps: line.speedKbps,
+              speedGrade: line.speedGrade,
+              speedTestedAt: line.speedTestedAt,
               updatedAt: now,
             ).toMap(),
             conflictAlgorithm: ConflictAlgorithm.replace,
@@ -473,10 +549,148 @@ class AppDatabase {
       whereArgs: [id],
       orderBy: 'updated_at DESC, id ASC',
     );
-    return VideoItem.fromMap(
-      rows.first,
-      sources: srcRows.map(VideoSourceLine.fromMap).toList(),
+    final lines = srcRows.map(VideoSourceLine.fromMap).toList()
+      ..sort((a, b) => b.speedSortScore.compareTo(a.speedSortScore));
+    return VideoItem.fromMap(rows.first, sources: lines);
+  }
+
+  Future<Set<String>> getLibraryNormalizedKeys() async {
+    final db = await database;
+    final rows = await db.query('videos', columns: ['normalized_key']);
+    return rows
+        .map((r) => (r['normalized_key'] as String?) ?? '')
+        .where((s) => s.isNotEmpty)
+        .toSet();
+  }
+
+  Future<void> updateVideoSourcesSpeed(
+    int videoId,
+    List<VideoSourceLine> testedLines,
+  ) async {
+    if (testedLines.isEmpty) return;
+    final db = await database;
+    final batch = db.batch();
+    for (final line in testedLines) {
+      batch.update(
+        'video_sources',
+        {
+          'speed_latency_ms': line.speedLatencyMs,
+          'speed_kbps': line.speedKbps,
+          'speed_grade': line.speedGrade,
+          'speed_tested_at': line.speedTestedAt,
+        },
+        where: 'video_id = ? AND source_name = ? AND play_from = ?',
+        whereArgs: [videoId, line.sourceName, line.playFrom],
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  // ==================== Platform Watchlist Sync ====================
+
+  Future<List<PlatformAccount>> getPlatformAccounts({
+    bool onlyEnabled = false,
+  }) async {
+    final db = await database;
+    final rows = await db.query(
+      'platform_accounts',
+      where: onlyEnabled ? 'enabled = 1' : null,
+      orderBy: 'created_at DESC',
     );
+    return rows.map(PlatformAccount.fromMap).toList();
+  }
+
+  Future<int> upsertPlatformAccount(PlatformAccount account) async {
+    final db = await database;
+    if (account.id != null) {
+      await db.update(
+        'platform_accounts',
+        account.toMap(),
+        where: 'id = ?',
+        whereArgs: [account.id],
+      );
+      return account.id!;
+    }
+    final existing = await db.query(
+      'platform_accounts',
+      columns: ['id'],
+      where: 'platform = ? AND identifier = ?',
+      whereArgs: [account.platform.name, account.identifier],
+      limit: 1,
+    );
+    if (existing.isNotEmpty) {
+      final id = existing.first['id'] as int;
+      await db.update(
+        'platform_accounts',
+        account.copyWith(id: id).toMap(),
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      return id;
+    }
+    return db.insert('platform_accounts', account.toMap());
+  }
+
+  Future<void> deletePlatformAccount(int id) async {
+    final db = await database;
+    await db.delete('platform_accounts', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<List<PlatformSyncItem>> getPlatformSyncItems({
+    int? accountId,
+    int limit = 120,
+  }) async {
+    final db = await database;
+    final rows = await db.query(
+      'platform_sync_items',
+      where: accountId != null ? 'account_id = ?' : null,
+      whereArgs: accountId != null ? [accountId] : null,
+      orderBy: 'added_at DESC, updated_at DESC',
+      limit: limit,
+    );
+    return rows.map(PlatformSyncItem.fromMap).toList();
+  }
+
+  Future<PlatformSyncItem?> getPlatformSyncItem(
+    int accountId,
+    String externalId,
+  ) async {
+    final db = await database;
+    final rows = await db.query(
+      'platform_sync_items',
+      where: 'account_id = ? AND external_id = ?',
+      whereArgs: [accountId, externalId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return PlatformSyncItem.fromMap(rows.first);
+  }
+
+  Future<int> upsertPlatformSyncItem(PlatformSyncItem item) async {
+    final db = await database;
+    final existing = await db.query(
+      'platform_sync_items',
+      columns: ['id'],
+      where: 'account_id = ? AND external_id = ?',
+      whereArgs: [item.accountId, item.externalId],
+      limit: 1,
+    );
+    if (existing.isNotEmpty) {
+      final id = existing.first['id'] as int;
+      await db.update(
+        'platform_sync_items',
+        item.copyWith(id: id).toMap(),
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      return id;
+    }
+    return db.insert('platform_sync_items', item.toMap());
+  }
+
+  Future<void> deletePlatformSyncItem(int id) async {
+    final db = await database;
+    await db.delete('platform_sync_items', where: 'id = ?', whereArgs: [id]);
   }
 
   Future<VideoItem?> findVideoByTitleOrDouban({
@@ -527,6 +741,9 @@ class AppDatabase {
     for (final row in srcRows) {
       final line = VideoSourceLine.fromMap(row);
       grouped.putIfAbsent(line.videoId, () => []).add(line);
+    }
+    for (final list in grouped.values) {
+      list.sort((a, b) => b.speedSortScore.compareTo(a.speedSortScore));
     }
     return videoRows
         .map(

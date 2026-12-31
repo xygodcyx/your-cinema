@@ -1,0 +1,357 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+
+import '../data/models/video_models.dart';
+import 'download_manager.dart';
+
+enum StreamSpeedGrade {
+  fast('极速'),
+  medium('流畅'),
+  slow('偏慢'),
+  failed('不可用');
+
+  const StreamSpeedGrade(this.label);
+  final String label;
+
+  static StreamSpeedGrade? fromString(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    for (final v in StreamSpeedGrade.values) {
+      if (v.name == raw) return v;
+    }
+    return null;
+  }
+}
+
+class StreamProbeResult {
+  const StreamProbeResult({
+    required this.reachable,
+    required this.ttfbMs,
+    required this.speedKbps,
+    required this.grade,
+    required this.testedAt,
+  });
+
+  final bool reachable;
+  final int ttfbMs;
+  final int speedKbps;
+  final StreamSpeedGrade grade;
+  final int testedAt;
+
+  /// 综合流畅度得分（越高越快、越不易卡顿）
+  int get rankScore => computeRankScore(
+        reachable: reachable,
+        ttfbMs: ttfbMs,
+        speedKbps: speedKbps,
+      );
+
+  static int computeRankScore({
+    required bool reachable,
+    required int ttfbMs,
+    required int speedKbps,
+  }) {
+    if (!reachable) return -100000;
+    // 带宽权重为主（避免低码率卡顿），首包延迟为辅（决定秒播起播速度）
+    final bwPts = speedKbps.clamp(0, 12000) * 2;
+    final latencyPenalty = ttfbMs.clamp(0, 8000);
+    return 10000 + bwPts - latencyPenalty;
+  }
+
+  static StreamSpeedGrade classify({
+    required bool reachable,
+    required int ttfbMs,
+    required int speedKbps,
+  }) {
+    if (!reachable) return StreamSpeedGrade.failed;
+    if (speedKbps >= 800 && ttfbMs <= 1500) return StreamSpeedGrade.fast;
+    if (speedKbps >= 260 && ttfbMs <= 3500) return StreamSpeedGrade.medium;
+    return StreamSpeedGrade.slow;
+  }
+
+  static String formatSpeed(int speedKbps) {
+    if (speedKbps <= 0) return '';
+    if (speedKbps >= 1024) {
+      return '${(speedKbps / 1024).toStringAsFixed(1)}MB/s';
+    }
+    return '${speedKbps}KB/s';
+  }
+}
+
+/// 真实视频流测速引擎：
+/// - HLS (.m3u8)：拉取播放列表（含 Master 跳转），提取首片 .ts/.m4s 并读取前 256KB 实测起播延迟与真实带宽；
+/// - 直链 MP4/MKV：通过 Range: bytes=0-262143 实测 TTFB 与下载吞吐；
+/// - 杜绝只测 API 延迟导致的“接口快但播放卡顿”误判。
+class StreamSpeedTester {
+  StreamSpeedTester({Dio? dio})
+      : _dio = dio ??
+            Dio(
+              BaseOptions(
+                connectTimeout: const Duration(seconds: 4),
+                receiveTimeout: const Duration(seconds: 5),
+                followRedirects: true,
+                maxRedirects: 5,
+                headers: const {
+                  'User-Agent':
+                      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+                },
+              ),
+            );
+
+  static const int _probeByteLimit = 256 * 1024; // 256KB 轻量采样
+
+  final Dio _dio;
+
+  Future<StreamProbeResult> probeUrl(
+    String rawUrl, {
+    CancelToken? cancelToken,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final url = rawUrl.trim();
+    if (url.isEmpty ||
+        (!url.startsWith('http://') && !url.startsWith('https://'))) {
+      return StreamProbeResult(
+        reachable: false,
+        ttfbMs: 9999,
+        speedKbps: 0,
+        grade: StreamSpeedGrade.failed,
+        testedAt: now,
+      );
+    }
+
+    try {
+      if (url.toLowerCase().contains('.m3u8')) {
+        return await _probeHls(url, now, cancelToken: cancelToken);
+      }
+      return await _probeDirectStream(url, now, cancelToken: cancelToken);
+    } catch (_) {
+      return StreamProbeResult(
+        reachable: false,
+        ttfbMs: 9999,
+        speedKbps: 0,
+        grade: StreamSpeedGrade.failed,
+        testedAt: now,
+      );
+    }
+  }
+
+  Future<StreamProbeResult> _probeHls(
+    String playlistUrl,
+    int now, {
+    CancelToken? cancelToken,
+  }) async {
+    final sw = Stopwatch()..start();
+    var currentUri = Uri.parse(playlistUrl);
+
+    final resp = await _dio.get<String>(
+      currentUri.toString(),
+      cancelToken: cancelToken,
+      options: Options(responseType: ResponseType.plain),
+    );
+    final playlistTtfb = sw.elapsedMilliseconds;
+    final body = resp.data ?? '';
+    if ((resp.statusCode ?? 0) < 200 ||
+        (resp.statusCode ?? 0) >= 300 ||
+        !body.contains('#EXTM3U')) {
+      return StreamProbeResult(
+        reachable: false,
+        ttfbMs: 9999,
+        speedKbps: 0,
+        grade: StreamSpeedGrade.failed,
+        testedAt: now,
+      );
+    }
+
+    var parsed = HlsPlaylistParser.parse(body, currentUri);
+    if (parsed.isMaster && parsed.bestVariantUrl != null) {
+      currentUri = Uri.parse(parsed.bestVariantUrl!);
+      final subResp = await _dio.get<String>(
+        currentUri.toString(),
+        cancelToken: cancelToken,
+        options: Options(responseType: ResponseType.plain),
+      );
+      final subBody = subResp.data ?? '';
+      if (!subBody.contains('#EXTM3U')) {
+        return StreamProbeResult(
+          reachable: false,
+          ttfbMs: 9999,
+          speedKbps: 0,
+          grade: StreamSpeedGrade.failed,
+          testedAt: now,
+        );
+      }
+      parsed = HlsPlaylistParser.parse(subBody, currentUri);
+    }
+
+    if (parsed.segmentUrls.isEmpty) {
+      return StreamProbeResult(
+        reachable: false,
+        ttfbMs: 9999,
+        speedKbps: 0,
+        grade: StreamSpeedGrade.failed,
+        testedAt: now,
+      );
+    }
+
+    // 拉取首片 .ts 前 256KB 测量真实视频 CDN 速度
+    final segProbe = await _probeDirectStream(
+      parsed.segmentUrls.first,
+      now,
+      cancelToken: cancelToken,
+      allowAnyContentType: true,
+    );
+    if (!segProbe.reachable) return segProbe;
+
+    final totalTtfb = playlistTtfb + segProbe.ttfbMs;
+    return StreamProbeResult(
+      reachable: true,
+      ttfbMs: totalTtfb,
+      speedKbps: segProbe.speedKbps,
+      grade: StreamProbeResult.classify(
+        reachable: true,
+        ttfbMs: totalTtfb,
+        speedKbps: segProbe.speedKbps,
+      ),
+      testedAt: now,
+    );
+  }
+
+  Future<StreamProbeResult> _probeDirectStream(
+    String url,
+    int now, {
+    CancelToken? cancelToken,
+    bool allowAnyContentType = false,
+  }) async {
+    final internalToken = CancelToken();
+    cancelToken?.whenCancel.then((_) {
+      if (!internalToken.isCancelled) internalToken.cancel('parent');
+    });
+
+    final sw = Stopwatch()..start();
+    final resp = await _dio.get<ResponseBody>(
+      url,
+      cancelToken: internalToken,
+      options: Options(
+        responseType: ResponseType.stream,
+        headers: const {'Range': 'bytes=0-262143'},
+      ),
+    );
+    final ttfb = sw.elapsedMilliseconds.clamp(1, 30000);
+    final code = resp.statusCode ?? 0;
+    if (code < 200 || code >= 300) {
+      return StreamProbeResult(
+        reachable: false,
+        ttfbMs: 9999,
+        speedKbps: 0,
+        grade: StreamSpeedGrade.failed,
+        testedAt: now,
+      );
+    }
+
+    if (!allowAnyContentType) {
+      final ct = (resp.headers.value('content-type') ?? '').toLowerCase();
+      if (ct.contains('text/html')) {
+        return StreamProbeResult(
+          reachable: false,
+          ttfbMs: 9999,
+          speedKbps: 0,
+          grade: StreamSpeedGrade.failed,
+          testedAt: now,
+        );
+      }
+    }
+
+    final dlSw = Stopwatch()..start();
+    var bytesRead = 0;
+    try {
+      await for (final Uint8List chunk in resp.data!.stream) {
+        bytesRead += chunk.length;
+        if (bytesRead >= _probeByteLimit || dlSw.elapsedMilliseconds >= 2500) {
+          if (!internalToken.isCancelled) internalToken.cancel('limit_reached');
+          break;
+        }
+      }
+    } catch (_) {
+      // 主动截断读取（limit_reached）属于正常结束
+      if (bytesRead == 0) rethrow;
+    } finally {
+      dlSw.stop();
+    }
+
+    if (bytesRead <= 0) {
+      return StreamProbeResult(
+        reachable: false,
+        ttfbMs: 9999,
+        speedKbps: 0,
+        grade: StreamSpeedGrade.failed,
+        testedAt: now,
+      );
+    }
+
+    final dlMs = dlSw.elapsedMilliseconds.clamp(10, 30000);
+    // KB/s = (bytes / 1024) / (ms / 1000)
+    final kbps = ((bytesRead * 1000) / (1024 * dlMs)).round();
+    final grade = StreamProbeResult.classify(
+      reachable: true,
+      ttfbMs: ttfb,
+      speedKbps: kbps,
+    );
+    return StreamProbeResult(
+      reachable: true,
+      ttfbMs: ttfb,
+      speedKbps: kbps,
+      grade: grade,
+      testedAt: now,
+    );
+  }
+
+  /// 对一组播放线路并发测速，返回按流畅度（最快、最不易卡顿）排序后的线路列表
+  Future<List<VideoSourceLine>> testAndSortLines(
+    List<VideoSourceLine> lines, {
+    int concurrency = 5,
+    CancelToken? cancelToken,
+    void Function(List<VideoSourceLine> partialSorted)? onProgress,
+  }) async {
+    if (lines.isEmpty) return const [];
+
+    final updated = List<VideoSourceLine>.from(lines);
+    var nextIdx = 0;
+
+    Future<void> worker() async {
+      while (!(cancelToken?.isCancelled ?? false)) {
+        final idx = nextIdx++;
+        if (idx >= updated.length) break;
+        final line = updated[idx];
+        final eps = line.episodes;
+        if (eps.isEmpty) {
+          updated[idx] = line.copyWithSpeed(
+            speedLatencyMs: 9999,
+            speedKbps: 0,
+            speedGrade: StreamSpeedGrade.failed.name,
+            speedTestedAt: DateTime.now().millisecondsSinceEpoch,
+          );
+          continue;
+        }
+        final probe = await probeUrl(eps.first.url, cancelToken: cancelToken);
+        if (cancelToken?.isCancelled ?? false) break;
+        updated[idx] = line.copyWithSpeed(
+          speedLatencyMs: probe.ttfbMs,
+          speedKbps: probe.speedKbps,
+          speedGrade: probe.grade.name,
+          speedTestedAt: probe.testedAt,
+        );
+        onProgress?.call(sortLinesBySpeed(updated));
+      }
+    }
+
+    final workerCount = lines.length < concurrency ? lines.length : concurrency;
+    await Future.wait(List.generate(workerCount, (_) => worker()));
+    return sortLinesBySpeed(updated);
+  }
+
+  static List<VideoSourceLine> sortLinesBySpeed(List<VideoSourceLine> lines) {
+    final copy = List<VideoSourceLine>.from(lines);
+    copy.sort((a, b) => b.speedSortScore.compareTo(a.speedSortScore));
+    return copy;
+  }
+}

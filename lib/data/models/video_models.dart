@@ -166,6 +166,10 @@ class VideoSourceLine {
     required this.playUrlRaw,
     this.downUrlRaw = '',
     this.remoteVodId = '',
+    this.speedLatencyMs,
+    this.speedKbps,
+    this.speedGrade = '',
+    this.speedTestedAt,
     required this.updatedAt,
   });
 
@@ -177,13 +181,69 @@ class VideoSourceLine {
   final String playUrlRaw;
   final String downUrlRaw;
   final String remoteVodId;
+  final int? speedLatencyMs;
+  final int? speedKbps;
+  final String speedGrade; // fast | medium | slow | failed | ''
+  final int? speedTestedAt;
   final int updatedAt;
 
   List<EpisodeItem> get episodes => EpisodeParser.parseSingleLine(playUrlRaw);
 
+  bool get hasSpeedResult => speedGrade.isNotEmpty;
+  bool get isFailedSpeed => speedGrade == 'failed';
+
+  /// 排序优先级：已测速且流畅（高带宽 + 低延迟） > 未测速直连 HLS > 未测速其他 > 不可用
+  int get speedSortScore {
+    if (speedGrade == 'failed') return -100000;
+    if (speedGrade.isNotEmpty && speedLatencyMs != null && speedKbps != null) {
+      final bwPts = speedKbps!.clamp(0, 12000) * 2;
+      final latPenalty = speedLatencyMs!.clamp(0, 8000);
+      return 10000 + bwPts - latPenalty;
+    }
+    final eps = episodes;
+    if (eps.any((e) => e.isHls)) return 200;
+    if (eps.any((e) => e.isDirectVideo)) return 100;
+    return 0;
+  }
+
+  String get speedBadgeText {
+    if (speedGrade == 'failed') return '不可用';
+    if (speedLatencyMs == null) return '';
+    final bw = speedKbps != null && speedKbps! > 0
+        ? (speedKbps! >= 1024
+            ? '${(speedKbps! / 1024).toStringAsFixed(1)}MB/s'
+            : '${speedKbps!}KB/s')
+        : '';
+    return bw.isNotEmpty ? '${speedLatencyMs}ms · $bw' : '${speedLatencyMs}ms';
+  }
+
   String get displayLabel {
     if (playFrom.isEmpty || playFrom == sourceName) return sourceName;
     return '$sourceName · $playFrom';
+  }
+
+  VideoSourceLine copyWithSpeed({
+    int? videoId,
+    int? speedLatencyMs,
+    int? speedKbps,
+    String? speedGrade,
+    int? speedTestedAt,
+  }) {
+    return VideoSourceLine(
+      id: id,
+      videoId: videoId ?? this.videoId,
+      sourceId: sourceId,
+      sourceName: sourceName,
+      playFrom: playFrom,
+      playUrlRaw: playUrlRaw,
+      downUrlRaw: downUrlRaw,
+      remoteVodId: remoteVodId,
+      speedLatencyMs: speedLatencyMs ?? this.speedLatencyMs,
+      speedKbps: speedKbps ?? this.speedKbps,
+      speedGrade: speedGrade ?? this.speedGrade,
+      speedTestedAt: speedTestedAt ?? this.speedTestedAt,
+      updatedAt: updatedAt,
+    );
   }
 
   Map<String, Object?> toMap() => {
@@ -195,6 +255,10 @@ class VideoSourceLine {
         'play_url_raw': playUrlRaw,
         'down_url_raw': downUrlRaw,
         'remote_vod_id': remoteVodId,
+        'speed_latency_ms': speedLatencyMs,
+        'speed_kbps': speedKbps,
+        'speed_grade': speedGrade,
+        'speed_tested_at': speedTestedAt,
         'updated_at': updatedAt,
       };
 
@@ -208,6 +272,10 @@ class VideoSourceLine {
       playUrlRaw: (map['play_url_raw'] as String?) ?? '',
       downUrlRaw: (map['down_url_raw'] as String?) ?? '',
       remoteVodId: (map['remote_vod_id'] as String?) ?? '',
+      speedLatencyMs: map['speed_latency_ms'] as int?,
+      speedKbps: map['speed_kbps'] as int?,
+      speedGrade: (map['speed_grade'] as String?) ?? '',
+      speedTestedAt: map['speed_tested_at'] as int?,
       updatedAt: (map['updated_at'] as int?) ?? 0,
     );
   }
