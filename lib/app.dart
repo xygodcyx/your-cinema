@@ -7,7 +7,9 @@ import 'core/theme/app_theme.dart';
 import 'core/theme/theme_controller.dart';
 import 'data/db/app_database.dart';
 import 'services/background_chart_collector.dart';
+import 'services/community_comment_service.dart';
 import 'services/crawler_service.dart';
+import 'services/danmaku_service.dart';
 import 'services/dlna_cast_service.dart';
 import 'services/douban_chart_service.dart';
 import 'services/download_manager.dart';
@@ -34,6 +36,8 @@ class _YourCinemaAppState extends State<YourCinemaApp>
   late final DownloadManager _downloadManager;
   late final PlatformSyncService _platformSyncService;
   late final BackgroundChartCollector _backgroundCollector;
+  late final CommunityCommentService _commentService;
+  late final DanmakuService _danmakuService;
 
   @override
   void initState() {
@@ -49,6 +53,8 @@ class _YourCinemaAppState extends State<YourCinemaApp>
     _backgroundCollector = BackgroundChartCollector(
       chartService: _chartService,
     );
+    _commentService = CommunityCommentService();
+    _danmakuService = DanmakuService();
 
     if (widget.bootstrap) {
       _initAsync();
@@ -105,6 +111,8 @@ class _YourCinemaAppState extends State<YourCinemaApp>
         Provider.value(value: _chartService),
         Provider.value(value: _searchEngine),
         Provider.value(value: _backgroundCollector),
+        Provider.value(value: _commentService),
+        Provider.value(value: _danmakuService),
         ChangeNotifierProvider.value(value: _crawlerService),
         ChangeNotifierProvider.value(value: _castService),
         ChangeNotifierProvider.value(value: _downloadManager),

@@ -8,10 +8,13 @@ import '../../data/db/app_database.dart';
 import '../../data/models/chart_models.dart';
 import '../../data/models/media_models.dart';
 import '../../data/models/video_models.dart';
+import '../../services/community_comment_service.dart';
 import '../../services/download_manager.dart';
 import '../../services/search_engine.dart';
 import '../../services/stream_speed_tester.dart';
 import '../widgets/cast_sheet.dart';
+import '../widgets/community_reviews_section.dart';
+import '../widgets/episode_picker_section.dart';
 import '../widgets/poster_image.dart';
 import 'player_page.dart';
 
@@ -41,8 +44,25 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   bool _resolvingSources = false;
   bool _speedTesting = false;
   int _selectedSourceIdx = 0;
+  String? _userSelectedSourceKey;
+  Map<int, String> _episodeNames = const {};
   CancelToken? _cancelToken;
   CancelToken? _speedToken;
+  CancelToken? _epMetaToken;
+
+  String _sourceIdentity(VideoSourceLine s) => '${s.sourceName}|${s.playFrom}';
+
+  List<String> _distinctSourceNames(List<VideoSourceLine> list) {
+    final counts = <String, int>{};
+    return [
+      for (final s in list)
+        () {
+          final c = (counts[s.sourceName] ?? 0) + 1;
+          counts[s.sourceName] = c;
+          return c == 1 ? s.sourceName : '${s.sourceName} $c';
+        }(),
+    ];
+  }
 
   String get _title => _video?.title ?? widget.chartEntry?.title ?? '';
   String get _coverUrl {
@@ -150,9 +170,27 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
 
     if (_sources.isEmpty) {
       await _matchRemoteSources();
-    } else if (!_sources.any((s) => s.hasSpeedResult)) {
-      unawaited(_runSpeedTest());
     }
+    _loadEpisodeTitlesIfMulti();
+  }
+
+  void _loadEpisodeTitlesIfMulti() {
+    if (_episodeNames.isNotEmpty || _title.isEmpty) return;
+    final maxEps = _sources.fold<int>(
+      0,
+      (best, s) => s.episodes.length > best ? s.episodes.length : best,
+    );
+    if (maxEps <= 1) return;
+    _epMetaToken?.cancel();
+    final token = CancelToken();
+    _epMetaToken = token;
+    context
+        .read<CommunityCommentService>()
+        .fetchEpisodeTitles(title: _title, cancelToken: token)
+        .then((names) {
+      if (!mounted || token.isCancelled || names.isEmpty) return;
+      setState(() => _episodeNames = names);
+    });
   }
 
   Future<void> _matchRemoteSources() async {
@@ -193,13 +231,11 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       if (matched != null) {
         _video = matched.copyWith(id: _video?.id ?? matched.id);
         _selectedSourceIdx = 0;
+        _userSelectedSourceKey = null;
       }
       _resolvingSources = false;
     });
-
-    if (_sources.isNotEmpty) {
-      unawaited(_runSpeedTest());
-    }
+    _loadEpisodeTitlesIfMulti();
   }
 
   Future<void> _runSpeedTest() async {
@@ -215,17 +251,35 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       cancelToken: token,
       onProgress: (partial) {
         if (!mounted || token.isCancelled) return;
+        final activeKey = _userSelectedSourceKey ??
+            (_activeSource != null ? _sourceIdentity(_activeSource!) : null);
+        final keptIdx = activeKey != null
+            ? partial.indexWhere((s) => _sourceIdentity(s) == activeKey)
+            : -1;
         setState(() {
           _video = _video?.copyWith(sources: partial);
-          _selectedSourceIdx = 0;
+          if (keptIdx >= 0) {
+            _selectedSourceIdx = keptIdx;
+          } else if (_selectedSourceIdx >= partial.length) {
+            _selectedSourceIdx = 0;
+          }
         });
       },
     );
 
     if (!mounted || token.isCancelled) return;
+    final activeKey = _userSelectedSourceKey ??
+        (_activeSource != null ? _sourceIdentity(_activeSource!) : null);
+    final keptIdx = activeKey != null
+        ? sorted.indexWhere((s) => _sourceIdentity(s) == activeKey)
+        : -1;
     setState(() {
       _video = _video?.copyWith(sources: sorted);
-      _selectedSourceIdx = 0;
+      if (keptIdx >= 0) {
+        _selectedSourceIdx = keptIdx;
+      } else if (_selectedSourceIdx >= sorted.length) {
+        _selectedSourceIdx = 0;
+      }
       _speedTesting = false;
     });
 
@@ -315,6 +369,24 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   void _playDefaultOrResume() {
     if (_sources.isEmpty) return;
     if (_history != null) {
+      if (_userSelectedSourceKey != null && _activeSource != null) {
+        // 用户手动点选了线路时，优先尊重用户当前选择
+        final eps = _activeSource!.episodes;
+        if (eps.isNotEmpty) {
+          final byTitle = eps.indexWhere(
+            (e) => e.title.trim() == _history!.episodeTitle.trim(),
+          );
+          final epIdx = byTitle >= 0
+              ? byTitle
+              : _history!.episodeIndex.clamp(0, eps.length - 1);
+          _openPlayer(
+            sourceIdx: _selectedSourceIdx,
+            episodeIdx: epIdx,
+            initialPosMs: _history!.positionMs,
+          );
+          return;
+        }
+      }
       final selection = StreamSpeedTester.pickBestResumeLine(
         sources: _sources,
         history: _history!,
@@ -396,6 +468,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   void dispose() {
     _cancelToken?.cancel();
     _speedToken?.cancel();
+    _epMetaToken?.cancel();
     super.dispose();
   }
 
@@ -576,51 +649,59 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
             const SizedBox(height: 6),
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (var i = 0; i < _sources.length; i++)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        showCheckmark: false,
-                        visualDensity: VisualDensity.compact,
-                        label: Text(
-                          _sources[i].hasSpeedResult
-                              ? '${_sources[i].sourceName} ${_sources[i].speedBadgeText}'
-                              : _sources[i].sourceName,
+              child: Builder(
+                builder: (_) {
+                  final distinctNames = _distinctSourceNames(_sources);
+                  return Row(
+                    children: [
+                      for (var i = 0; i < _sources.length; i++)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            showCheckmark: false,
+                            visualDensity: VisualDensity.compact,
+                            label: Text(
+                              _sources[i].hasSpeedResult
+                                  ? '${distinctNames[i]} ${_sources[i].speedBadgeText}'
+                                  : distinctNames[i],
+                            ),
+                            selected: i == _selectedSourceIdx,
+                            onSelected: (_) => setState(() {
+                              _selectedSourceIdx = i;
+                              _userSelectedSourceKey =
+                                  _sourceIdentity(_sources[i]);
+                            }),
+                          ),
                         ),
-                        selected: i == _selectedSourceIdx,
-                        onSelected: (_) =>
-                            setState(() => _selectedSourceIdx = i),
-                      ),
-                    ),
-                ],
+                    ],
+                  );
+                },
               ),
             ),
             const SizedBox(height: 16),
-            Row(
-              children: [
-                Text(
-                  '选集 (${episodes.length})',
-                  style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const Spacer(),
-                if (episodes.isNotEmpty)
-                  TextButton.icon(
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    onPressed: () => _showBatchDownloadSheet(episodes),
-                    icon: const Icon(
-                      Icons.download_for_offline_outlined,
-                      size: 17,
-                    ),
-                    label: const Text('批量下载'),
-                  ),
-              ],
+            EpisodePickerSection(
+              episodes: episodes,
+              activeIndex: _history?.episodeIndex,
+              activeTitle: _history?.episodeTitle,
+              episodeNames: _episodeNames,
+              onSelectEpisode: (epIdx) => _openPlayer(
+                sourceIdx: _selectedSourceIdx,
+                episodeIdx: epIdx,
+              ),
+              trailing: episodes.isNotEmpty
+                  ? TextButton.icon(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: () => _showBatchDownloadSheet(episodes),
+                      icon: const Icon(
+                        Icons.download_for_offline_outlined,
+                        size: 17,
+                      ),
+                      label: const Text('批量下载'),
+                    )
+                  : null,
             ),
-            const SizedBox(height: 8),
-            _buildEpisodeGrid(episodes),
           ],
           if (_summary.isNotEmpty) ...[
             const SizedBox(height: 20),
@@ -637,6 +718,15 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
               ),
             ),
           ],
+          if (_title.isNotEmpty) ...[
+            const SizedBox(height: 20),
+            CommunityReviewsSection(
+              title: _title,
+              doubanId: _video?.doubanId.isNotEmpty == true
+                  ? _video!.doubanId
+                  : (widget.chartEntry?.doubanId ?? ''),
+            ),
+          ],
         ],
       ),
     );
@@ -648,65 +738,6 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       (prev, e) => e.title.length > prev ? e.title.length : prev,
     );
     return maxLen > 6 ? 3 : 4;
-  }
-
-  Widget _buildEpisodeGrid(List<EpisodeItem> episodes) {
-    final cs = Theme.of(context).colorScheme;
-    final tt = Theme.of(context).textTheme;
-    final cols = _episodeGridColumns(episodes);
-
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      itemCount: episodes.length,
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: cols,
-        mainAxisSpacing: 8,
-        crossAxisSpacing: 8,
-        mainAxisExtent: 38,
-      ),
-      itemBuilder: (_, i) {
-        final ep = episodes[i];
-        final isLastWatched = _history != null &&
-            (_history!.episodeTitle == ep.title || _history!.episodeIndex == i);
-        return Material(
-          color: isLastWatched
-              ? cs.primaryContainer
-              : cs.surfaceContainerLowest,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(8),
-            side: BorderSide(
-              color: isLastWatched
-                  ? cs.primary.withValues(alpha: 0.5)
-                  : cs.outlineVariant.withValues(alpha: 0.8),
-            ),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: () => _openPlayer(
-              sourceIdx: _selectedSourceIdx,
-              episodeIdx: i,
-            ),
-            child: Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                child: Text(
-                  ep.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: tt.labelMedium?.copyWith(
-                    color:
-                        isLastWatched ? cs.onPrimaryContainer : cs.onSurface,
-                    fontWeight:
-                        isLastWatched ? FontWeight.w700 : FontWeight.w500,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-    );
   }
 
   void _showBatchDownloadSheet(List<EpisodeItem> episodes) {

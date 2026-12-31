@@ -1,23 +1,31 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../core/platform/native_bridge.dart';
 import '../../data/db/app_database.dart';
+import '../../data/models/community_models.dart';
 import '../../data/models/media_models.dart';
 import '../../data/models/video_models.dart';
 import '../../services/background_chart_collector.dart';
+import '../../services/community_comment_service.dart';
+import '../../services/danmaku_service.dart';
 import '../../services/download_manager.dart';
 import '../widgets/cast_sheet.dart';
+import '../widgets/community_reviews_section.dart';
+import '../widgets/danmaku_overlay.dart';
+import '../widgets/episode_picker_section.dart';
 import '../widgets/player_gesture_math.dart';
 
 enum _PlayerHudMode { none, brightness, volume, seek, toast }
 
-enum _QuickPanelMode { none, speed, volume }
+enum _QuickPanelMode { none, speed, volume, danmaku }
 
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
@@ -100,6 +108,26 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _autoNextTriggered = false;
   BackgroundChartCollector? _bgCollector;
 
+  // 多平台合并弹幕 + 分集标题状态
+  DanmakuBundle? _danmakuBundle;
+  bool _loadingDanmaku = false;
+  DanmakuSettings _danmakuSettings = const DanmakuSettings();
+  CancelToken? _danmakuToken;
+  Map<int, String> _episodeNames = const {};
+  CancelToken? _epMetaToken;
+
+  List<String> _distinctSourceNames(List<VideoSourceLine> list) {
+    final counts = <String, int>{};
+    return [
+      for (final s in list)
+        () {
+          final c = (counts[s.sourceName] ?? 0) + 1;
+          counts[s.sourceName] = c;
+          return c == 1 ? s.sourceName : '${s.sourceName} $c';
+        }(),
+    ];
+  }
+
   List<VideoSourceLine> get _sources => widget.video?.sources ?? const [];
 
   VideoSourceLine? get _activeSource =>
@@ -124,7 +152,81 @@ class _PlayerPageState extends State<PlayerPage> {
     _bgCollector = context.read<BackgroundChartCollector?>();
     _bgCollector?.setUserBusy(true);
     _preloadDeviceMediaLevels();
+    _loadDanmakuPreferences();
+    _loadEpisodeTitlesIfMulti();
     _initPlayer(_currentUrl, seekMs: widget.initialPositionMs);
+  }
+
+  Future<void> _loadDanmakuPreferences() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      setState(() {
+        _danmakuSettings = DanmakuSettings(
+          enabled: prefs.getBool('danmaku_enabled') ?? true,
+          opacity: prefs.getDouble('danmaku_opacity') ?? 0.85,
+          fontScale: prefs.getDouble('danmaku_font_scale') ?? 1.0,
+          areaFraction: prefs.getDouble('danmaku_area') ?? 0.5,
+        );
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _updateDanmakuSettings(DanmakuSettings next) async {
+    setState(() => _danmakuSettings = next);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('danmaku_enabled', next.enabled);
+      await prefs.setDouble('danmaku_opacity', next.opacity);
+      await prefs.setDouble('danmaku_font_scale', next.fontScale);
+      await prefs.setDouble('danmaku_area', next.areaFraction);
+    } catch (_) {}
+  }
+
+  void _loadEpisodeTitlesIfMulti() {
+    if (_episodes.length <= 1 || _episodeNames.isNotEmpty) return;
+    _epMetaToken?.cancel();
+    final token = CancelToken();
+    _epMetaToken = token;
+    context
+        .read<CommunityCommentService?>()
+        ?.fetchEpisodeTitles(title: widget.title, cancelToken: token)
+        .then((names) {
+      if (!mounted || token.isCancelled || names.isEmpty) return;
+      setState(() => _episodeNames = names);
+    });
+  }
+
+  Future<void> _loadDanmaku({
+    int? durationSeconds,
+    bool forceRefresh = false,
+  }) async {
+    final svc = context.read<DanmakuService?>();
+    if (svc == null) return;
+    _danmakuToken?.cancel();
+    final token = CancelToken();
+    _danmakuToken = token;
+    if (mounted) {
+      setState(() {
+        _loadingDanmaku = true;
+        if (forceRefresh) _danmakuBundle = null;
+      });
+    }
+
+    final bundle = await svc.loadMergedDanmaku(
+      title: widget.title,
+      episodeIndex: _episodeIdx,
+      episodeTitle: _currentEpisodeTitle,
+      doubanId: widget.video?.doubanId ?? '',
+      durationSeconds: durationSeconds,
+      forceRefresh: forceRefresh,
+      cancelToken: token,
+    );
+    if (!mounted || token.isCancelled) return;
+    setState(() {
+      _danmakuBundle = bundle;
+      _loadingDanmaku = false;
+    });
   }
 
   Future<void> _preloadDeviceMediaLevels() async {
@@ -199,6 +301,11 @@ class _PlayerPageState extends State<PlayerPage> {
       });
       _scheduleControlsHide();
       _startHistoryTicker();
+      unawaited(
+        _loadDanmaku(
+          durationSeconds: ctrl.value.duration.inSeconds,
+        ),
+      );
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -749,6 +856,8 @@ class _PlayerPageState extends State<PlayerPage> {
     _hudHideTimer?.cancel();
     _bufferDebounceTimer?.cancel();
     _historyTimer?.cancel();
+    _danmakuToken?.cancel();
+    _epMetaToken?.cancel();
     unawaited(_saveWatchHistory());
     _controller?.removeListener(_onVideoTick);
     _controller?.dispose();
@@ -808,6 +917,21 @@ class _PlayerPageState extends State<PlayerPage> {
                               ? _controller!.value.aspectRatio
                               : 16 / 9,
                           child: VideoPlayer(_controller!),
+                        ),
+                      ),
+                    if (_danmakuBundle != null &&
+                        _danmakuBundle!.items.isNotEmpty)
+                      Positioned.fill(
+                        child: DanmakuOverlay(
+                          items: _danmakuBundle!.items,
+                          positionMs:
+                              _controller?.value.position.inMilliseconds ?? 0,
+                          isPlaying: (_controller?.value.isPlaying ?? false) &&
+                              !_isBuffering,
+                          playbackSpeed:
+                              _isLongPressBoosting ? _activeBoostSpeed : _speed,
+                          settings: _danmakuSettings,
+                          isFullscreen: _isFullscreen,
                         ),
                       ),
                     if (_useFallbackDim)
@@ -978,44 +1102,49 @@ class _PlayerPageState extends State<PlayerPage> {
                           const SizedBox(height: 8),
                           SingleChildScrollView(
                             scrollDirection: Axis.horizontal,
-                            child: Row(
-                              children: [
-                                for (var i = 0; i < _sources.length; i++)
-                                  Padding(
-                                    padding: const EdgeInsets.only(right: 8),
-                                    child: ChoiceChip(
-                                      label: Text(_sources[i].displayLabel),
-                                      selected: i == _sourceIdx,
-                                      onSelected: (_) => _switchSource(i),
-                                    ),
-                                  ),
-                              ],
+                            child: Builder(
+                              builder: (_) {
+                                final distinctNames =
+                                    _distinctSourceNames(_sources);
+                                return Row(
+                                  children: [
+                                    for (var i = 0; i < _sources.length; i++)
+                                      Padding(
+                                        padding:
+                                            const EdgeInsets.only(right: 8),
+                                        child: ChoiceChip(
+                                          showCheckmark: false,
+                                          visualDensity: VisualDensity.compact,
+                                          label: Text(
+                                            _sources[i].hasSpeedResult
+                                                ? '${distinctNames[i]} ${_sources[i].speedBadgeText}'
+                                                : distinctNames[i],
+                                          ),
+                                          selected: i == _sourceIdx,
+                                          onSelected: (_) => _switchSource(i),
+                                        ),
+                                      ),
+                                  ],
+                                );
+                              },
                             ),
                           ),
                         ],
                         if (_episodes.length > 1) ...[
                           const SizedBox(height: 16),
-                          Text(
-                            '选集 (${_episodes.length})',
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleSmall
-                                ?.copyWith(fontWeight: FontWeight.w600),
-                          ),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              for (var i = 0; i < _episodes.length; i++)
-                                ChoiceChip(
-                                  label: Text(_episodes[i].title),
-                                  selected: i == _episodeIdx,
-                                  onSelected: (_) => _switchEpisode(i),
-                                ),
-                            ],
+                          EpisodePickerSection(
+                            episodes: _episodes,
+                            activeIndex: _episodeIdx,
+                            activeTitle: _currentEpisodeTitle,
+                            episodeNames: _episodeNames,
+                            onSelectEpisode: _switchEpisode,
                           ),
                         ],
+                        const SizedBox(height: 18),
+                        CommunityReviewsSection(
+                          title: widget.title,
+                          doubanId: widget.video?.doubanId ?? '',
+                        ),
                       ],
                     ),
                   ),
@@ -1291,6 +1420,101 @@ class _PlayerPageState extends State<PlayerPage> {
             ],
           ),
         );
+      case _QuickPanelMode.danmaku:
+        final count = _danmakuBundle?.totalCount ?? 0;
+        final areas = <(double, String)>[
+          (0.25, '1/4'),
+          (0.5, '半屏'),
+          (0.75, '3/4'),
+          (1.0, '全屏'),
+        ];
+        final scales = <(double, String)>[
+          (0.85, '小'),
+          (1.0, '中'),
+          (1.2, '大'),
+        ];
+        return _HudPill(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _MiniSettingTag(
+                  label: _danmakuSettings.enabled ? '已开' : '已关',
+                  selected: _danmakuSettings.enabled,
+                  onTap: () => unawaited(
+                    _updateDanmakuSettings(
+                      _danmakuSettings.copyWith(
+                        enabled: !_danmakuSettings.enabled,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                for (final (area, label) in areas) ...[
+                  _MiniSettingTag(
+                    label: label,
+                    selected:
+                        (_danmakuSettings.areaFraction - area).abs() < 0.05,
+                    onTap: () => unawaited(
+                      _updateDanmakuSettings(
+                        _danmakuSettings.copyWith(
+                          enabled: true,
+                          areaFraction: area,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                const SizedBox(width: 4),
+                for (final (scale, label) in scales) ...[
+                  _MiniSettingTag(
+                    label: label,
+                    selected:
+                        (_danmakuSettings.fontScale - scale).abs() < 0.05,
+                    onTap: () => unawaited(
+                      _updateDanmakuSettings(
+                        _danmakuSettings.copyWith(
+                          enabled: true,
+                          fontScale: scale,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                const SizedBox(width: 4),
+                Text(
+                  _loadingDanmaku ? '加载中' : '$count 条',
+                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+                const SizedBox(width: 4),
+                InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: _loadingDanmaku
+                      ? null
+                      : () => unawaited(
+                            _loadDanmaku(
+                              durationSeconds:
+                                  _controller?.value.duration.inSeconds,
+                              forceRefresh: true,
+                            ),
+                          ),
+                  child: const Padding(
+                    padding: EdgeInsets.all(4),
+                    child: Icon(
+                      Icons.refresh_rounded,
+                      color: Colors.white70,
+                      size: 14,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
     }
   }
 
@@ -1535,6 +1759,14 @@ class _PlayerPageState extends State<PlayerPage> {
                             children: [
                               const Spacer(),
                               _OverlayActionChip(
+                                label: _danmakuSettings.enabled ? '弹幕' : '弹幕关',
+                                active: _quickPanel == _QuickPanelMode.danmaku ||
+                                    _danmakuSettings.enabled,
+                                onTap: () =>
+                                    _openQuickPanel(_QuickPanelMode.danmaku),
+                              ),
+                              const SizedBox(width: 6),
+                              _OverlayActionChip(
                                 label: _speed == 1.0
                                     ? '倍速'
                                     : PlayerGestureMath.formatSpeedLabel(
@@ -1580,6 +1812,41 @@ class _PlayerPageState extends State<PlayerPage> {
                 ],
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniSettingTag extends StatelessWidget {
+  const _MiniSettingTag({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        decoration: BoxDecoration(
+          color: selected ? Colors.white : Colors.white.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? Colors.black : Colors.white,
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
           ),
         ),
       ),
