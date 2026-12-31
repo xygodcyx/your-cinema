@@ -491,7 +491,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
             const LinearProgressIndicator(minHeight: 2),
             const SizedBox(height: 8),
             Text(
-              '并发检索资源站中',
+              '找片中...',
               style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
             ),
           ],
@@ -504,7 +504,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                   children: [
                     Expanded(
                       child: Text(
-                        '当前资源站未命中可播片源',
+                        '暂未找到可播片源',
                         style: tt.bodyMedium?.copyWith(
                           color: cs.onSurfaceVariant,
                         ),

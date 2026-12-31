@@ -106,14 +106,41 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
     return Scaffold(
       appBar: AppBar(
-        toolbarHeight: 48,
-        title: const Text('发现'),
-        actions: [
-          IconButton(
-            tooltip: '搜索',
-            onPressed: widget.onJumpSearch,
-            icon: const Icon(Icons.search_rounded, size: 22),
+        toolbarHeight: 50,
+        titleSpacing: 12,
+        title: GestureDetector(
+          onTap: widget.onJumpSearch,
+          child: Container(
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.search_rounded,
+                  size: 18,
+                  color: cs.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '搜片名 / 拼音 / 导演',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: cs.onSurfaceVariant,
+                          fontSize: 13,
+                        ),
+                  ),
+                ),
+              ],
+            ),
           ),
+        ),
+        actions: [
           IconButton(
             tooltip: '刷新',
             onPressed: _refreshing ? null : _refreshCurrentGroup,
@@ -123,7 +150,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                     height: 16,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : const Icon(Icons.refresh_rounded, size: 22),
+                : const Icon(Icons.refresh_rounded, size: 21),
           ),
         ],
       ),

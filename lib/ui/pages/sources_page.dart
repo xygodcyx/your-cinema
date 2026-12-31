@@ -59,7 +59,7 @@ class _SourcesPageState extends State<SourcesPage> {
       await AppDatabase.instance.updateCollectSourceStatus(
         id: src.id!,
         latencyMs: res.ok ? res.latencyMs : null,
-        lastStatus: res.message,
+        lastStatus: res.ok ? '${res.latencyMs}ms' : '不可用',
       );
     }
     await _load();
@@ -70,6 +70,12 @@ class _SourcesPageState extends State<SourcesPage> {
     setState(() => _testingAll = true);
     await Future.wait(_sources.where((s) => s.enabled).map(_testSingle));
     if (mounted) setState(() => _testingAll = false);
+  }
+
+  String _shortHost(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri != null && uri.host.isNotEmpty) return uri.host;
+    return url;
   }
 
   Future<void> _openEditDialog([CollectSource? existing]) async {
@@ -84,7 +90,7 @@ class _SourcesPageState extends State<SourcesPage> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(existing == null ? '添加资源站' : '编辑资源站'),
+          title: Text(existing == null ? '添加片源' : '编辑片源'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -96,8 +102,8 @@ class _SourcesPageState extends State<SourcesPage> {
               TextField(
                 controller: urlCtrl,
                 decoration: const InputDecoration(
-                  labelText: '接口地址',
-                  hintText: 'https://.../api.php/provide/vod/',
+                  labelText: '地址',
+                  hintText: 'https://...',
                 ),
               ),
               const SizedBox(height: 10),
@@ -106,7 +112,7 @@ class _SourcesPageState extends State<SourcesPage> {
                   Expanded(
                     child: DropdownButtonFormField<String>(
                       initialValue: format,
-                      decoration: const InputDecoration(labelText: '协议'),
+                      decoration: const InputDecoration(labelText: '格式'),
                       items: const [
                         DropdownMenuItem(value: 'auto', child: Text('自动')),
                         DropdownMenuItem(value: 'json', child: Text('JSON')),
@@ -167,12 +173,12 @@ class _SourcesPageState extends State<SourcesPage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('导入源 (JSON)'),
+        title: const Text('批量导入'),
         content: TextField(
           controller: ctrl,
-          maxLines: 7,
+          maxLines: 6,
           decoration: const InputDecoration(
-            hintText: '[{"name":"示例","apiUrl":"https://.../api.php/provide/vod/"}]',
+            hintText: '粘贴片源配置内容',
           ),
         ),
         actions: [
@@ -205,12 +211,12 @@ class _SourcesPageState extends State<SourcesPage> {
       await _load();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已导入 $added 个资源站')),
+        SnackBar(content: Text('已导入 $added 个片源')),
       );
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('JSON 格式无效')),
+        const SnackBar(content: Text('内容格式无效')),
       );
     }
   }
@@ -221,7 +227,7 @@ class _SourcesPageState extends State<SourcesPage> {
     await Clipboard.setData(ClipboardData(text: jsonText));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已复制 JSON 到剪贴板')),
+      const SnackBar(content: Text('已复制备份内容')),
     );
   }
 
@@ -248,9 +254,7 @@ class _SourcesPageState extends State<SourcesPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                singleSource == null
-                    ? '自定义采集'
-                    : '采集 · ${singleSource.name}',
+                singleSource == null ? '手动采集' : '采集 · ${singleSource.name}',
                 style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
@@ -258,9 +262,7 @@ class _SourcesPageState extends State<SourcesPage> {
               const SizedBox(height: 12),
               TextField(
                 controller: kwCtrl,
-                decoration: const InputDecoration(
-                  labelText: '关键词（可选）',
-                ),
+                decoration: const InputDecoration(labelText: '关键词（可选）'),
               ),
               const SizedBox(height: 12),
               Wrap(
@@ -272,6 +274,7 @@ class _SourcesPageState extends State<SourcesPage> {
                     (0, '不限时间'),
                   ])
                     ChoiceChip(
+                      visualDensity: VisualDensity.compact,
                       label: Text(entry.$2),
                       selected: recentHours == entry.$1,
                       onSelected: (_) =>
@@ -279,19 +282,20 @@ class _SourcesPageState extends State<SourcesPage> {
                     ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
                 children: [
                   for (final pages in const [3, 5, 15, 30])
                     ChoiceChip(
+                      visualDensity: VisualDensity.compact,
                       label: Text('每源 $pages 页'),
                       selected: maxPages == pages,
                       onSelected: (_) => setSheetState(() => maxPages = pages),
                     ),
                 ],
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               FilledButton(
                 onPressed: () {
                   Navigator.of(ctx).pop();
@@ -324,11 +328,12 @@ class _SourcesPageState extends State<SourcesPage> {
     final crawler = context.watch<SourceCrawlerService>();
     final themeCtrl = context.watch<ThemeController>();
     final crawlState = crawler.state;
+    final enabledCount = _sources.where((s) => s.enabled).length;
 
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: 48,
-        title: const Text('源站'),
+        title: Text('源站 ($enabledCount/${_sources.length})'),
         actions: [
           TextButton(
             onPressed: _testingAll ? null : _testAll,
@@ -341,7 +346,7 @@ class _SourcesPageState extends State<SourcesPage> {
           IconButton(
             tooltip: '添加',
             onPressed: () => _openEditDialog(),
-            icon: const Icon(Icons.add_rounded),
+            icon: const Icon(Icons.add_rounded, size: 22),
           ),
         ],
       ),
@@ -351,7 +356,10 @@ class _SourcesPageState extends State<SourcesPage> {
           if (crawlState.running || crawlState.statusText.isNotEmpty) ...[
             Card(
               child: Padding(
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -360,162 +368,122 @@ class _SourcesPageState extends State<SourcesPage> {
                         Expanded(
                           child: Text(
                             crawlState.statusText,
-                            style: tt.titleSmall?.copyWith(
+                            style: tt.bodySmall?.copyWith(
                               fontWeight: FontWeight.w600,
                             ),
                           ),
                         ),
                         if (crawlState.running)
                           TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
                             onPressed: crawler.cancel,
                             child: const Text('停止'),
                           ),
                       ],
                     ),
                     if (crawlState.running) ...[
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 6),
                       LinearProgressIndicator(
                         value: crawlState.totalPages > 0
                             ? crawlState.progress
                             : null,
-                        minHeight: 3,
+                        minHeight: 2.5,
                       ),
                     ],
                   ],
                 ),
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
           ],
           if (_sources.isEmpty)
             Card(
               child: Padding(
-                padding: const EdgeInsets.all(18),
+                padding: const EdgeInsets.all(16),
                 child: Column(
                   children: [
                     Text(
-                      '暂无自定义资源站',
+                      '暂无片源',
                       style: TextStyle(color: cs.onSurfaceVariant),
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 8),
                     FilledButton.tonal(
                       onPressed: () => _openEditDialog(),
-                      child: const Text('添加资源站'),
+                      child: const Text('添加片源'),
                     ),
                   ],
                 ),
               ),
             )
           else
-            for (final src in _sources) ...[
-              Card(
-                child: ListTile(
-                  contentPadding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
-                  title: Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          src.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                      if (src.lastStatus.isNotEmpty) ...[
-                        const SizedBox(width: 8),
-                        Text(
-                          src.lastStatus,
-                          style: tt.labelSmall?.copyWith(
-                            color: src.latencyMs != null
-                                ? cs.primary
-                                : cs.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ],
+            Card(
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  for (var i = 0; i < _sources.length; i++) ...[
+                    if (i > 0)
+                      const Divider(height: 1, indent: 12, endIndent: 12),
+                    _buildCompactSourceRow(_sources[i], cs, tt),
+                  ],
+                ],
+              ),
+            ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
                   ),
-                  subtitle: Text(
-                    src.apiUrl,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Switch(
-                        value: src.enabled,
-                        onChanged: (v) async {
-                          if (src.id == null) return;
-                          await AppDatabase.instance
-                              .toggleCollectSource(src.id!, v);
-                          await _load();
-                        },
-                      ),
-                      PopupMenuButton<String>(
-                        onSelected: (action) async {
-                          switch (action) {
-                            case 'crawl':
-                              await _openCrawlSheet(singleSource: src);
-                            case 'test':
-                              await _testSingle(src);
-                            case 'edit':
-                              await _openEditDialog(src);
-                            case 'delete':
-                              if (src.id != null) {
-                                await AppDatabase.instance
-                                    .deleteCollectSource(src.id!);
-                                await _load();
-                              }
-                          }
-                        },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(value: 'crawl', child: Text('采集')),
-                          PopupMenuItem(value: 'test', child: Text('测速')),
-                          PopupMenuItem(value: 'edit', child: Text('编辑')),
-                          PopupMenuItem(value: 'delete', child: Text('删除')),
-                        ],
-                      ),
-                    ],
-                  ),
+                  onPressed: _openImportDialog,
+                  child: const Text('批量导入'),
                 ),
               ),
-              const SizedBox(height: 8),
-            ],
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              OutlinedButton.icon(
-                onPressed: _openImportDialog,
-                icon: const Icon(Icons.file_download_outlined, size: 18),
-                label: const Text('导入 JSON'),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  onPressed: _exportSources,
+                  child: const Text('导出备份'),
+                ),
               ),
-              OutlinedButton.icon(
-                onPressed: _exportSources,
-                icon: const Icon(Icons.file_upload_outlined, size: 18),
-                label: const Text('导出 JSON'),
-              ),
-              OutlinedButton(
-                onPressed: () async {
-                  for (final s in PresetSources.defaults()) {
-                    await AppDatabase.instance.upsertCollectSource(s);
-                  }
-                  await _load();
-                },
-                child: const Text('恢复示例源'),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  onPressed: () async {
+                    for (final s in PresetSources.defaults()) {
+                      await AppDatabase.instance.upsertCollectSource(s);
+                    }
+                    await _load();
+                  },
+                  child: const Text('恢复默认'),
+                ),
               ),
             ],
           ),
-          const Divider(height: 32),
+          const SizedBox(height: 18),
           Text(
             '外观',
-            style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+            style: tt.labelLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+              color: cs.onSurfaceVariant,
+            ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           SegmentedButton<ThemeMode>(
             showSelectedIcon: false,
+            style: const ButtonStyle(
+              visualDensity: VisualDensity.compact,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
             segments: const [
               ButtonSegment(value: ThemeMode.system, label: Text('跟随系统')),
               ButtonSegment(value: ThemeMode.light, label: Text('浅色')),
@@ -524,56 +492,176 @@ class _SourcesPageState extends State<SourcesPage> {
             selected: {themeCtrl.mode},
             onSelectionChanged: (set) => themeCtrl.setMode(set.first),
           ),
-          const Divider(height: 32),
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '本地数据库',
-                      style: tt.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _stats == null
-                          ? '读取中'
-                          : '影片 ${_stats!.videoCount} · 线路 ${_stats!.sourceLineCount} · 榜单 ${_stats!.chartItemCount} · 离线 ${_stats!.downloadCount}',
-                      style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
-                    ),
-                  ],
-                ),
-              ),
-              TextButton(
-                onPressed: () async {
-                  await AppDatabase.instance.clearVideosCache();
-                  await _load();
-                  if (!context.mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('已清空本地片库缓存')),
-                  );
-                },
-                child: const Text('清空片库'),
-              ),
-            ],
-          ),
-          const Divider(height: 28),
+          const SizedBox(height: 16),
           Card(
             clipBehavior: Clip.antiAlias,
-            child: ListTile(
-              dense: true,
-              leading: const Icon(Icons.gavel_outlined, size: 20),
-              title: const Text(
-                '开源说明与免责声明',
-                style: TextStyle(fontWeight: FontWeight.w600),
-              ),
-              subtitle: const Text('MIT · github.com/xygodcyx/your-cinema'),
-              trailing: const Icon(Icons.chevron_right_rounded, size: 18),
-              onTap: () => AboutDisclaimerSheet.show(context),
+            child: Column(
+              children: [
+                ListTile(
+                  dense: true,
+                  visualDensity: VisualDensity.compact,
+                  title: const Text(
+                    '本地缓存',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text(
+                    _stats == null
+                        ? '读取中'
+                        : '影片 ${_stats!.videoCount} · 线路 ${_stats!.sourceLineCount} · 离线 ${_stats!.downloadCount}',
+                    style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
+                  ),
+                  trailing: TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: () async {
+                      await AppDatabase.instance.clearVideosCache();
+                      await _load();
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('已清空本地缓存')),
+                      );
+                    },
+                    child: const Text('清空'),
+                  ),
+                ),
+                const Divider(height: 1, indent: 12, endIndent: 12),
+                ListTile(
+                  dense: true,
+                  visualDensity: VisualDensity.compact,
+                  leading: const Icon(Icons.gavel_outlined, size: 18),
+                  title: const Text(
+                    '开源说明与免责声明',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text(
+                    'MIT · github.com/xygodcyx/your-cinema',
+                    style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded, size: 18),
+                  onTap: () => AboutDisclaimerSheet.show(context),
+                ),
+              ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCompactSourceRow(
+    CollectSource src,
+    ColorScheme cs,
+    TextTheme tt,
+  ) {
+    final latency = src.latencyMs;
+    final dotColor = !src.enabled
+        ? cs.outlineVariant
+        : latency == null
+            ? cs.onSurfaceVariant.withValues(alpha: 0.45)
+            : latency < 1500
+                ? const Color(0xFF2E7D32)
+                : const Color(0xFFB26A00);
+
+    final statusLabel = latency != null
+        ? '${latency}ms'
+        : (src.lastStatus.isNotEmpty ? src.lastStatus : '');
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 5, 2, 5),
+      child: Row(
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(
+              color: dotColor,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        src.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: tt.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: src.enabled
+                              ? cs.onSurface
+                              : cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    if (statusLabel.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      Text(
+                        statusLabel,
+                        style: tt.labelSmall?.copyWith(
+                          color: latency != null && latency < 1500
+                              ? const Color(0xFF2E7D32)
+                              : cs.onSurfaceVariant,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                Text(
+                  _shortHost(src.apiUrl),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: tt.labelSmall?.copyWith(
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.8),
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Transform.scale(
+            scale: 0.76,
+            child: Switch(
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              value: src.enabled,
+              onChanged: (v) async {
+                if (src.id == null) return;
+                await AppDatabase.instance.toggleCollectSource(src.id!, v);
+                await _load();
+              },
+            ),
+          ),
+          PopupMenuButton<String>(
+            padding: EdgeInsets.zero,
+            iconSize: 19,
+            onSelected: (action) async {
+              switch (action) {
+                case 'crawl':
+                  await _openCrawlSheet(singleSource: src);
+                case 'test':
+                  await _testSingle(src);
+                case 'edit':
+                  await _openEditDialog(src);
+                case 'delete':
+                  if (src.id != null) {
+                    await AppDatabase.instance.deleteCollectSource(src.id!);
+                    await _load();
+                  }
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'crawl', child: Text('采集')),
+              PopupMenuItem(value: 'test', child: Text('测速')),
+              PopupMenuItem(value: 'edit', child: Text('编辑')),
+              PopupMenuItem(value: 'delete', child: Text('删除')),
+            ],
           ),
         ],
       ),

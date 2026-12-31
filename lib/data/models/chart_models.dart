@@ -1,7 +1,7 @@
 enum ChartGroup {
-  core('排行榜'),
-  overseas('海外榜'),
-  styles('风格片单');
+  core('榜单'),
+  overseas('海外'),
+  styles('片单');
 
   const ChartGroup(this.label);
   final String label;

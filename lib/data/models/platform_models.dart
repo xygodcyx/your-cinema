@@ -36,10 +36,10 @@ enum MediaPlatform {
 
   String get tokenLabel => switch (this) {
         MediaPlatform.douban => 'Cookie（仅私密主页需填）',
-        MediaPlatform.bangumi => 'Access Token（可选）',
-        MediaPlatform.tmdb => 'API Read Access Token',
-        MediaPlatform.trakt => 'Client ID',
-        MediaPlatform.letterboxd => '无需令牌',
+        MediaPlatform.bangumi => '访问令牌（可选）',
+        MediaPlatform.tmdb => '访问令牌',
+        MediaPlatform.trakt => '应用 ID',
+        MediaPlatform.letterboxd => '无需填写',
       };
 }
 
@@ -132,7 +132,7 @@ class PlatformAccount {
 
 enum PlatformSyncItemStatus {
   pending('待匹配'),
-  crawling('搜源测速中'),
+  crawling('匹配中'),
   ready('已就绪'),
   notFound('暂无片源');
 

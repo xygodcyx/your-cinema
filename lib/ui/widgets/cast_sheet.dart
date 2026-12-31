@@ -204,7 +204,7 @@ class _CastSheetState extends State<CastSheet> {
                     padding: const EdgeInsets.symmetric(vertical: 20),
                     child: Center(
                       child: Text(
-                        cast.isScanning ? '正在搜索同局域网设备' : '暂无可用设备',
+                        cast.isScanning ? '正在查找附近电视设备' : '暂无可用设备',
                         style: TextStyle(color: cs.onSurfaceVariant),
                       ),
                     ),
@@ -264,7 +264,7 @@ class _CastSheetState extends State<CastSheet> {
                     await Clipboard.setData(ClipboardData(text: _lanUrl!));
                     if (!context.mounted) return;
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('已复制流地址')),
+                      const SnackBar(content: Text('已复制播放链接')),
                     );
                   },
                   child: const Text('复制地址'),

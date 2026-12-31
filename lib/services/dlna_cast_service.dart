@@ -88,7 +88,7 @@ class DlnaCastService extends ChangeNotifier {
   Future<void> discover({Duration timeout = const Duration(seconds: 4)}) async {
     if (_scanning) return;
     _scanning = true;
-    _statusMessage = '正在搜索局域网设备';
+    _statusMessage = '正在查找附近设备';
     notifyListeners();
 
     await NativeBridge.acquireMulticastLock();
@@ -141,8 +141,8 @@ class DlnaCastService extends ChangeNotifier {
       socket?.close();
       await NativeBridge.releaseMulticastLock();
       _scanning = false;
-      if (_devicesByLocation.isEmpty && _statusMessage == '正在搜索局域网设备') {
-        _statusMessage = '未发现支持 DLNA 的设备';
+      if (_devicesByLocation.isEmpty && _statusMessage == '正在查找附近设备') {
+        _statusMessage = '未发现可投屏设备';
       } else if (_devicesByLocation.isNotEmpty) {
         _statusMessage = '发现 ${_devicesByLocation.length} 台设备';
       }
