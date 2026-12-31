@@ -101,13 +101,26 @@ bump_version() {
   fi
 
   python3 - "$next_ver" <<'PY'
-import re, sys
+import os, re, sys
 new_ver = sys.argv[1]
+ver_name = new_ver.split("+", 1)[0]
 with open("pubspec.yaml", "r", encoding="utf-8") as f:
     text = f.read()
 updated = re.sub(r"^version:\s*.*$", f"version: {new_ver}", text, count=1, flags=re.M)
 with open("pubspec.yaml", "w", encoding="utf-8") as f:
     f.write(updated)
+app_ver_path = "lib/core/app_version.dart"
+if os.path.exists(app_ver_path):
+    with open(app_ver_path, "r", encoding="utf-8") as f:
+        av = f.read()
+    av = re.sub(
+        r"const String kFallbackAppVersion = '[^']+';",
+        f"const String kFallbackAppVersion = '{ver_name}';",
+        av,
+        count=1,
+    )
+    with open(app_ver_path, "w", encoding="utf-8") as f:
+        f.write(av)
 PY
   echo "[release] 更新 pubspec.yaml 版本号 -> $next_ver"
 }
@@ -131,6 +144,9 @@ echo "[release] 输出目录: ${OUT_DIR}"
 if [[ "$PUBLISH_TAG" == true ]]; then
   if [[ -n "$(git status --porcelain)" ]]; then
     git add pubspec.yaml
+    if [[ -f lib/core/app_version.dart ]]; then
+      git add lib/core/app_version.dart
+    fi
     if [[ -n "$(git diff --cached --name-only)" ]]; then
       git commit -m "chore(release): 发布 ${TAG_NAME}"
       git push
@@ -192,11 +208,11 @@ if [[ "$BUILD_ANDROID" == true ]]; then
   APK_DIR="$ROOT_DIR/build/app/outputs/flutter-apk"
   AAB_PATH="$ROOT_DIR/build/app/outputs/bundle/release/app-release.aab"
 
-  flutter --no-version-check build apk --release --split-per-abi
-  flutter --no-version-check build apk --release
+  flutter --no-version-check build apk --release --split-per-abi --dart-define=APP_VERSION="${VERSION_NAME}"
+  flutter --no-version-check build apk --release --dart-define=APP_VERSION="${VERSION_NAME}"
 
   rm -f "$AAB_PATH"
-  if ! flutter --no-version-check build appbundle --release; then
+  if ! flutter --no-version-check build appbundle --release --dart-define=APP_VERSION="${VERSION_NAME}"; then
     if [[ -s "$AAB_PATH" && ! -d "${ANDROID_HOME:-}/cmdline-tools" ]]; then
       echo "[release] 提示：Gradle 已成功生成 AAB，但本机缺少 Android cmdline-tools 导致 Flutter 符号校验跳过，继续收集产物。"
     else
@@ -235,7 +251,7 @@ if [[ "$BUILD_MACOS" == true ]]; then
   else
     echo "[release] 开始打包 macOS (.app / .dmg / .zip)..."
     flutter --no-version-check config --enable-macos-desktop >/dev/null
-    flutter --no-version-check build macos --release
+    flutter --no-version-check build macos --release --dart-define=APP_VERSION="${VERSION_NAME}"
 
     APP_PATH="$(find "$ROOT_DIR/build/macos/Build/Products/Release" -maxdepth 1 -name '*.app' | head -n 1)"
     if [[ -z "$APP_PATH" || ! -d "$APP_PATH" ]]; then
@@ -265,8 +281,9 @@ if [[ "$BUILD_WINDOWS" == true ]]; then
   echo "[release] 提示：Flutter Windows 产物需在 Windows 主机运行 scripts/release.ps1，或执行 ./scripts/release.sh --publish 通过 GitHub Actions 自动打包三端。"
 fi
 
-# 生成 SHA256 校验文件
+# 生成 SHA256 校验文件与两次 Release 间的提交更新日志
 if [[ "$BUILT_COUNT" -gt 0 ]]; then
+  bash "$ROOT_DIR/scripts/generate_release_notes.sh" "$TAG_NAME" > "$OUT_DIR/RELEASE_NOTES.md"
   (
     cd "$OUT_DIR"
     rm -f SHA256SUMS.txt

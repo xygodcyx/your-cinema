@@ -21,6 +21,12 @@ if ($Version -ne "") {
   }
   $pubspec = [regex]::Replace($pubspec, '(?m)^version:\s*.*$', "version: $Version", 1)
   Set-Content "pubspec.yaml" $pubspec -Encoding UTF8 -NoNewline
+  $verNameOnly = ($Version -split '\+')[0]
+  if (Test-Path "lib\core\app_version.dart") {
+    $av = Get-Content "lib\core\app_version.dart" -Raw -Encoding UTF8
+    $av = [regex]::Replace($av, "const String kFallbackAppVersion = '[^']+';", "const String kFallbackAppVersion = '$verNameOnly';", 1)
+    Set-Content "lib\core\app_version.dart" $av -Encoding UTF8 -NoNewline
+  }
   Write-Host "[release] 更新 pubspec.yaml 版本号 -> $Version"
 }
 
@@ -36,6 +42,7 @@ Write-Host "[release] 输出目录: $outDir"
 
 if ($Publish) {
   git add pubspec.yaml
+  if (Test-Path "lib\core\app_version.dart") { git add lib\core\app_version.dart }
   $staged = git diff --cached --name-only
   if ($staged) {
     git commit -m "chore(release): 发布 $tagName"
@@ -58,7 +65,7 @@ $targetList = if ($Targets -eq "all" -or $Targets -eq "auto") { @("windows", "an
 if ($targetList -contains "windows" -or $targetList -contains "win") {
   Write-Host "[release] 开始打包 Windows x64..."
   flutter --no-version-check config --enable-windows-desktop | Out-Null
-  flutter --no-version-check build windows --release
+  flutter --no-version-check build windows --release --dart-define=APP_VERSION=$versionName
   $winReleaseDir = Join-Path $RootDir "build\windows\x64\runner\Release"
   $zipOut = Join-Path $outDir "your-cinema-$tagName-windows-x64.zip"
   if (Test-Path $zipOut) { Remove-Item $zipOut -Force }
@@ -70,13 +77,13 @@ if ($targetList -contains "android") {
   $apkDir = Join-Path $RootDir "build\app\outputs\flutter-apk"
   $aabPath = Join-Path $RootDir "build\app\outputs\bundle\release\app-release.aab"
 
-  flutter --no-version-check build apk --release --split-per-abi
-  flutter --no-version-check build apk --release
+  flutter --no-version-check build apk --release --split-per-abi --dart-define=APP_VERSION=$versionName
+  flutter --no-version-check build apk --release --dart-define=APP_VERSION=$versionName
 
   if (Test-Path $aabPath) { Remove-Item $aabPath -Force }
   $prevPref = $ErrorActionPreference
   $ErrorActionPreference = "Continue"
-  flutter --no-version-check build appbundle --release
+  flutter --no-version-check build appbundle --release --dart-define=APP_VERSION=$versionName
   $aabExit = $LASTEXITCODE
   $ErrorActionPreference = $prevPref
   if ($aabExit -ne 0 -and -not (Test-Path $aabPath)) {
@@ -92,6 +99,17 @@ if ($targetList -contains "android") {
     Copy-Item $aabPath "$outDir\your-cinema-$tagName-android.aab" -Force
   }
 }
+
+$prevTag = (git describe --tags --abbrev=0 "HEAD^" --match "v*" 2>$null)
+$range = if ($prevTag) { "$prevTag..HEAD" } else { "HEAD" }
+$commits = git log --no-merges --pretty=format:"- %s (%h)" $range
+$notesHeader = if ($prevTag) { "## 更新日志（$prevTag -> $tagName）" } else { "## 更新日志（$tagName）" }
+$notesBody = @($notesHeader, "", $commits)
+if ($prevTag) {
+  $notesBody += ""
+  $notesBody += "完整提交对比: https://github.com/xygodcyx/your-cinema/compare/$prevTag...$tagName"
+}
+$notesBody | Set-Content (Join-Path $outDir "RELEASE_NOTES.md") -Encoding UTF8
 
 $sumFile = Join-Path $outDir "SHA256SUMS.txt"
 Get-ChildItem -Path $outDir -Filter "your-cinema-*" | ForEach-Object {

@@ -19,6 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - id: ver
@@ -31,7 +32,9 @@ jobs:
             VER="$(grep -E '^version:' pubspec.yaml | head -n 1 | awk '{print $2}' | cut -d'+' -f1)"
             TAG="v${VER}"
           fi
+          VERSION="${TAG#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
   build-android:
     needs: meta
@@ -49,12 +52,12 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
-      - run: flutter build apk --release --split-per-abi
-      - run: flutter build apk --release
+      - run: flutter build apk --release --split-per-abi --dart-define=APP_VERSION=${{ needs.meta.outputs.version }}
+      - run: flutter build apk --release --dart-define=APP_VERSION=${{ needs.meta.outputs.version }}
       - name: Build Android AAB
         run: |
           rm -f build/app/outputs/bundle/release/app-release.aab
-          if ! flutter build appbundle --release; then
+          if ! flutter build appbundle --release --dart-define=APP_VERSION=${{ needs.meta.outputs.version }}; then
             test -s build/app/outputs/bundle/release/app-release.aab
           fi
       - name: Stage Android artifacts
@@ -81,7 +84,7 @@ jobs:
           cache: true
       - run: flutter config --enable-macos-desktop
       - run: flutter pub get
-      - run: flutter build macos --release
+      - run: flutter build macos --release --dart-define=APP_VERSION=${{ needs.meta.outputs.version }}
       - name: Package macOS DMG & ZIP
         run: |
           TAG="${{ needs.meta.outputs.tag }}"
@@ -109,7 +112,7 @@ jobs:
           cache: true
       - run: flutter config --enable-windows-desktop
       - run: flutter pub get
-      - run: flutter build windows --release
+      - run: flutter build windows --release --dart-define=APP_VERSION=${{ needs.meta.outputs.version }}
       - name: Package Windows ZIP
         shell: pwsh
         run: |
@@ -125,6 +128,9 @@ jobs:
     needs: [meta, build-android, build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: all-artifacts
@@ -134,10 +140,15 @@ jobs:
           cd all-artifacts
           sha256sum your-cinema-* > SHA256SUMS.txt
           ls -lh
+      - name: Generate commit-based release notes
+        run: |
+          bash scripts/generate_release_notes.sh "${{ needs.meta.outputs.tag }}" > release-notes.md
+          cat release-notes.md
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.meta.outputs.tag }}
           name: Your Cinema ${{ needs.meta.outputs.tag }}
-          generate_release_notes: true
+          body_path: release-notes.md
+          generate_release_notes: false
           files: all-artifacts/*
