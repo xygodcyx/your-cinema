@@ -5,6 +5,7 @@ import '../../data/charts/chart_catalog.dart';
 import '../../data/models/chart_models.dart';
 import '../../services/douban_chart_service.dart';
 import '../widgets/poster_image.dart';
+import '../widgets/skeleton.dart';
 import 'chart_detail_page.dart';
 import 'video_detail_page.dart';
 
@@ -215,7 +216,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
             ),
           Expanded(
             child: _initializing
-                ? const Center(child: CircularProgressIndicator())
+                ? const SkeletonDiscoverRails(railCount: 3)
                 : RefreshIndicator(
                     onRefresh: _refreshCurrentGroup,
                     child: (_selectedGroup == ChartGroup.styles &&
@@ -246,7 +247,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         _fullStyleCache[styleKey] ?? _railCache[styleKey] ?? const [];
     final def = ChartCatalog.byKey(styleKey);
     if (entries.isEmpty) {
-      return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+      return const SkeletonPosterGrid(count: 9);
     }
 
     return CustomScrollView(

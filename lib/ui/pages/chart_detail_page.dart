@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../data/charts/chart_catalog.dart';
 import '../../data/models/chart_models.dart';
 import '../../services/douban_chart_service.dart';
+import '../widgets/skeleton.dart';
 import '../widgets/video_meta_card.dart';
 import 'video_detail_page.dart';
 
@@ -277,7 +278,7 @@ class _ChartDetailPageState extends State<ChartDetailPage> {
           ),
           Expanded(
             child: _loading
-                ? const Center(child: CircularProgressIndicator())
+                ? const SkeletonVideoCardList(count: 6)
                 : items.isEmpty
                     ? Center(
                         child: Text(

@@ -16,6 +16,7 @@ import '../widgets/cast_sheet.dart';
 import '../widgets/community_reviews_section.dart';
 import '../widgets/episode_picker_section.dart';
 import '../widgets/poster_image.dart';
+import '../widgets/skeleton.dart';
 import 'player_page.dart';
 
 class VideoDetailPage extends StatefulWidget {
@@ -596,14 +597,11 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
               ),
             ],
           ),
-          if (_resolvingSources) ...[
-            const SizedBox(height: 16),
+          if (_resolvingSources && _sources.isEmpty)
+            const SkeletonSourcesAndEpisodes(),
+          if (_resolvingSources && _sources.isNotEmpty) ...[
+            const SizedBox(height: 12),
             const LinearProgressIndicator(minHeight: 2),
-            const SizedBox(height: 8),
-            Text(
-              '找片中...',
-              style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
-            ),
           ],
           if (!_resolvingSources && _sources.isEmpty) ...[
             const SizedBox(height: 16),

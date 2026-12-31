@@ -9,6 +9,7 @@ import '../../services/background_chart_collector.dart';
 import '../../services/guess_you_like_service.dart';
 import '../../services/hot_search_service.dart';
 import '../../services/search_engine.dart';
+import '../widgets/skeleton.dart';
 import '../widgets/video_meta_card.dart';
 import 'video_detail_page.dart';
 
@@ -32,9 +33,12 @@ class _SearchPageState extends State<SearchPage> {
   Timer? _suggestDebounce;
 
   List<String> _history = const [];
+  bool _loadingHistory = true;
   List<GuessRecommendation> _guessItems = const [];
+  bool _loadingGuess = true;
   bool _refreshingGuess = false;
   HotSearchSnapshot? _hotSnapshot;
+  bool _loadingHot = true;
   List<String> _suggestions = const [];
   GuessYouLikeService? _guessService;
 
@@ -59,27 +63,54 @@ class _SearchPageState extends State<SearchPage> {
     });
   }
 
-  Future<void> _loadInitialData() async {
+  void _loadInitialData() {
     final engine = context.read<MultiSourceSearchEngine>();
     _guessService ??= GuessYouLikeService(searchIndex: engine.localIndex);
 
-    final histFuture = AppDatabase.instance.getSearchHistory(limit: 10);
-    final hotFuture = engine.hotSearchService.fetchHotSearches();
+    // 三个区块完全独立并发加载，互不阻塞，各自以骨架屏过渡
+    unawaited(_loadHistoryAndGuess());
+    unawaited(_loadHotSearches());
+  }
 
-    final results = await Future.wait([histFuture, hotFuture]);
-    final hist = results[0] as List<String>;
-    final hot = results[1] as HotSearchSnapshot;
-    engine.localIndex.boostHotKeywords(hot.items.map((e) => e.title).toList());
+  Future<void> _loadHistoryAndGuess({bool silent = false}) async {
+    final engine = context.read<MultiSourceSearchEngine>();
+    _guessService ??= GuessYouLikeService(searchIndex: engine.localIndex);
+
+    if (!silent && mounted) {
+      setState(() {
+        _loadingHistory = _history.isEmpty;
+        _loadingGuess = _guessItems.isEmpty;
+      });
+    }
+
+    final hist = await AppDatabase.instance.getSearchHistory(limit: 10);
+    if (!mounted) return;
+    setState(() {
+      _history = hist;
+      _loadingHistory = false;
+    });
 
     final guesses = await _guessService!.getRecommendations(
       recentSearches: hist,
     );
-
     if (!mounted) return;
     setState(() {
-      _history = hist;
-      _hotSnapshot = hot;
       _guessItems = guesses;
+      _loadingGuess = false;
+    });
+  }
+
+  Future<void> _loadHotSearches() async {
+    final engine = context.read<MultiSourceSearchEngine>();
+    if (_hotSnapshot == null && mounted) {
+      setState(() => _loadingHot = true);
+    }
+    final hot = await engine.hotSearchService.fetchHotSearches();
+    engine.localIndex.boostHotKeywords(hot.items.map((e) => e.title).toList());
+    if (!mounted) return;
+    setState(() {
+      _hotSnapshot = hot;
+      _loadingHot = false;
     });
   }
 
@@ -162,7 +193,7 @@ class _SearchPageState extends State<SearchPage> {
       setState(() => _result = event);
       if (!event.isSearching) {
         collector?.setUserBusy(false);
-        _loadInitialData();
+        unawaited(_loadHistoryAndGuess(silent: true));
       }
     });
   }
@@ -495,9 +526,15 @@ class _SearchPageState extends State<SearchPage> {
     ColorScheme cs,
   ) {
     if (hits.isEmpty) {
+      if (res.isSearching) {
+        return const SkeletonVideoCardList(
+          count: 5,
+          padding: EdgeInsets.fromLTRB(12, 4, 12, 24),
+        );
+      }
       return Center(
         child: Text(
-          res.isSearching ? '搜索中...' : '未找到相关影片',
+          '未找到相关影片',
           style: TextStyle(color: cs.onSurfaceVariant),
         ),
       );
@@ -591,7 +628,7 @@ class _SearchPageState extends State<SearchPage> {
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
       children: [
-        if (_history.isNotEmpty) ...[
+        if (_loadingHistory || _history.isNotEmpty) ...[
           Row(
             children: [
               Text(
@@ -602,66 +639,72 @@ class _SearchPageState extends State<SearchPage> {
                 ),
               ),
               const Spacer(),
-              InkWell(
-                borderRadius: BorderRadius.circular(6),
-                onTap: _confirmClearHistory,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 3,
-                  ),
-                  child: Text(
-                    '清空',
-                    style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: _history
-                .map(
-                  (kw) => Material(
-                    color: cs.surfaceContainerHigh,
-                    borderRadius: BorderRadius.circular(14),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(14),
-                      onTap: () => _runSearch(kw),
-                      onLongPress: () => _deleteSingleHistory(kw),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.history_rounded,
-                              size: 13,
-                              color: cs.onSurfaceVariant,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              kw,
-                              style: tt.bodySmall?.copyWith(
-                                color: cs.onSurface,
-                              ),
-                            ),
-                          ],
-                        ),
+              if (!_loadingHistory && _history.isNotEmpty)
+                InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: _confirmClearHistory,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 3,
+                    ),
+                    child: Text(
+                      '清空',
+                      style: tt.labelSmall?.copyWith(
+                        color: cs.onSurfaceVariant,
                       ),
                     ),
                   ),
-                )
-                .toList(),
+                ),
+            ],
           ),
+          const SizedBox(height: 8),
+          if (_loadingHistory)
+            const SkeletonChipWrap()
+          else
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: _history
+                  .map(
+                    (kw) => Material(
+                      color: cs.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(14),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => _runSearch(kw),
+                        onLongPress: () => _deleteSingleHistory(kw),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.history_rounded,
+                                size: 13,
+                                color: cs.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                kw,
+                                style: tt.bodySmall?.copyWith(
+                                  color: cs.onSurface,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                  .toList(),
+            ),
           const SizedBox(height: 16),
         ],
-        if (_guessItems.isNotEmpty) ...[
+        if (_loadingGuess || _refreshingGuess || _guessItems.isNotEmpty) ...[
           Row(
             children: [
               Text(
@@ -674,7 +717,9 @@ class _SearchPageState extends State<SearchPage> {
               const Spacer(),
               InkWell(
                 borderRadius: BorderRadius.circular(6),
-                onTap: _refreshingGuess ? null : _refreshGuessYouLike,
+                onTap: (_loadingGuess || _refreshingGuess)
+                    ? null
+                    : _refreshGuessYouLike,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 6,
@@ -683,23 +728,20 @@ class _SearchPageState extends State<SearchPage> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (_refreshingGuess)
-                        const SizedBox(
-                          width: 12,
-                          height: 12,
-                          child: CircularProgressIndicator(strokeWidth: 1.6),
-                        )
-                      else
-                        Icon(
-                          Icons.refresh_rounded,
-                          size: 14,
-                          color: cs.primary,
-                        ),
+                      Icon(
+                        Icons.refresh_rounded,
+                        size: 14,
+                        color: (_loadingGuess || _refreshingGuess)
+                            ? cs.onSurfaceVariant
+                            : cs.primary,
+                      ),
                       const SizedBox(width: 3),
                       Text(
                         '刷新',
                         style: tt.labelSmall?.copyWith(
-                          color: cs.primary,
+                          color: (_loadingGuess || _refreshingGuess)
+                              ? cs.onSurfaceVariant
+                              : cs.primary,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -710,60 +752,63 @@ class _SearchPageState extends State<SearchPage> {
             ],
           ),
           const SizedBox(height: 4),
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2,
-              mainAxisExtent: 34,
-              crossAxisSpacing: 10,
-            ),
-            itemCount: _guessItems.length,
-            itemBuilder: (_, idx) {
-              final g = _guessItems[idx];
-              return InkWell(
-                borderRadius: BorderRadius.circular(6),
-                onTap: () => _runSearch(g.title),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 2),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 5,
-                        height: 5,
-                        decoration: BoxDecoration(
-                          color: cs.primary.withValues(alpha: 0.7),
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 7),
-                      Expanded(
-                        child: Text(
-                          g.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: tt.bodySmall?.copyWith(
-                            color: cs.onSurface,
-                            fontWeight: FontWeight.w500,
+          if (_loadingGuess || _refreshingGuess)
+            const SkeletonTwoColumnList(itemCount: 6)
+          else
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                mainAxisExtent: 34,
+                crossAxisSpacing: 10,
+              ),
+              itemCount: _guessItems.length,
+              itemBuilder: (_, idx) {
+                final g = _guessItems[idx];
+                return InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: () => _runSearch(g.title),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 5,
+                          height: 5,
+                          decoration: BoxDecoration(
+                            color: cs.primary.withValues(alpha: 0.7),
+                            shape: BoxShape.circle,
                           ),
                         ),
-                      ),
-                      if (g.score.isNotEmpty) ...[
-                        const SizedBox(width: 4),
-                        Text(
-                          g.score,
-                          style: tt.labelSmall?.copyWith(
-                            color: cs.onSurfaceVariant,
-                            fontSize: 10.5,
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            g.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: tt.bodySmall?.copyWith(
+                              color: cs.onSurface,
+                              fontWeight: FontWeight.w500,
+                            ),
                           ),
                         ),
+                        if (g.score.isNotEmpty) ...[
+                          const SizedBox(width: 4),
+                          Text(
+                            g.score,
+                            style: tt.labelSmall?.copyWith(
+                              color: cs.onSurfaceVariant,
+                              fontSize: 10.5,
+                            ),
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
-                ),
-              );
-            },
-          ),
+                );
+              },
+            ),
           const SizedBox(height: 16),
         ],
         Row(
@@ -785,7 +830,9 @@ class _SearchPageState extends State<SearchPage> {
           ],
         ),
         const SizedBox(height: 8),
-        if (hotItems.isNotEmpty)
+        if (_loadingHot && hotItems.isEmpty)
+          const SkeletonHotSearchCard(itemCount: 12)
+        else if (hotItems.isNotEmpty)
           Card(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
