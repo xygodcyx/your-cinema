@@ -1,3 +1,8 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart' show precisionErrorTolerance;
+import 'package:flutter/gestures.dart'
+    show Drag, DragEndDetails, DragStartDetails, DragUpdateDetails;
 import 'package:material_ui/material_ui.dart';
 
 import '../../data/models/video_models.dart';
@@ -66,6 +71,31 @@ class EpisodePickerSection extends StatefulWidget {
 class _EpisodePickerSectionState extends State<EpisodePickerSection> {
   bool _descending = false;
   bool _listMode = false;
+  late final _ChainedScrollController _gridController;
+  late final _ChainedScrollController _listController;
+
+  @override
+  void initState() {
+    super.initState();
+    _gridController = _ChainedScrollController(
+      parentPositionGetter: _resolveParentPosition,
+    );
+    _listController = _ChainedScrollController(
+      parentPositionGetter: _resolveParentPosition,
+    );
+  }
+
+  ScrollPosition? _resolveParentPosition() {
+    if (!mounted) return null;
+    return Scrollable.maybeOf(context, axis: Axis.vertical)?.position;
+  }
+
+  @override
+  void dispose() {
+    _gridController.dispose();
+    _listController.dispose();
+    super.dispose();
+  }
 
   int _gridColumns() {
     final maxLen = widget.episodes.fold<int>(
@@ -185,9 +215,14 @@ class _EpisodePickerSectionState extends State<EpisodePickerSection> {
     final bounded = eps.length > 24;
 
     return GridView.builder(
+      key: const ValueKey('episode_picker_grid'),
+      controller: bounded ? _gridController : null,
+      primary: false,
       shrinkWrap: !bounded,
       physics: bounded
-          ? const AlwaysScrollableScrollPhysics()
+          ? const ClampingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
+            )
           : const NeverScrollableScrollPhysics(),
       itemCount: indices.length,
       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -242,9 +277,14 @@ class _EpisodePickerSectionState extends State<EpisodePickerSection> {
     final bounded = eps.length > 7;
 
     return ListView.separated(
+      key: const ValueKey('episode_picker_list'),
+      controller: bounded ? _listController : null,
+      primary: false,
       shrinkWrap: !bounded,
       physics: bounded
-          ? const AlwaysScrollableScrollPhysics()
+          ? const ClampingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
+            )
           : const NeverScrollableScrollPhysics(),
       itemCount: indices.length,
       separatorBuilder: (_, _) => const SizedBox(height: 6),
@@ -311,5 +351,334 @@ class _EpisodePickerSectionState extends State<EpisodePickerSection> {
         );
       },
     );
+  }
+}
+
+enum _HandoffEdge { top, bottom }
+
+/// 支持边界联动父级页面的滚动控制器：
+/// 当内层集数列表滑到底部或顶部时，连续拖拽、惯性滑动（fling）与滚轮事件
+/// 均自动顺势接力给外层页面滚动，避免手势卡死在集数区域内。
+class _ChainedScrollController extends ScrollController {
+  _ChainedScrollController({required this.parentPositionGetter});
+
+  final ScrollPosition? Function() parentPositionGetter;
+
+  @override
+  ScrollPosition createScrollPosition(
+    ScrollPhysics physics,
+    ScrollContext context,
+    ScrollPosition? oldPosition,
+  ) {
+    return _ChainedScrollPosition(
+      physics: physics,
+      context: context,
+      initialPixels: initialScrollOffset,
+      keepScrollOffset: keepScrollOffset,
+      oldPosition: oldPosition,
+      debugLabel: debugLabel,
+      parentPositionGetter: parentPositionGetter,
+    );
+  }
+}
+
+class _ChainedScrollPosition extends ScrollPositionWithSingleContext {
+  _ChainedScrollPosition({
+    required super.physics,
+    required super.context,
+    super.initialPixels,
+    super.keepScrollOffset,
+    super.oldPosition,
+    super.debugLabel,
+    required this.parentPositionGetter,
+  });
+
+  final ScrollPosition? Function() parentPositionGetter;
+  ScrollHoldController? _parentHold;
+
+  ScrollPosition? scrollableParentPosition() {
+    final parent = parentPositionGetter();
+    if (parent == null ||
+        identical(parent, this) ||
+        !parent.hasPixels ||
+        !parent.hasContentDimensions) {
+      return null;
+    }
+    if (parent.maxScrollExtent <= parent.minScrollExtent) {
+      return null;
+    }
+    return parent;
+  }
+
+  void releaseParentHold() {
+    final hold = _parentHold;
+    _parentHold = null;
+    hold?.cancel();
+  }
+
+  @override
+  ScrollHoldController hold(VoidCallback holdCancelCallback) {
+    final innerHold = super.hold(holdCancelCallback);
+    releaseParentHold();
+    final parent = scrollableParentPosition();
+    if (parent != null && parent.activity?.isScrolling == true) {
+      _parentHold = parent.hold(() {
+        _parentHold = null;
+      });
+    }
+    return _ChainedHoldController(innerHold, releaseParentHold);
+  }
+
+  @override
+  Drag drag(DragStartDetails details, VoidCallback dragCancelCallback) {
+    final innerDrag = super.drag(details, dragCancelCallback);
+    return _ChainedDrag(this, innerDrag);
+  }
+
+  @override
+  double setPixels(double newPixels) {
+    final wasBallistic = activity is BallisticScrollActivity;
+    final carryVelocity = wasBallistic ? activity!.velocity : 0.0;
+    final overscroll = super.setPixels(newPixels);
+
+    if (wasBallistic &&
+        overscroll.abs() > precisionErrorTolerance &&
+        carryVelocity.abs() > precisionErrorTolerance) {
+      final sameDirection = (overscroll > 0 && carryVelocity > 0) ||
+          (overscroll < 0 && carryVelocity < 0);
+      if (sameDirection) {
+        final parent = scrollableParentPosition();
+        if (parent is ScrollPositionWithSingleContext) {
+          final parentCanScroll = carryVelocity > 0
+              ? parent.pixels < parent.maxScrollExtent
+              : parent.pixels > parent.minScrollExtent;
+          if (parentCanScroll) {
+            parent.goBallistic(carryVelocity);
+          }
+        }
+      }
+    }
+    return overscroll;
+  }
+
+  @override
+  void pointerScroll(double delta) {
+    if (delta == 0.0 || !hasPixels || !hasContentDimensions) {
+      super.pointerScroll(delta);
+      return;
+    }
+    final target = delta > 0
+        ? math.min(pixels + delta, maxScrollExtent)
+        : math.max(pixels + delta, minScrollExtent);
+    final consumed = target - pixels;
+    final overflow = delta - consumed;
+    if (consumed != 0.0) {
+      super.pointerScroll(consumed);
+    }
+    if (overflow.abs() > precisionErrorTolerance) {
+      scrollableParentPosition()?.pointerScroll(overflow);
+    }
+  }
+
+  @override
+  void dispose() {
+    releaseParentHold();
+    super.dispose();
+  }
+}
+
+class _ChainedHoldController implements ScrollHoldController {
+  _ChainedHoldController(this._innerHold, this._onCancel);
+
+  final ScrollHoldController _innerHold;
+  final VoidCallback _onCancel;
+
+  @override
+  void cancel() {
+    _onCancel();
+    _innerHold.cancel();
+  }
+}
+
+class _ChainedDrag implements Drag {
+  _ChainedDrag(this._innerPosition, this._innerDrag);
+
+  final _ChainedScrollPosition _innerPosition;
+  final Drag _innerDrag;
+  ScrollPosition? _parent;
+  Drag? _parentDrag;
+  _HandoffEdge? _handoffEdge;
+  double? _parentScrollOrigin;
+
+  static const double _eps = 1e-6;
+
+  DragUpdateDetails _syntheticUpdate(
+    DragUpdateDetails source,
+    double primaryDelta,
+  ) {
+    // 省略 sourceTimeStamp，避免跨容器接力瞬间再次触发 iOS 起滑死区阈值
+    return DragUpdateDetails(
+      delta: Offset(0, primaryDelta),
+      primaryDelta: primaryDelta,
+      globalPosition: source.globalPosition,
+      localPosition: source.localPosition,
+    );
+  }
+
+  void _releaseParentDrag() {
+    final drag = _parentDrag;
+    _parentDrag = null;
+    _parent = null;
+    _handoffEdge = null;
+    _parentScrollOrigin = null;
+    drag?.cancel();
+  }
+
+  void _handoffToParent(
+    ScrollPosition parent,
+    _HandoffEdge edge,
+    DragUpdateDetails source,
+    double overflowDy,
+  ) {
+    _parent = parent;
+    _handoffEdge = edge;
+    _parentScrollOrigin = parent.pixels;
+    _parentDrag = parent.drag(
+      DragStartDetails(
+        globalPosition: source.globalPosition,
+        localPosition: source.localPosition,
+      ),
+      () {
+        _parentDrag = null;
+        _parent = null;
+        _handoffEdge = null;
+        _parentScrollOrigin = null;
+      },
+    );
+    _parentDrag!.update(_syntheticUpdate(source, overflowDy));
+  }
+
+  @override
+  void update(DragUpdateDetails details) {
+    final dy = details.primaryDelta ?? 0.0;
+    if (dy == 0.0) return;
+    _applyDragUpdate(details, dy);
+  }
+
+  void _applyDragUpdate(DragUpdateDetails source, double dy) {
+    final scrollDelta = -dy; // >0 向下浏览内容，<0 向上浏览内容
+
+    if (_parentDrag != null && _parent != null && _parent!.hasPixels) {
+      final parent = _parent!;
+      final origin = _parentScrollOrigin ?? parent.pixels;
+      if (_handoffEdge == _HandoffEdge.bottom) {
+        if (scrollDelta >= 0) {
+          _parentDrag!.update(_syntheticUpdate(source, dy));
+          return;
+        }
+        final retraceRoom = math.max(0.0, parent.pixels - origin);
+        if (retraceRoom <= _eps) {
+          _releaseParentDrag();
+          _applyInnerOrHandoff(source, dy);
+          return;
+        }
+        if (scrollDelta.abs() <= retraceRoom + _eps) {
+          _parentDrag!.update(_syntheticUpdate(source, dy));
+          return;
+        }
+        _parentDrag!.update(_syntheticUpdate(source, retraceRoom));
+        _releaseParentDrag();
+        _applyInnerOrHandoff(source, dy - retraceRoom);
+        return;
+      }
+
+      if (_handoffEdge == _HandoffEdge.top) {
+        if (scrollDelta <= 0) {
+          _parentDrag!.update(_syntheticUpdate(source, dy));
+          return;
+        }
+        final retraceRoom = math.max(0.0, origin - parent.pixels);
+        if (retraceRoom <= _eps) {
+          _releaseParentDrag();
+          _applyInnerOrHandoff(source, dy);
+          return;
+        }
+        if (scrollDelta <= retraceRoom + _eps) {
+          _parentDrag!.update(_syntheticUpdate(source, dy));
+          return;
+        }
+        _parentDrag!.update(_syntheticUpdate(source, -retraceRoom));
+        _releaseParentDrag();
+        _applyInnerOrHandoff(source, dy + retraceRoom);
+        return;
+      }
+    }
+
+    _applyInnerOrHandoff(source, dy);
+  }
+
+  void _applyInnerOrHandoff(DragUpdateDetails source, double dy) {
+    if (dy.abs() <= _eps) return;
+    if (!_innerPosition.hasPixels || !_innerPosition.hasContentDimensions) {
+      _innerDrag.update(_syntheticUpdate(source, dy));
+      return;
+    }
+
+    final scrollDelta = -dy;
+    final edge = scrollDelta > 0 ? _HandoffEdge.bottom : _HandoffEdge.top;
+    final remaining = scrollDelta > 0
+        ? math.max(0.0, _innerPosition.maxScrollExtent - _innerPosition.pixels)
+        : math.max(0.0, _innerPosition.pixels - _innerPosition.minScrollExtent);
+
+    if (scrollDelta.abs() <= remaining + _eps) {
+      _innerDrag.update(
+        dy == source.primaryDelta ? source : _syntheticUpdate(source, dy),
+      );
+      return;
+    }
+
+    final parent = _innerPosition.scrollableParentPosition();
+    if (parent == null) {
+      _innerDrag.update(
+        dy == source.primaryDelta ? source : _syntheticUpdate(source, dy),
+      );
+      return;
+    }
+
+    var overflowDy = dy;
+    if (remaining > _eps) {
+      final innerDy = scrollDelta > 0 ? -remaining : remaining;
+      _innerDrag.update(_syntheticUpdate(source, innerDy));
+      overflowDy = dy - innerDy;
+    }
+
+    if (overflowDy.abs() > _eps) {
+      _handoffToParent(parent, edge, source, overflowDy);
+    }
+  }
+
+  @override
+  void end(DragEndDetails details) {
+    final parentDrag = _parentDrag;
+    _parentDrag = null;
+    _parent = null;
+    _handoffEdge = null;
+    _parentScrollOrigin = null;
+
+    if (parentDrag != null) {
+      _innerDrag.cancel();
+      parentDrag.end(details);
+      return;
+    }
+
+    _innerPosition.releaseParentHold();
+    _innerDrag.end(details);
+  }
+
+  @override
+  void cancel() {
+    _releaseParentDrag();
+    _innerPosition.releaseParentHold();
+    _innerDrag.cancel();
   }
 }
