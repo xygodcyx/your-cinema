@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
+import '../../services/app_update_service.dart';
 import 'discover_page.dart';
 import 'library_page.dart';
 import 'search_page.dart';
@@ -73,6 +75,7 @@ class _HomeShellState extends State<HomeShell> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final hasAppUpdate = context.watch<AppUpdateService?>()?.hasUpdate ?? false;
 
     return Scaffold(
       body: IndexedStack(
@@ -131,6 +134,7 @@ class _HomeShellState extends State<HomeShell> {
                   activeIcon: Icons.tune_rounded,
                   label: '源站',
                   selected: _index == 2,
+                  showDot: hasAppUpdate,
                   onTap: () => setState(() => _index = 2),
                 ),
               ],
@@ -148,6 +152,7 @@ class _NavPillItem extends StatelessWidget {
     required this.activeIcon,
     required this.label,
     required this.selected,
+    this.showDot = false,
     required this.onTap,
   });
 
@@ -155,6 +160,7 @@ class _NavPillItem extends StatelessWidget {
   final IconData activeIcon;
   final String label;
   final bool selected;
+  final bool showDot;
   final VoidCallback onTap;
 
   @override
@@ -177,10 +183,28 @@ class _NavPillItem extends StatelessWidget {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(
-                selected ? activeIcon : icon,
-                size: 20,
-                color: selected ? cs.primary : cs.onSurfaceVariant,
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(
+                    selected ? activeIcon : icon,
+                    size: 20,
+                    color: selected ? cs.primary : cs.onSurfaceVariant,
+                  ),
+                  if (showDot)
+                    Positioned(
+                      right: -3,
+                      top: -2,
+                      child: Container(
+                        width: 6.5,
+                        height: 6.5,
+                        decoration: BoxDecoration(
+                          color: cs.primary,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(width: 6),
               Text(

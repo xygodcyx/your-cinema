@@ -8,12 +8,14 @@ import '../../core/theme/theme_controller.dart';
 import '../../data/db/app_database.dart';
 import '../../data/models/media_models.dart';
 import '../../data/models/source_models.dart';
+import '../../services/app_update_service.dart';
 import '../../services/crawler_service.dart';
 import '../../services/maccms_client.dart';
 import '../widgets/about_disclaimer_sheet.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/loading_progress_bar.dart';
 import '../widgets/skeleton.dart';
+import '../widgets/update_dialog.dart';
 
 class SourcesPage extends StatefulWidget {
   const SourcesPage({super.key, this.isActive = true});
@@ -347,6 +349,7 @@ class _SourcesPageState extends State<SourcesPage> {
     final tt = Theme.of(context).textTheme;
     final crawler = context.watch<SourceCrawlerService>();
     final themeCtrl = context.watch<ThemeController>();
+    final updateSvc = context.watch<AppUpdateService?>();
     final crawlState = crawler.state;
     final enabledCount = _sources.where((s) => s.enabled).length;
 
@@ -584,6 +587,76 @@ class _SourcesPageState extends State<SourcesPage> {
                   ),
                 ),
                 const Divider(height: 1, indent: 12, endIndent: 12),
+                if (updateSvc != null) ...[
+                  ListTile(
+                    dense: true,
+                    visualDensity: VisualDensity.compact,
+                    leading: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        const Icon(Icons.system_update_rounded, size: 18),
+                        if (updateSvc.hasUpdate)
+                          Positioned(
+                            right: -2,
+                            top: -2,
+                            child: Container(
+                              width: 7,
+                              height: 7,
+                              decoration: BoxDecoration(
+                                color: cs.primary,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    title: const Text(
+                      '检查更新',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(
+                      updateSvc.hasUpdate
+                          ? '新版本 ${updateSvc.latestRelease!.tagName}'
+                          : 'v${updateSvc.currentVersion}',
+                      style: tt.labelSmall?.copyWith(
+                        color: updateSvc.hasUpdate
+                            ? cs.primary
+                            : cs.onSurfaceVariant,
+                      ),
+                    ),
+                    trailing: updateSvc.checking
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.chevron_right_rounded, size: 18),
+                    onTap: updateSvc.checking
+                        ? null
+                        : () async {
+                            final res = await updateSvc.checkForUpdates(
+                              silent: false,
+                            );
+                            if (!context.mounted) return;
+                            if (res.error != null) {
+                              AppSnackBar.show(context, res.error!);
+                              return;
+                            }
+                            if (res.hasUpdate) {
+                              await UpdateDialog.show(
+                                context,
+                                allowIgnore: false,
+                              );
+                            } else {
+                              AppSnackBar.show(
+                                context,
+                                '已是最新版本 v${updateSvc.currentVersion}',
+                              );
+                            }
+                          },
+                  ),
+                  const Divider(height: 1, indent: 12, endIndent: 12),
+                ],
                 ListTile(
                   dense: true,
                   visualDensity: VisualDensity.compact,

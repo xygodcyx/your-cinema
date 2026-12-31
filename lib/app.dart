@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_controller.dart';
 import 'data/db/app_database.dart';
+import 'services/app_update_service.dart';
 import 'services/background_chart_collector.dart';
 import 'services/community_comment_service.dart';
 import 'services/crawler_service.dart';
@@ -19,6 +20,7 @@ import 'services/series_auto_download_service.dart';
 import 'ui/pages/home_shell.dart';
 import 'ui/pages/library_page.dart';
 import 'ui/widgets/app_snack_bar.dart';
+import 'ui/widgets/update_dialog.dart';
 
 class YourCinemaApp extends StatefulWidget {
   const YourCinemaApp({super.key, this.bootstrap = true});
@@ -44,7 +46,9 @@ class _YourCinemaAppState extends State<YourCinemaApp>
   late final BackgroundChartCollector _backgroundCollector;
   late final CommunityCommentService _commentService;
   late final DanmakuService _danmakuService;
+  late final AppUpdateService _updateService;
   StreamSubscription<SeriesUpdateNotice>? _noticeSub;
+  StreamSubscription<AppReleaseInfo>? _updateSub;
 
   @override
   void initState() {
@@ -80,6 +84,13 @@ class _YourCinemaAppState extends State<YourCinemaApp>
     _backgroundCollector = BackgroundChartCollector(
       chartService: _chartService,
     );
+    _updateService = AppUpdateService();
+    _updateSub = _updateService.autoUpdateAvailable.listen((_) {
+      final ctx = HomeShell.navigatorKey.currentContext;
+      if (ctx != null && ctx.mounted) {
+        unawaited(UpdateDialog.show(ctx, allowIgnore: true));
+      }
+    });
 
     if (widget.bootstrap) {
       _initAsync();
@@ -93,6 +104,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
     await _downloadManager.init();
     await _seriesAutoDownloadService.init();
     await _platformSyncService.init();
+    unawaited(_updateService.init());
     // 后台静默预热本地拼音搜索引擎索引 + 实时热搜 + 空闲榜单片源预采
     unawaited(_searchEngine.localIndex.ensureBuilt());
     unawaited(
@@ -112,6 +124,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
       _backgroundCollector.setUserBusy(false);
       unawaited(_platformSyncService.triggerAutoSyncIfDue());
       unawaited(_seriesAutoDownloadService.onAppResumed());
+      unawaited(_updateService.checkAutoIfDue());
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
       _backgroundCollector.setUserBusy(true);
@@ -122,6 +135,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _noticeSub?.cancel();
+    _updateSub?.cancel();
     _backgroundCollector.dispose();
     _themeController.dispose();
     _crawlerService.dispose();
@@ -129,6 +143,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
     _seriesAutoDownloadService.dispose();
     _downloadManager.dispose();
     _platformSyncService.dispose();
+    _updateService.dispose();
     super.dispose();
   }
 
@@ -147,6 +162,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
         ChangeNotifierProvider.value(value: _downloadManager),
         ChangeNotifierProvider.value(value: _seriesAutoDownloadService),
         ChangeNotifierProvider.value(value: _platformSyncService),
+        ChangeNotifierProvider.value(value: _updateService),
       ],
       child: Consumer<ThemeController>(
         builder: (_, themeCtrl, _) => MaterialApp(

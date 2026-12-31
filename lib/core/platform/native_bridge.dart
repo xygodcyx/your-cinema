@@ -1,4 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+
+import '../app_version.dart';
 
 class NativeBridge {
   static const MethodChannel _channel = MethodChannel(
@@ -128,5 +133,148 @@ class NativeBridge {
     } catch (_) {
       return false;
     }
+  }
+
+  /// 读取当前安装包版本号与 CPU 架构信息
+  static Future<({String version, String buildNumber, List<String> abis})>
+      getAppInfo() async {
+    try {
+      final map = await _channel.invokeMapMethod<String, dynamic>('getAppInfo');
+      if (map != null) {
+        final rawVer = (map['version'] ?? '').toString().trim();
+        final buildNum = (map['buildNumber'] ?? '').toString().trim();
+        final rawAbis = map['abis'];
+        final abis = rawAbis is List
+            ? rawAbis.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+            : const <String>[];
+        if (rawVer.isNotEmpty) {
+          return (version: rawVer, buildNumber: buildNum, abis: abis);
+        }
+      }
+    } catch (_) {}
+
+    final fallbackVer = kCompiledAppVersion.trim().isNotEmpty
+        ? kCompiledAppVersion.trim()
+        : kFallbackAppVersion;
+    return (version: fallbackVer, buildNumber: '', abis: const <String>[]);
+  }
+
+  /// 触发安装包安装/更新：
+  /// - Android：通过 FileProvider 拉起系统 APK 安装器（无未知来源权限时返回 `need_permission`）；
+  /// - macOS：直接挂载 `.dmg` 或打开 `.zip`；
+  /// - Windows：若当前为可写便携目录，启动独立更新脚本静默解压覆盖并重启，否则在资源管理器定位安装包。
+  static Future<String> installUpdatePackage(String filePath) async {
+    if (filePath.trim().isEmpty) return 'failed';
+    try {
+      if (Platform.isAndroid || Platform.isMacOS) {
+        final res = await _channel.invokeMethod<String>(
+          'installUpdatePackage',
+          {'path': filePath},
+        );
+        return res ?? 'failed';
+      }
+      if (Platform.isWindows) {
+        return await _installWindowsPackage(filePath);
+      }
+    } catch (_) {}
+    return 'failed';
+  }
+
+  static Future<String> _installWindowsPackage(String filePath) async {
+    try {
+      final exePath = Platform.resolvedExecutable;
+      final exeName = p.basename(exePath).toLowerCase();
+      final appDir = p.dirname(exePath);
+
+      if (filePath.toLowerCase().endsWith('.zip') &&
+          exeName == 'your_cinema.exe') {
+        final probeFile = File(p.join(appDir, '.update_write_test'));
+        var writable = false;
+        try {
+          await probeFile.writeAsString('ok');
+          await probeFile.delete();
+          writable = true;
+        } catch (_) {
+          writable = false;
+        }
+
+        if (writable) {
+          final scriptPath = p.join(
+            p.dirname(filePath),
+            'apply_your_cinema_update.ps1',
+          );
+          final escapedZip = filePath.replaceAll("'", "''");
+          final escapedDir = appDir.replaceAll("'", "''");
+          final escapedExe = exePath.replaceAll("'", "''");
+          final script = '''
+Start-Sleep -Seconds 2
+\$stage = Join-Path \$env:TEMP ("yc_upd_" + [guid]::NewGuid().ToString("N"))
+Expand-Archive -Path '$escapedZip' -DestinationPath \$stage -Force
+Copy-Item -Path (Join-Path \$stage '*') -Destination '$escapedDir' -Recurse -Force
+Remove-Item -Path \$stage -Recurse -Force -ErrorAction SilentlyContinue
+Start-Process -FilePath '$escapedExe'
+''';
+          await File(scriptPath).writeAsString(script);
+          await Process.start(
+            'powershell',
+            [
+              '-NoProfile',
+              '-WindowStyle',
+              'Hidden',
+              '-ExecutionPolicy',
+              'Bypass',
+              '-File',
+              scriptPath,
+            ],
+            mode: ProcessStartMode.detached,
+          );
+          Future<void>.delayed(
+            const Duration(milliseconds: 400),
+            () => exit(0),
+          );
+          return 'started';
+        }
+      }
+
+      await Process.start(
+        'explorer.exe',
+        ['/select,', filePath],
+        mode: ProcessStartMode.detached,
+      );
+      return 'started';
+    } catch (_) {
+      return 'failed';
+    }
+  }
+
+  /// 调用系统默认浏览器打开外部链接
+  static Future<bool> openUrl(String url) async {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return false;
+    try {
+      if (Platform.isAndroid || Platform.isMacOS) {
+        final ok = await _channel.invokeMethod<bool>('openUrl', {
+          'url': trimmed,
+        });
+        return ok ?? false;
+      }
+      if (Platform.isWindows) {
+        await Process.start(
+          'cmd',
+          ['/c', 'start', '', trimmed],
+          mode: ProcessStartMode.detached,
+        );
+        return true;
+      }
+      if (Platform.isLinux) {
+        await Process.start(
+          'xdg-open',
+          [trimmed],
+          mode: ProcessStartMode.detached,
+        );
+        return true;
+      }
+    } catch (_) {}
+    return false;
   }
 }

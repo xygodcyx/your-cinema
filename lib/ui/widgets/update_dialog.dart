@@ -1,0 +1,274 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/platform/native_bridge.dart';
+import '../../services/app_update_service.dart';
+import 'loading_progress_bar.dart';
+
+/// GitHub Release 更新提示弹窗：展示来自 GitHub Release 的提交日志并支持端内下载安装
+class UpdateDialog extends StatelessWidget {
+  const UpdateDialog({
+    super.key,
+    this.allowIgnore = true,
+  });
+
+  final bool allowIgnore;
+
+  static bool _showing = false;
+
+  static Future<void> show(
+    BuildContext context, {
+    bool allowIgnore = true,
+  }) async {
+    if (_showing) return;
+    _showing = true;
+    try {
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => UpdateDialog(allowIgnore: allowIgnore),
+      );
+    } finally {
+      _showing = false;
+    }
+  }
+
+  static String _formatBytes(int bytes) {
+    if (bytes <= 0) return '0 MB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final svc = context.watch<AppUpdateService>();
+    final rel = svc.latestRelease;
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+
+    if (rel == null) {
+      return const SizedBox.shrink();
+    }
+
+    final asset = svc.matchedAsset;
+    final hasReady = svc.hasReadyInstaller;
+    final sizeText = asset?.formattedSize ?? '';
+    final detailText = svc.totalBytes > 0
+        ? '${_formatBytes(svc.downloadedBytes)} / ${_formatBytes(svc.totalBytes)}'
+        : (svc.downloadedBytes > 0 ? _formatBytes(svc.downloadedBytes) : null);
+
+    return PopScope(
+      canPop: !svc.downloading,
+      child: AlertDialog(
+        titlePadding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
+        contentPadding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+        actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    '发现新版本',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                if (sizeText.isNotEmpty)
+                  Text(
+                    sizeText,
+                    style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: cs.primaryContainer,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                'v${svc.currentVersion} → ${rel.tagName}',
+                style: tt.labelMedium?.copyWith(
+                  color: cs.onPrimaryContainer,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 360,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 240),
+                child: Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: cs.outlineVariant.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  child: SingleChildScrollView(
+                    child: _ReleaseNotesBody(notes: rel.notes),
+                  ),
+                ),
+              ),
+              if (svc.downloading) ...[
+                const SizedBox(height: 12),
+                LoadingProgressBar(
+                  label: '下载安装包',
+                  progress: svc.totalBytes > 0 ? svc.downloadProgress : null,
+                  detail: detailText,
+                  padding: EdgeInsets.zero,
+                ),
+              ],
+              if (svc.errorMessage.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  svc.errorMessage,
+                  style: tt.bodySmall?.copyWith(
+                    color: svc.waitingInstallPermission
+                        ? cs.primary
+                        : cs.error,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: svc.downloading
+            ? [
+                TextButton(
+                  onPressed: svc.cancelDownload,
+                  child: const Text('取消下载'),
+                ),
+              ]
+            : [
+                if (allowIgnore)
+                  TextButton(
+                    onPressed: () async {
+                      await svc.ignoreVersion(rel.version);
+                      if (context.mounted) Navigator.of(context).pop();
+                    },
+                    child: const Text('忽略此版'),
+                  ),
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('稍后'),
+                ),
+                if (svc.errorMessage.isNotEmpty && !svc.waitingInstallPermission)
+                  OutlinedButton(
+                    onPressed: () => NativeBridge.openUrl(rel.htmlUrl),
+                    child: const Text('发布页'),
+                  ),
+                FilledButton(
+                  onPressed: () async {
+                    final res = await svc.downloadAndInstall();
+                    if (res.ok && context.mounted) {
+                      Navigator.of(context).pop();
+                    }
+                  },
+                  child: Text(
+                    hasReady
+                        ? (svc.waitingInstallPermission ? '继续安装' : '立即安装')
+                        : (asset != null ? '立即更新' : '前往下载'),
+                  ),
+                ),
+              ],
+      ),
+    );
+  }
+}
+
+class _ReleaseNotesBody extends StatelessWidget {
+  const _ReleaseNotesBody({required this.notes});
+
+  final String notes;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    final lines = notes
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .where((l) => !l.startsWith('完整提交对比:') && !l.startsWith('**Full Changelog**'))
+        .toList();
+
+    if (lines.isEmpty) {
+      return Text(
+        '包含最新功能优化与问题修复',
+        style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < lines.length; i++) ...[
+          if (i > 0) const SizedBox(height: 5),
+          _buildLine(lines[i], cs, tt),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildLine(String line, ColorScheme cs, TextTheme tt) {
+    if (line.startsWith('#')) {
+      final heading = line.replaceFirst(RegExp(r'^#+\s*'), '');
+      return Text(
+        heading,
+        style: tt.labelLarge?.copyWith(
+          fontWeight: FontWeight.w700,
+          color: cs.onSurface,
+        ),
+      );
+    }
+
+    if (line.startsWith('- ') || line.startsWith('* ')) {
+      final text = line.substring(2).trim();
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 6, right: 7),
+            child: Container(
+              width: 4,
+              height: 4,
+              decoration: BoxDecoration(
+                color: cs.primary,
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              text,
+              style: tt.bodySmall?.copyWith(
+                color: cs.onSurface,
+                height: 1.45,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Text(
+      line,
+      style: tt.bodySmall?.copyWith(
+        color: cs.onSurfaceVariant,
+        height: 1.45,
+      ),
+    );
+  }
+}

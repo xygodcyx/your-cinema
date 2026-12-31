@@ -9,13 +9,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.provider.Settings
 import android.view.WindowManager
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 import kotlin.math.roundToInt
 
 class MainActivity : FlutterActivity() {
@@ -160,6 +163,42 @@ class MainActivity : FlutterActivity() {
                         val body = call.argument<String>("body") ?: ""
                         result.success(postLocalNotification(id, title, body))
                     }
+                    "getAppInfo" -> {
+                        try {
+                            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                packageManager.getPackageInfo(
+                                    packageName,
+                                    PackageManager.PackageInfoFlags.of(0)
+                                )
+                            } else {
+                                @Suppress("DEPRECATION")
+                                packageManager.getPackageInfo(packageName, 0)
+                            }
+                            val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                pkgInfo.longVersionCode.toString()
+                            } else {
+                                @Suppress("DEPRECATION")
+                                pkgInfo.versionCode.toString()
+                            }
+                            result.success(
+                                mapOf(
+                                    "version" to (pkgInfo.versionName ?: ""),
+                                    "buildNumber" to verCode,
+                                    "abis" to Build.SUPPORTED_ABIS.toList()
+                                )
+                            )
+                        } catch (_: Exception) {
+                            result.success(null)
+                        }
+                    }
+                    "installUpdatePackage" -> {
+                        val path = call.argument<String>("path") ?: ""
+                        result.success(installApkFile(path))
+                    }
+                    "openUrl" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        result.success(openExternalUrl(url))
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -209,6 +248,54 @@ class MainActivity : FlutterActivity() {
                 .setContentIntent(pendingIntent)
                 .build()
             nm.notify(id, notification)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun installApkFile(path: String): String {
+        if (path.isBlank()) return "failed"
+        val file = File(path)
+        if (!file.exists()) return "failed"
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !packageManager.canRequestPackageInstalls()
+            ) {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(permIntent)
+                return "need_permission"
+            }
+
+            val apkUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            } else {
+                Uri.fromFile(file)
+            }
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            "started"
+        } catch (_: Exception) {
+            "failed"
+        }
+    }
+
+    private fun openExternalUrl(url: String): Boolean {
+        if (url.isBlank()) return false
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
             true
         } catch (_: Exception) {
             false
