@@ -108,6 +108,29 @@ void main() {
       expect(HtmlCleaner.pickBetterSynopsis(clean, truncated), equals(clean));
     });
 
+    test('离线下载线路可解析本地文件路径用于播放页选集', () {
+      final source = VideoSourceLine(
+        videoId: 1,
+        sourceName: '离线',
+        playFrom: 'local',
+        playUrlRaw:
+            '第1集\$/tmp/downloads/a/index.m3u8#第2集\$/tmp/downloads/b/index.m3u8',
+        updatedAt: 1,
+      );
+      final episodes = source.episodes;
+      expect(episodes.length, 2);
+      expect(episodes[0].title, '第1集');
+      expect(episodes[0].url, '/tmp/downloads/a/index.m3u8');
+      expect(episodes[1].title, '第2集');
+      expect(episodes[1].url, '/tmp/downloads/b/index.m3u8');
+
+      // 普通网络线路仍拒绝非 http(s) 地址，避免误解析无效源
+      expect(
+        EpisodeParser.parseSingleLine('第1集\$/tmp/a.m3u8'),
+        isEmpty,
+      );
+    });
+
     test('CollectSource import/export roundtrip', () {
       final src = PresetSources.defaults().first;
       final restored = CollectSource.fromImportJson(

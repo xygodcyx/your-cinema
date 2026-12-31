@@ -45,6 +45,7 @@ class PlayerPage extends StatefulWidget {
     this.episodeTitle,
     this.sourceIndex = 0,
     this.episodeIndex = 0,
+    this.episodeSortDescending = false,
     this.isLocalFile = false,
     this.initialPositionMs = 0,
   });
@@ -55,6 +56,7 @@ class PlayerPage extends StatefulWidget {
   final String? episodeTitle;
   final int sourceIndex;
   final int episodeIndex;
+  final bool episodeSortDescending;
   final bool isLocalFile;
   final int initialPositionMs;
 
@@ -108,8 +110,10 @@ class _PlayerPageState extends State<PlayerPage> {
   IconData _hudToastIcon = Icons.info_outline_rounded;
   _QuickPanelMode _quickPanel = _QuickPanelMode.none;
 
+  VideoItem? _video;
   late int _sourceIdx;
   late int _episodeIdx;
+  late bool _episodeSortDescending;
   late String _currentUrl;
   late String _currentEpisodeTitle;
 
@@ -151,7 +155,7 @@ class _PlayerPageState extends State<PlayerPage> {
     ];
   }
 
-  List<VideoSourceLine> get _sources => widget.video?.sources ?? const [];
+  List<VideoSourceLine> get _sources => _video?.sources ?? const [];
 
   VideoSourceLine? get _activeSource =>
       (_sourceIdx >= 0 && _sourceIdx < _sources.length)
@@ -160,21 +164,25 @@ class _PlayerPageState extends State<PlayerPage> {
 
   List<EpisodeItem> get _episodes => _activeSource?.episodes ?? const [];
 
+  bool get _hasPreviousEpisode => _episodeIdx > 0 && _episodes.isNotEmpty;
+
   bool get _hasNextEpisode => _episodeIdx + 1 < _episodes.length;
 
   @override
   void initState() {
     super.initState();
+    _video = widget.video;
     _sourceIdx = widget.sourceIndex;
     _episodeIdx = widget.episodeIndex;
+    _episodeSortDescending = widget.episodeSortDescending;
     _currentUrl = widget.mediaUrl;
     _currentEpisodeTitle = (widget.episodeTitle?.trim().isNotEmpty ?? false)
         ? widget.episodeTitle!.trim()
         : (_episodes.length > _episodeIdx
             ? _episodes[_episodeIdx].title
             : '正片');
-    _summary = HtmlCleaner.cleanSynopsis(widget.video?.summary);
-    _doubanId = widget.video?.doubanId.trim() ?? '';
+    _summary = HtmlCleaner.cleanSynopsis(_video?.summary);
+    _doubanId = _video?.doubanId.trim() ?? '';
     NativeBridge.setKeepScreenOn(true);
     _preloadDeviceMediaLevels();
     _loadEpisodeTitlesIfMulti();
@@ -182,13 +190,60 @@ class _PlayerPageState extends State<PlayerPage> {
     _bootstrapPlayback();
   }
 
+  Future<void> _hydrateVideoContextIfNeeded() async {
+    if (_sources.isNotEmpty) return;
+    if (_video != null && (widget.isLocalFile || _video!.sources.isNotEmpty)) {
+      return;
+    }
+    VideoItem? stored;
+    try {
+      if (_video?.id != null) {
+        stored = await AppDatabase.instance.getVideoById(_video!.id!);
+      }
+      stored ??= await AppDatabase.instance.findVideoByTitleOrDouban(
+        title: widget.title,
+        doubanId: _doubanId.isNotEmpty ? _doubanId : null,
+      );
+    } catch (_) {}
+    if (!mounted || stored == null || stored.sources.isEmpty) return;
+    final hydrated = stored;
+    var sourceIdx = _sourceIdx.clamp(0, hydrated.sources.length - 1);
+    var episodeIdx = _episodeIdx;
+    final matchedSource = hydrated.sources.indexWhere(
+      (s) => s.episodes.any((e) => e.url == _currentUrl),
+    );
+    if (matchedSource >= 0) {
+      sourceIdx = matchedSource;
+      final eps = hydrated.sources[matchedSource].episodes;
+      final epTitle = widget.episodeTitle?.trim() ?? '';
+      final matchedEp = eps.indexWhere(
+        (e) =>
+            e.url == _currentUrl ||
+            (epTitle.isNotEmpty && e.title.trim() == epTitle),
+      );
+      if (matchedEp >= 0) episodeIdx = matchedEp;
+    }
+    final eps = hydrated.sources[sourceIdx].episodes;
+    setState(() {
+      _video = hydrated;
+      _sourceIdx = sourceIdx;
+      _episodeIdx = eps.isEmpty ? 0 : episodeIdx.clamp(0, eps.length - 1);
+      _summary = _summary.isNotEmpty
+          ? _summary
+          : HtmlCleaner.cleanSynopsis(hydrated.summary);
+      _doubanId =
+          _doubanId.isNotEmpty ? _doubanId : hydrated.doubanId.trim();
+    });
+    _loadEpisodeTitlesIfMulti();
+  }
+
   Future<void> _hydrateVideoSynopsis() async {
     if (_summary.isNotEmpty && _doubanId.isNotEmpty) return;
     if (widget.isLocalFile) {
       try {
         VideoItem? stored;
-        if (widget.video?.id != null) {
-          stored = await AppDatabase.instance.getVideoById(widget.video!.id!);
+        if (_video?.id != null) {
+          stored = await AppDatabase.instance.getVideoById(_video!.id!);
         }
         stored ??= await AppDatabase.instance.findVideoByTitleOrDouban(
           title: widget.title,
@@ -227,6 +282,7 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   Future<void> _bootstrapPlayback() async {
+    await _hydrateVideoContextIfNeeded();
     await _loadDanmakuPreferences();
     if (!mounted) return;
     await _initPlayer(_currentUrl, seekMs: widget.initialPositionMs);
@@ -489,9 +545,9 @@ class _PlayerPageState extends State<PlayerPage> {
       episodeIndex: _episodeIdx,
       episodeTitle: _currentEpisodeTitle,
       doubanId: _doubanId,
-      year: widget.video?.year ?? '',
-      subtitle: widget.video?.subtitle ?? '',
-      remarks: widget.video?.remarks ?? '',
+      year: _video?.year ?? '',
+      subtitle: _video?.subtitle ?? '',
+      remarks: _video?.remarks ?? '',
       totalEpisodes: _episodes.isNotEmpty ? _episodes.length : null,
       episodeTitles: _episodes.isNotEmpty
           ? [for (final e in _episodes) e.title]
@@ -682,7 +738,8 @@ class _PlayerPageState extends State<PlayerPage> {
 
     // 播放中卡顿 / 缓冲检测（180ms 防抖，过滤瞬时 seek 抖动）
     final isAtEnd = v.duration.inSeconds > 10 &&
-        v.position >= v.duration - const Duration(milliseconds: 500);
+        (v.isCompleted ||
+            v.position >= v.duration - const Duration(milliseconds: 500));
     final rawBuffering = v.isInitialized && v.isBuffering && !isAtEnd;
     if (rawBuffering) {
       if (!_isBuffering && !(_bufferDebounceTimer?.isActive ?? false)) {
@@ -699,7 +756,10 @@ class _PlayerPageState extends State<PlayerPage> {
       if (_isBuffering) _isBuffering = false;
     }
 
-    if (v.isInitialized && !_autoNextTriggered && isAtEnd && !v.isPlaying) {
+    if (v.isInitialized &&
+        !_autoNextTriggered &&
+        isAtEnd &&
+        (v.isCompleted || !v.isPlaying)) {
       if (_hasNextEpisode) {
         _autoNextTriggered = true;
         _switchEpisode(_episodeIdx + 1);
@@ -731,14 +791,14 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   Future<void> _saveWatchHistory() async {
-    final vid = widget.video?.id;
+    final vid = _video?.id;
     final c = _controller;
     if (vid == null || c == null || !c.value.isInitialized) return;
     await AppDatabase.instance.upsertWatchHistory(
       WatchHistoryEntry(
         videoId: vid,
-        videoTitle: widget.video!.title,
-        coverUrl: widget.video!.coverUrl,
+        videoTitle: _video!.title,
+        coverUrl: _video!.coverUrl,
         sourceName: _activeSource?.sourceName ?? '',
         episodeIndex: _episodeIdx,
         episodeTitle: _currentEpisodeTitle,
@@ -1201,16 +1261,16 @@ class _PlayerPageState extends State<PlayerPage> {
       _danmakuOffsetSec = 0;
       _danmakuBundle = null;
     });
-    _initPlayer(_currentUrl, seekMs: currentPosMs);
+    unawaited(_initPlayer(_currentUrl, seekMs: currentPosMs, autoPlay: true));
   }
 
   Future<void> _enqueueDownload() async {
     if (widget.isLocalFile) return;
     final dm = context.read<DownloadManager>();
     final res = await dm.enqueue(
-      videoId: widget.video?.id,
+      videoId: _video?.id,
       videoTitle: widget.title,
-      coverUrl: widget.video?.coverUrl ?? '',
+      coverUrl: _video?.coverUrl ?? '',
       episodeTitle: _currentEpisodeTitle,
       sourceName: _activeSource?.sourceName ?? '网络源',
       sourceUrl: _currentUrl,
@@ -1678,6 +1738,8 @@ class _PlayerPageState extends State<PlayerPage> {
             activeIndex: _episodeIdx,
             activeTitle: _currentEpisodeTitle,
             episodeNames: _episodeNames,
+            initialDescending: _episodeSortDescending,
+            onDescendingChanged: (v) => _episodeSortDescending = v,
             onSelectEpisode: _switchEpisode,
           ),
         ],
@@ -2147,6 +2209,23 @@ class _PlayerPageState extends State<PlayerPage> {
                             : Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
+                                  if (_hasPreviousEpisode) ...[
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      tooltip: '上一集',
+                                      color: Colors.white,
+                                      iconSize: 28,
+                                      onPressed: () =>
+                                          _switchEpisode(_episodeIdx - 1),
+                                      icon: Transform.flip(
+                                        flipX: true,
+                                        child: const Icon(
+                                          Icons.skip_next_rounded,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                  ],
                                   IconButton(
                                     visualDensity: VisualDensity.compact,
                                     tooltip: '快退 10 秒',

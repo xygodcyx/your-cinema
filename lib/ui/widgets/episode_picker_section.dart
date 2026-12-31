@@ -1,6 +1,5 @@
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show precisionErrorTolerance;
 import 'package:flutter/gestures.dart'
     show Drag, DragEndDetails, DragStartDetails, DragUpdateDetails;
 import 'package:material_ui/material_ui.dart';
@@ -20,6 +19,8 @@ class EpisodePickerSection extends StatefulWidget {
     this.activeTitle,
     this.episodeNames = const {},
     this.trailing,
+    this.initialDescending = false,
+    this.onDescendingChanged,
   });
 
   final List<EpisodeItem> episodes;
@@ -28,6 +29,8 @@ class EpisodePickerSection extends StatefulWidget {
   final String? activeTitle;
   final Map<int, String> episodeNames; // 1-based 集数 -> 分集名
   final Widget? trailing;
+  final bool initialDescending;
+  final ValueChanged<bool>? onDescendingChanged;
 
   /// 解析单个集数项的标签与分集副标题（若存在）
   static ({String label, String subtitle}) parseEpisodeLabelAndName(
@@ -69,7 +72,12 @@ class EpisodePickerSection extends StatefulWidget {
 }
 
 class _EpisodePickerSectionState extends State<EpisodePickerSection> {
-  bool _descending = false;
+  static const double _gridItemExtent = 38;
+  static const double _gridMainSpacing = 8;
+  static const double _listItemExtent = 46;
+  static const double _listItemGap = 6;
+
+  late bool _descending;
   bool _listMode = false;
   late final _ChainedScrollController _gridController;
   late final _ChainedScrollController _listController;
@@ -77,12 +85,26 @@ class _EpisodePickerSectionState extends State<EpisodePickerSection> {
   @override
   void initState() {
     super.initState();
+    _descending = widget.initialDescending;
     _gridController = _ChainedScrollController(
       parentPositionGetter: _resolveParentPosition,
     );
     _listController = _ChainedScrollController(
       parentPositionGetter: _resolveParentPosition,
     );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _scrollToActive(descending: _descending);
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant EpisodePickerSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialDescending != widget.initialDescending &&
+        widget.initialDescending != _descending) {
+      _descending = widget.initialDescending;
+    }
   }
 
   ScrollPosition? _resolveParentPosition() {
@@ -112,6 +134,86 @@ class _EpisodePickerSectionState extends State<EpisodePickerSection> {
       return true;
     }
     return widget.activeIndex != null && widget.activeIndex == origIdx;
+  }
+
+  int? _activeOriginalIndex() {
+    final eps = widget.episodes;
+    if (eps.isEmpty) return null;
+    if (widget.activeTitle != null && widget.activeTitle!.isNotEmpty) {
+      final matched = eps.indexWhere(
+        (e) => e.title.trim() == widget.activeTitle!.trim(),
+      );
+      if (matched >= 0) return matched;
+    }
+    final idx = widget.activeIndex;
+    if (idx != null && idx >= 0 && idx < eps.length) return idx;
+    return null;
+  }
+
+  void _toggleDescending() {
+    final next = !_descending;
+    setState(() => _descending = next);
+    widget.onDescendingChanged?.call(next);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _scrollToActive(descending: next);
+    });
+  }
+
+  void _toggleListMode() {
+    setState(() => _listMode = !_listMode);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _scrollToActive(descending: _descending);
+    });
+  }
+
+  void _scrollToActive({required bool descending}) {
+    final eps = widget.episodes;
+    if (eps.isEmpty) return;
+    final activeOrig = _activeOriginalIndex();
+    if (activeOrig == null) return;
+    final bounded = _listMode ? eps.length > 7 : eps.length > 24;
+    if (!bounded) return;
+
+    final indices = EpisodePickerSection.orderedIndices(
+      eps.length,
+      descending: descending,
+    );
+    final displayIdx = indices.indexOf(activeOrig);
+    if (displayIdx < 0) return;
+
+    final controller = _listMode ? _listController : _gridController;
+    if (!controller.hasClients) return;
+    final position = controller.position;
+    if (!position.hasPixels ||
+        !position.hasContentDimensions ||
+        position.maxScrollExtent <= 0) {
+      return;
+    }
+
+    final double itemOffset;
+    final double viewportSpan;
+    if (_listMode) {
+      final rowStride = _listItemExtent + _listItemGap;
+      itemOffset = displayIdx * rowStride;
+      viewportSpan = _listItemExtent;
+    } else {
+      final cols = _gridColumns();
+      final rowStride = _gridItemExtent + _gridMainSpacing;
+      itemOffset = (displayIdx ~/ cols) * rowStride;
+      viewportSpan = _gridItemExtent;
+    }
+
+    final viewport = position.viewportDimension;
+    final centered = itemOffset - (viewport - viewportSpan) / 2;
+    final target = centered.clamp(0.0, position.maxScrollExtent);
+    if ((position.pixels - target).abs() < 0.5) return;
+    controller.animateTo(
+      target,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   @override
@@ -145,7 +247,7 @@ class _EpisodePickerSectionState extends State<EpisodePickerSection> {
             if (eps.length > 1) ...[
               InkWell(
                 borderRadius: BorderRadius.circular(8),
-                onTap: () => setState(() => _descending = !_descending),
+                onTap: _toggleDescending,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 6,
@@ -177,7 +279,7 @@ class _EpisodePickerSectionState extends State<EpisodePickerSection> {
                 visualDensity: VisualDensity.compact,
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                onPressed: () => setState(() => _listMode = !_listMode),
+                onPressed: _toggleListMode,
                 icon: Icon(
                   _listMode
                       ? Icons.grid_view_rounded
@@ -276,7 +378,7 @@ class _EpisodePickerSectionState extends State<EpisodePickerSection> {
   ) {
     final bounded = eps.length > 7;
 
-    return ListView.separated(
+    return ListView.builder(
       key: const ValueKey('episode_picker_list'),
       controller: bounded ? _listController : null,
       primary: false,
@@ -286,8 +388,8 @@ class _EpisodePickerSectionState extends State<EpisodePickerSection> {
               parent: AlwaysScrollableScrollPhysics(),
             )
           : const NeverScrollableScrollPhysics(),
+      itemExtent: bounded ? _listItemExtent : null,
       itemCount: indices.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 6),
       itemBuilder: (_, idx) {
         final origIdx = indices[idx];
         final ep = eps[origIdx];
@@ -298,53 +400,59 @@ class _EpisodePickerSectionState extends State<EpisodePickerSection> {
           widget.episodeNames,
         );
 
-        return Material(
-          color: active ? cs.primaryContainer : cs.surfaceContainerLowest,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(8),
-            side: BorderSide(
-              color: active
-                  ? cs.primary.withValues(alpha: 0.5)
-                  : cs.outlineVariant.withValues(alpha: 0.75),
+        return Padding(
+          padding: const EdgeInsets.only(bottom: _listItemGap),
+          child: Material(
+            color: active ? cs.primaryContainer : cs.surfaceContainerLowest,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8),
+              side: BorderSide(
+                color: active
+                    ? cs.primary.withValues(alpha: 0.5)
+                    : cs.outlineVariant.withValues(alpha: 0.75),
+              ),
             ),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: () => widget.onSelectEpisode(origIdx),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Row(
-                children: [
-                  Text(
-                    parsed.label,
-                    style: tt.labelMedium?.copyWith(
-                      color: active ? cs.onPrimaryContainer : cs.onSurface,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  if (parsed.subtitle.isNotEmpty) ...[
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        parsed.subtitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: tt.bodySmall?.copyWith(
-                          color: active
-                              ? cs.onPrimaryContainer
-                              : cs.onSurfaceVariant,
-                        ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => widget.onSelectEpisode(origIdx),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                child: Row(
+                  children: [
+                    Text(
+                      parsed.label,
+                      style: tt.labelMedium?.copyWith(
+                        color: active ? cs.onPrimaryContainer : cs.onSurface,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                  ] else
-                    const Spacer(),
-                  if (active)
-                    Icon(
-                      Icons.play_arrow_rounded,
-                      size: 18,
-                      color: cs.primary,
-                    ),
-                ],
+                    if (parsed.subtitle.isNotEmpty) ...[
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          parsed.subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: tt.bodySmall?.copyWith(
+                            color: active
+                                ? cs.onPrimaryContainer
+                                : cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ] else
+                      const Spacer(),
+                    if (active)
+                      Icon(
+                        Icons.play_arrow_rounded,
+                        size: 18,
+                        color: cs.primary,
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -357,8 +465,8 @@ class _EpisodePickerSectionState extends State<EpisodePickerSection> {
 enum _HandoffEdge { top, bottom }
 
 /// 支持边界联动父级页面的滚动控制器：
-/// 当内层集数列表滑到底部或顶部时，连续拖拽、惯性滑动（fling）与滚轮事件
-/// 均自动顺势接力给外层页面滚动，避免手势卡死在集数区域内。
+/// 单次手势/滚动事件内只滚动集数列表，到达底部或顶部立即停住，不传递惯性；
+/// 仅当手势开始时列表已位于对应边界，用户再次滑动才继续滚动外层页面。
 class _ChainedScrollController extends ScrollController {
   _ChainedScrollController({required this.parentPositionGetter});
 
@@ -436,48 +544,24 @@ class _ChainedScrollPosition extends ScrollPositionWithSingleContext {
   }
 
   @override
-  double setPixels(double newPixels) {
-    final wasBallistic = activity is BallisticScrollActivity;
-    final carryVelocity = wasBallistic ? activity!.velocity : 0.0;
-    final overscroll = super.setPixels(newPixels);
-
-    if (wasBallistic &&
-        overscroll.abs() > precisionErrorTolerance &&
-        carryVelocity.abs() > precisionErrorTolerance) {
-      final sameDirection = (overscroll > 0 && carryVelocity > 0) ||
-          (overscroll < 0 && carryVelocity < 0);
-      if (sameDirection) {
-        final parent = scrollableParentPosition();
-        if (parent is ScrollPositionWithSingleContext) {
-          final parentCanScroll = carryVelocity > 0
-              ? parent.pixels < parent.maxScrollExtent
-              : parent.pixels > parent.minScrollExtent;
-          if (parentCanScroll) {
-            parent.goBallistic(carryVelocity);
-          }
-        }
-      }
-    }
-    return overscroll;
-  }
-
-  @override
   void pointerScroll(double delta) {
     if (delta == 0.0 || !hasPixels || !hasContentDimensions) {
       super.pointerScroll(delta);
       return;
     }
-    final target = delta > 0
-        ? math.min(pixels + delta, maxScrollExtent)
-        : math.max(pixels + delta, minScrollExtent);
-    final consumed = target - pixels;
-    final overflow = delta - consumed;
-    if (consumed != 0.0) {
-      super.pointerScroll(consumed);
+    // 仅在本次滚动开始前已处于对应边界时才继续滚动父页面；
+    // 本次已把集数列表滚到边界时直接停住，剩余的滚动量不再穿透到页面。
+    final atEdge = delta > 0
+        ? pixels >= maxScrollExtent - 0.5
+        : pixels <= minScrollExtent + 0.5;
+    if (atEdge) {
+      final parent = scrollableParentPosition();
+      if (parent != null) {
+        parent.pointerScroll(delta);
+        return;
+      }
     }
-    if (overflow.abs() > precisionErrorTolerance) {
-      scrollableParentPosition()?.pointerScroll(overflow);
-    }
+    super.pointerScroll(delta);
   }
 
   @override
@@ -509,6 +593,7 @@ class _ChainedDrag implements Drag {
   Drag? _parentDrag;
   _HandoffEdge? _handoffEdge;
   double? _parentScrollOrigin;
+  bool _gestureDecided = false;
 
   static const double _eps = 1e-6;
 
@@ -619,42 +704,33 @@ class _ChainedDrag implements Drag {
 
   void _applyInnerOrHandoff(DragUpdateDetails source, double dy) {
     if (dy.abs() <= _eps) return;
+    final update = dy == source.primaryDelta
+        ? source
+        : _syntheticUpdate(source, dy);
     if (!_innerPosition.hasPixels || !_innerPosition.hasContentDimensions) {
-      _innerDrag.update(_syntheticUpdate(source, dy));
+      _innerDrag.update(update);
       return;
     }
 
-    final scrollDelta = -dy;
-    final edge = scrollDelta > 0 ? _HandoffEdge.bottom : _HandoffEdge.top;
-    final remaining = scrollDelta > 0
-        ? math.max(0.0, _innerPosition.maxScrollExtent - _innerPosition.pixels)
-        : math.max(0.0, _innerPosition.pixels - _innerPosition.minScrollExtent);
-
-    if (scrollDelta.abs() <= remaining + _eps) {
-      _innerDrag.update(
-        dy == source.primaryDelta ? source : _syntheticUpdate(source, dy),
-      );
-      return;
+    if (!_gestureDecided) {
+      _gestureDecided = true;
+      final scrollDelta = -dy;
+      final edge = scrollDelta > 0 ? _HandoffEdge.bottom : _HandoffEdge.top;
+      final atEdge = scrollDelta > 0
+          ? _innerPosition.pixels >=
+              _innerPosition.maxScrollExtent - _eps
+          : _innerPosition.pixels <= _innerPosition.minScrollExtent + _eps;
+      if (atEdge) {
+        final parent = _innerPosition.scrollableParentPosition();
+        if (parent != null) {
+          _handoffToParent(parent, edge, source, dy);
+          return;
+        }
+      }
     }
 
-    final parent = _innerPosition.scrollableParentPosition();
-    if (parent == null) {
-      _innerDrag.update(
-        dy == source.primaryDelta ? source : _syntheticUpdate(source, dy),
-      );
-      return;
-    }
-
-    var overflowDy = dy;
-    if (remaining > _eps) {
-      final innerDy = scrollDelta > 0 ? -remaining : remaining;
-      _innerDrag.update(_syntheticUpdate(source, innerDy));
-      overflowDy = dy - innerDy;
-    }
-
-    if (overflowDy.abs() > _eps) {
-      _handoffToParent(parent, edge, source, overflowDy);
-    }
+    // 单次手势内只滚动集数列表，到达边界后停住；下次手势从边界继续时才滚动父页面
+    _innerDrag.update(update);
   }
 
   @override

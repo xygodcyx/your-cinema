@@ -67,6 +67,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   int _speedTotal = 0;
   int _selectedSourceIdx = 0;
   String? _userSelectedSourceKey;
+  bool _episodeSortDescending = false;
   int _refreshSeq = 0;
   Map<int, String> _episodeNames = const {};
   String _remoteSynopsis = '';
@@ -484,6 +485,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
           video: _video,
           sourceIndex: sIdx,
           episodeIndex: eIdx,
+          episodeSortDescending: _episodeSortDescending,
           initialPositionMs: initialPosMs,
         ),
       ),
@@ -515,8 +517,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
             episodeIdx: epIdx,
             initialPosMs: _history!.positionMs,
           );
-          return;
         }
+        return;
       }
       final selection = StreamSpeedTester.pickBestResumeLine(
         sources: _sources,
@@ -569,7 +571,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     var added = 0;
     String? blockedBy;
 
-    for (final ep in eps) {
+    for (var i = 0; i < eps.length; i++) {
+      final ep = eps[i];
       final res = await dm.enqueue(
         videoId: videoId,
         videoTitle: _title,
@@ -577,6 +580,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
         episodeTitle: ep.title,
         sourceName: srcName,
         sourceUrl: ep.url,
+        startImmediately: i == 0,
       );
       if (res.isBlocked) {
         blockedBy = res.blockedBySource;
@@ -959,11 +963,15 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                                       : distinctNames[i],
                                 ),
                                 selected: i == _selectedSourceIdx,
-                                onSelected: (_) => setState(() {
-                                  _selectedSourceIdx = i;
-                                  _userSelectedSourceKey =
-                                      _sourceIdentity(_sources[i]);
-                                }),
+                                onSelected: (_) {
+                                  if (i == _selectedSourceIdx) return;
+                                  setState(() {
+                                    _selectedSourceIdx = i;
+                                    _userSelectedSourceKey =
+                                        _sourceIdentity(_sources[i]);
+                                  });
+                                  _playDefaultOrResume();
+                                },
                               ),
                             ),
                         ],
@@ -979,6 +987,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
               activeIndex: _history?.episodeIndex,
               activeTitle: _history?.episodeTitle,
               episodeNames: _episodeNames,
+              initialDescending: _episodeSortDescending,
+              onDescendingChanged: (v) => _episodeSortDescending = v,
               onSelectEpisode: (epIdx) => _openPlayer(
                 sourceIdx: _selectedSourceIdx,
                 episodeIdx: epIdx,

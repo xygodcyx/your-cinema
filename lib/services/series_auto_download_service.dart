@@ -622,7 +622,8 @@ class SeriesAutoDownloadService extends ChangeNotifier {
     } catch (_) {}
 
     final queuedTitles = <String>[];
-    for (final ep in newEpisodes) {
+    for (var i = 0; i < newEpisodes.length; i++) {
+      final ep = newEpisodes[i];
       final res = await downloadManager.enqueue(
         videoId: videoId,
         videoTitle: rule.videoTitle,
@@ -632,6 +633,7 @@ class SeriesAutoDownloadService extends ChangeNotifier {
         episodeTitle: ep.title,
         sourceName: rule.sourceName,
         sourceUrl: ep.url,
+        startImmediately: i == 0,
       );
       // 仅对真正新入列的集数发送更新通知，已在下载列表的不再重复提醒
       if (res.accepted && !res.alreadyExists) {
@@ -861,7 +863,8 @@ class SeriesAutoDownloadService extends ChangeNotifier {
     }
 
     final queuedTitles = <String>[];
-    for (final ep in realEps) {
+    for (var i = 0; i < realEps.length; i++) {
+      final ep = realEps[i];
       final res = await downloadManager.enqueue(
         videoId: videoId,
         videoTitle: rule.videoTitle,
@@ -869,6 +872,7 @@ class SeriesAutoDownloadService extends ChangeNotifier {
         episodeTitle: ep.title,
         sourceName: bestLine.sourceName,
         sourceUrl: ep.url,
+        startImmediately: i == 0,
       );
       if (res.accepted && !res.alreadyExists) {
         queuedTitles.add(ep.title);

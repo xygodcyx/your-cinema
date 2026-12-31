@@ -252,6 +252,10 @@ class DownloadManager extends ChangeNotifier {
   final Set<String> _runningKeys = {};
   final Map<String, int> _retryAttempts = {};
   final Map<String, Timer> _retryTimers = {};
+  final Map<String, int> _queueOrder = {};
+  final Map<String, int> _priorityOrder = {};
+  int _nextQueueOrder = 0;
+  int _nextPriorityOrder = 0;
   final Set<String> _commentsSyncedGroups = {};
   final Set<String> _syncingExtrasGroups = {};
   bool _initialized = false;
@@ -375,14 +379,25 @@ class DownloadManager extends ChangeNotifier {
 
   Future<void> init() async {
     final stored = await _db.getDownloads();
+    stored.sort((a, b) {
+      final cmp = a.createdAt.compareTo(b.createdAt);
+      return cmp != 0 ? cmp : a.taskKey.compareTo(b.taskKey);
+    });
+    _tasks.clear();
+    _queueOrder.clear();
+    _priorityOrder.clear();
+    _nextQueueOrder = 0;
+    _nextPriorityOrder = 0;
     for (final t in stored) {
       if (t.status == DownloadStatus.downloading ||
           t.status == DownloadStatus.queued) {
         final paused = t.copyWith(status: DownloadStatus.paused);
         _tasks[paused.taskKey] = paused;
+        _queueOrder[paused.taskKey] = _nextQueueOrder++;
         unawaited(_db.upsertDownload(paused));
       } else {
         _tasks[t.taskKey] = t;
+        _queueOrder[t.taskKey] = _nextQueueOrder++;
       }
     }
     _initialized = true;
@@ -454,6 +469,7 @@ class DownloadManager extends ChangeNotifier {
     required String episodeTitle,
     required String sourceName,
     required String sourceUrl,
+    bool startImmediately = true,
   }) async {
     final cleanSource = sourceName.trim();
     final cleanEp = episodeTitle.trim();
@@ -473,7 +489,7 @@ class DownloadManager extends ChangeNotifier {
     if (existingByKey != null) {
       if (existingByKey.status == DownloadStatus.paused ||
           existingByKey.status == DownloadStatus.failed) {
-        await resume(key);
+        await resume(key, startImmediately: startImmediately);
       }
       return DownloadEnqueueResult(task: _tasks[key], alreadyExists: true);
     }
@@ -485,7 +501,7 @@ class DownloadManager extends ChangeNotifier {
           t.episodeTitle.trim() == cleanEp) {
         if (t.status == DownloadStatus.paused ||
             t.status == DownloadStatus.failed) {
-          await resume(t.taskKey);
+          await resume(t.taskKey, startImmediately: startImmediately);
         }
         return DownloadEnqueueResult(
           task: _tasks[t.taskKey],
@@ -517,9 +533,14 @@ class DownloadManager extends ChangeNotifier {
     );
 
     _tasks[key] = task;
+    _queueOrder[key] = _nextQueueOrder++;
     await _db.upsertDownload(task);
     notifyListeners();
-    _pumpQueue();
+    if (startImmediately) {
+      await _markPriorityAndPump(key);
+    } else {
+      _pumpQueue();
+    }
     // 后台静默附带下载当前集弹幕与影片短评，离线播放同样完整
     unawaited(_prefetchExtrasForTask(task));
     return DownloadEnqueueResult(task: task);
@@ -691,6 +712,33 @@ class DownloadManager extends ChangeNotifier {
   }
 
   Future<void> resumeGroup(String groupKey) async {
+    await startGroupNow(groupKey);
+  }
+
+  /// 立即下载指定任务：将任务置顶并立即启动；并发槽位已满时打断最早运行的任务，
+  /// 被打断的任务保留进度回到 FIFO 队列等待继续。
+  Future<void> startNow(String taskKey) async {
+    _retryTimers.remove(taskKey)?.cancel();
+    _retryAttempts.remove(taskKey);
+    final t = _tasks[taskKey];
+    if (t == null || t.status == DownloadStatus.completed) return;
+    if (_runningKeys.contains(taskKey)) return;
+    final next = t.copyWith(
+      status: DownloadStatus.queued,
+      errorMessage: '',
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    _tasks[taskKey] = next;
+    _queueOrder.putIfAbsent(taskKey, () => _nextQueueOrder++);
+    await _db.upsertDownload(next);
+    notifyListeners();
+    await _markPriorityAndPump(taskKey);
+  }
+
+  Future<void> prioritizeTask(String taskKey) => startNow(taskKey);
+
+  /// 立即下载整部影片：恢复该组未完成任务并按 FIFO 排队，其中最早一集立即启动。
+  Future<void> startGroupNow(String groupKey) async {
     final targets = _tasks.values
         .where(
           (t) =>
@@ -699,13 +747,34 @@ class DownloadManager extends ChangeNotifier {
                     videoId: t.videoId,
                   ) ==
                   groupKey &&
-              (t.status == DownloadStatus.paused ||
-                  t.status == DownloadStatus.failed),
+              t.status != DownloadStatus.completed,
         )
-        .map((t) => t.taskKey)
-        .toList();
-    for (final k in targets) {
-      await resume(k);
+        .toList()
+      ..sort(compareEpisodeOrder);
+    if (targets.isEmpty) return;
+
+    DownloadTask? immediate;
+    for (final item in targets) {
+      _retryTimers.remove(item.taskKey)?.cancel();
+      _retryAttempts.remove(item.taskKey);
+      if (_runningKeys.contains(item.taskKey)) continue;
+      final latest = _tasks[item.taskKey] ?? item;
+      if (latest.status == DownloadStatus.completed) continue;
+      final next = latest.copyWith(
+        status: DownloadStatus.queued,
+        errorMessage: '',
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      );
+      _tasks[item.taskKey] = next;
+      _queueOrder.putIfAbsent(item.taskKey, () => _nextQueueOrder++);
+      await _db.upsertDownload(next);
+      immediate ??= next;
+    }
+    notifyListeners();
+    if (immediate != null) {
+      await _markPriorityAndPump(immediate.taskKey);
+    } else {
+      _pumpQueue();
     }
   }
 
@@ -729,6 +798,7 @@ class DownloadManager extends ChangeNotifier {
   Future<void> pause(String taskKey) async {
     _retryTimers.remove(taskKey)?.cancel();
     _retryAttempts.remove(taskKey);
+    _priorityOrder.remove(taskKey);
     _tokens[taskKey]?.cancel('paused');
     _tokens.remove(taskKey);
     _runningKeys.remove(taskKey);
@@ -745,7 +815,10 @@ class DownloadManager extends ChangeNotifier {
     _pumpQueue();
   }
 
-  Future<void> resume(String taskKey) async {
+  Future<void> resume(
+    String taskKey, {
+    bool startImmediately = false,
+  }) async {
     _retryTimers.remove(taskKey)?.cancel();
     _retryAttempts.remove(taskKey);
     final t = _tasks[taskKey];
@@ -756,9 +829,14 @@ class DownloadManager extends ChangeNotifier {
       updatedAt: DateTime.now().millisecondsSinceEpoch,
     );
     _tasks[taskKey] = next;
+    _queueOrder.putIfAbsent(taskKey, () => _nextQueueOrder++);
     await _db.upsertDownload(next);
     notifyListeners();
-    _pumpQueue();
+    if (startImmediately) {
+      await _markPriorityAndPump(taskKey);
+    } else {
+      _pumpQueue();
+    }
   }
 
   Future<void> delete(String taskKey) async {
@@ -767,6 +845,8 @@ class DownloadManager extends ChangeNotifier {
     _tokens[taskKey]?.cancel('deleted');
     _tokens.remove(taskKey);
     _runningKeys.remove(taskKey);
+    _queueOrder.remove(taskKey);
+    _priorityOrder.remove(taskKey);
     final t = _tasks.remove(taskKey);
     await _db.deleteDownload(taskKey);
     if (t != null) {
@@ -786,16 +866,91 @@ class DownloadManager extends ChangeNotifier {
     _pumpQueue();
   }
 
+  Future<void> _markPriorityAndPump(String taskKey) async {
+    _priorityOrder[taskKey] = ++_nextPriorityOrder;
+    if (_runningKeys.length >= _maxConcurrentTasks) {
+      await _preemptOldestRunning(exceptKey: taskKey);
+    }
+    _pumpQueue();
+  }
+
+  Future<void> _preemptOldestRunning({String? exceptKey}) async {
+    final candidates = _runningKeys
+        .where(
+          (k) =>
+              k != exceptKey &&
+              _tasks[k]?.status == DownloadStatus.downloading,
+        )
+        .toList();
+    if (candidates.isEmpty) return;
+    candidates.sort((a, b) {
+      final ao = _queueOrder[a] ?? 1 << 30;
+      final bo = _queueOrder[b] ?? 1 << 30;
+      if (ao != bo) return ao.compareTo(bo);
+      final at = _tasks[a]?.createdAt ?? 0;
+      final bt = _tasks[b]?.createdAt ?? 0;
+      return at.compareTo(bt);
+    });
+    final victimKey = candidates.first;
+    _retryTimers.remove(victimKey)?.cancel();
+    _retryAttempts.remove(victimKey);
+    _runningKeys.remove(victimKey);
+    final token = _tokens.remove(victimKey);
+    final victim = _tasks[victimKey];
+    if (victim != null) {
+      final next = victim.copyWith(
+        status: DownloadStatus.queued,
+        errorMessage: '',
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      );
+      _tasks[victimKey] = next;
+      notifyListeners();
+      token?.cancel('preempted');
+      await _db.upsertDownload(next);
+    } else {
+      token?.cancel('preempted');
+    }
+  }
+
+  DownloadTask? _pickNextQueuedTask() {
+    final eligible = _tasks.values
+        .where(
+          (t) =>
+              t.status == DownloadStatus.queued &&
+              !_runningKeys.contains(t.taskKey) &&
+              !_retryTimers.containsKey(t.taskKey),
+        )
+        .toList();
+    if (eligible.isEmpty) return null;
+
+    final prioritized = eligible
+        .where((t) => _priorityOrder.containsKey(t.taskKey))
+        .toList();
+    if (prioritized.isNotEmpty) {
+      prioritized.sort((a, b) {
+        final ap = _priorityOrder[a.taskKey] ?? 0;
+        final bp = _priorityOrder[b.taskKey] ?? 0;
+        return bp.compareTo(ap);
+      });
+      return prioritized.first;
+    }
+
+    eligible.sort((a, b) {
+      final ao = _queueOrder[a.taskKey] ?? 1 << 30;
+      final bo = _queueOrder[b.taskKey] ?? 1 << 30;
+      if (ao != bo) return ao.compareTo(bo);
+      final ac = a.createdAt.compareTo(b.createdAt);
+      if (ac != 0) return ac;
+      return a.taskKey.compareTo(b.taskKey);
+    });
+    return eligible.first;
+  }
+
   void _pumpQueue() {
     while (_runningKeys.length < _maxConcurrentTasks) {
-      final next = _tasks.values
-          .where(
-            (t) =>
-                t.status == DownloadStatus.queued &&
-                !_retryTimers.containsKey(t.taskKey),
-          )
-          .firstOrNull;
+      final next = _pickNextQueuedTask();
       if (next == null) break;
+      _priorityOrder.remove(next.taskKey);
       _runningKeys.add(next.taskKey);
       unawaited(_runTask(next));
     }
@@ -875,8 +1030,10 @@ class DownloadManager extends ChangeNotifier {
         }
       }
     } finally {
-      _tokens.remove(task.taskKey);
-      _runningKeys.remove(task.taskKey);
+      if (identical(_tokens[task.taskKey], token)) {
+        _tokens.remove(task.taskKey);
+        _runningKeys.remove(task.taskKey);
+      }
       _pumpQueue();
     }
   }

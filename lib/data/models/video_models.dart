@@ -457,9 +457,21 @@ class EpisodeItem {
 }
 
 class EpisodeParser {
+  static bool _isPlayableUrl(String url, {required bool allowLocalPaths}) {
+    if (url.startsWith('http://') || url.startsWith('https://')) return true;
+    if (!allowLocalPaths) return false;
+    if (url.startsWith('file://')) return true;
+    if (url.startsWith('/') || url.startsWith(r'\\')) return true;
+    return RegExp(r'^[A-Za-z]:[\\/]').hasMatch(url);
+  }
+
   /// 解析苹果 CMS 播放地址格式：
   /// 线路间用 `$$$` 分隔，集数间用 `#` 分隔，名称与链接用 `$` 分隔。
-  static List<EpisodeItem> parseSingleLine(String raw) {
+  /// [allowLocalPaths] 用于离线下载线路解析本地文件路径。
+  static List<EpisodeItem> parseSingleLine(
+    String raw, {
+    bool allowLocalPaths = false,
+  }) {
     if (raw.trim().isEmpty) return const [];
     final segments = raw.split('#');
     final result = <EpisodeItem>[];
@@ -477,7 +489,7 @@ class EpisodeParser {
         url = parts[0].trim();
       }
       if (url.isEmpty ||
-          (!url.startsWith('http://') && !url.startsWith('https://'))) {
+          !_isPlayableUrl(url, allowLocalPaths: allowLocalPaths)) {
         continue;
       }
       result.add(
@@ -583,7 +595,10 @@ class VideoSourceLine {
   final int? speedTestedAt;
   final int updatedAt;
 
-  List<EpisodeItem> get episodes => EpisodeParser.parseSingleLine(playUrlRaw);
+  List<EpisodeItem> get episodes => EpisodeParser.parseSingleLine(
+        playUrlRaw,
+        allowLocalPaths: playFrom == 'local',
+      );
 
   bool get hasSpeedResult => speedGrade.isNotEmpty;
   bool get isFailedSpeed => speedGrade == 'failed';

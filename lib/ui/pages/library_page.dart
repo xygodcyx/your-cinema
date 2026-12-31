@@ -1442,6 +1442,25 @@ class _LibraryPageState extends State<LibraryPage>
                 )
                     .then((_) => _reloadAll());
               } else if (h.playUrl.isNotEmpty) {
+                final dm = context.read<DownloadManager>();
+                DownloadVideoGroup? localGroup;
+                DownloadTask? localTask;
+                for (final g in dm.groupedTasks) {
+                  for (final t in g.tasks) {
+                    if (t.status == DownloadStatus.completed &&
+                        t.localPath == h.playUrl) {
+                      localGroup = g;
+                      localTask = t;
+                      break;
+                    }
+                  }
+                  if (localGroup != null) break;
+                }
+                if (localGroup != null && localTask != null) {
+                  await _playOfflineGroup(localGroup, localTask);
+                  return;
+                }
+                if (!mounted) return;
                 Navigator.of(context).push(
                   SmoothPageRoute<void>(
                     builder: (_) => PlayerPage(
@@ -1604,6 +1623,36 @@ class _LibraryPageState extends State<LibraryPage>
     );
   }
 
+  Future<void> _openOnlineDetail(DownloadVideoGroup group) async {
+    VideoItem? stored;
+    try {
+      if (group.videoId != null) {
+        stored = await AppDatabase.instance.getVideoById(group.videoId!);
+      }
+      stored ??= await AppDatabase.instance.findVideoByTitleOrDouban(
+        title: group.videoTitle,
+      );
+    } catch (_) {}
+    if (!mounted) return;
+
+    final video = stored ??
+        VideoItem(
+          normalizedKey: group.groupKey,
+          title: group.videoTitle,
+          coverUrl: group.coverUrl,
+          primarySourceName: group.sourceName,
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+        );
+    await Navigator.of(context).push(
+      SmoothPageRoute<void>(
+        builder: (_) => VideoDetailPage.fromVideo(
+          video: video,
+          fetchFreshSources: true,
+        ),
+      ),
+    );
+  }
+
   Future<void> _confirmDeleteGroup(
     DownloadManager dm,
     DownloadVideoGroup group,
@@ -1708,6 +1757,15 @@ class _LibraryPageState extends State<LibraryPage>
         : (group.isAllCompleted
             ? '已下载 ${group.totalCount} 集'
             : '已完成 ${group.completedCount}/${group.totalCount} 集  $overallPct%');
+    final hasDownloading = group.tasks.any(
+      (t) => t.status == DownloadStatus.downloading,
+    );
+    final hasPending = group.tasks.any(
+      (t) =>
+          t.status == DownloadStatus.queued ||
+          t.status == DownloadStatus.paused ||
+          t.status == DownloadStatus.failed,
+    );
 
     return Card(
       clipBehavior: Clip.antiAlias,
@@ -1814,23 +1872,48 @@ class _LibraryPageState extends State<LibraryPage>
                           borderRadius: BorderRadius.circular(2),
                         ),
                         const SizedBox(height: 6),
-                        Row(
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            if (firstCompleted != null) ...[
+                            if (firstCompleted != null)
                               FilledButton.tonal(
                                 style: FilledButton.styleFrom(
                                   visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                  minimumSize: const Size(0, 32),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
                                 ),
                                 onPressed: () =>
                                     _playOfflineGroup(group, firstCompleted),
                                 child: const Text('播放'),
                               ),
-                              const SizedBox(width: 6),
-                            ],
-                            if (!isMulti && group.isAllCompleted) ...[
+                            OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                ),
+                                minimumSize: const Size(0, 32),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: () => _openOnlineDetail(group),
+                              child: const Text('在线'),
+                            ),
+                            if (!isMulti && group.isAllCompleted)
                               OutlinedButton(
                                 style: OutlinedButton.styleFrom(
                                   visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                  minimumSize: const Size(0, 32),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
                                 ),
                                 onPressed: () => CastSheet.show(
                                   context,
@@ -1841,30 +1924,43 @@ class _LibraryPageState extends State<LibraryPage>
                                 ),
                                 child: const Text('投屏'),
                               ),
-                            ] else if (group.hasRunning) ...[
+                            if (hasDownloading)
                               OutlinedButton(
                                 style: OutlinedButton.styleFrom(
                                   visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                  minimumSize: const Size(0, 32),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
                                 ),
                                 onPressed: () => dm.pauseGroup(group.groupKey),
                                 child: Text(isMulti ? '全部暂停' : '暂停'),
                               ),
-                            ] else if (group.hasPausedOrFailed) ...[
+                            if (hasPending)
                               FilledButton.tonal(
                                 style: FilledButton.styleFrom(
                                   visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                  minimumSize: const Size(0, 32),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
                                 ),
-                                onPressed: () => dm.resumeGroup(group.groupKey),
-                                child: Text(isMulti ? '全部继续' : '继续'),
+                                onPressed: () =>
+                                    dm.startGroupNow(group.groupKey),
+                                child: const Text('立即下载'),
                               ),
-                            ],
-                            const Spacer(),
                             TextButton(
                               style: TextButton.styleFrom(
                                 visualDensity: VisualDensity.compact,
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 6,
                                 ),
+                                minimumSize: const Size(0, 32),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               ),
                               onPressed: dm.isSyncingExtras(group.groupKey)
                                   ? null
@@ -1882,6 +1978,9 @@ class _LibraryPageState extends State<LibraryPage>
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 6,
                                   ),
+                                  minimumSize: const Size(0, 32),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
                                 ),
                                 onPressed: () {
                                   setState(() {
@@ -1901,7 +2000,8 @@ class _LibraryPageState extends State<LibraryPage>
                                     const SizedBox(width: 2),
                                     AnimatedRotation(
                                       turns: expanded ? 0.5 : 0.0,
-                                      duration: const Duration(milliseconds: 190),
+                                      duration:
+                                          const Duration(milliseconds: 190),
                                       curve: Curves.easeOutCubic,
                                       child: const Icon(
                                         Icons.expand_more_rounded,
@@ -1914,6 +2014,11 @@ class _LibraryPageState extends State<LibraryPage>
                             IconButton(
                               tooltip: isMulti ? '删除全部' : '删除',
                               visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 32,
+                                minHeight: 32,
+                              ),
                               onPressed: () => _confirmDeleteGroup(dm, group),
                               icon: const Icon(
                                 Icons.delete_outline_rounded,
@@ -1948,8 +2053,8 @@ class _LibraryPageState extends State<LibraryPage>
                     itemBuilder: (_, epIdx) {
                       final t = group.tasks[epIdx];
                       final isDone = t.status == DownloadStatus.completed;
-                      final isRunning = t.status == DownloadStatus.downloading ||
-                          t.status == DownloadStatus.queued;
+                      final isDownloading =
+                          t.status == DownloadStatus.downloading;
                       return InkWell(
                         borderRadius: BorderRadius.circular(6),
                         onTap: isDone ? () => _playOfflineGroup(group, t) : null,
@@ -2002,7 +2107,7 @@ class _LibraryPageState extends State<LibraryPage>
                                     size: 17,
                                   ),
                                 ),
-                              ] else if (isRunning)
+                              ] else if (isDownloading)
                                 IconButton(
                                   tooltip: '暂停',
                                   visualDensity: VisualDensity.compact,
@@ -2014,11 +2119,9 @@ class _LibraryPageState extends State<LibraryPage>
                                 )
                               else
                                 IconButton(
-                                  tooltip: t.status == DownloadStatus.failed
-                                      ? '重试'
-                                      : '继续',
+                                  tooltip: '立即下载',
                                   visualDensity: VisualDensity.compact,
-                                  onPressed: () => dm.resume(t.taskKey),
+                                  onPressed: () => dm.startNow(t.taskKey),
                                   icon: const Icon(
                                     Icons.download_rounded,
                                     size: 18,
