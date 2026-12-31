@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../models/chart_models.dart';
+import '../models/community_models.dart';
 import '../models/media_models.dart';
 import '../models/platform_models.dart';
 import '../models/source_models.dart';
@@ -16,7 +17,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
 
   static const _dbName = 'your_cinema.db';
-  static const _dbVersion = 3;
+  static const _dbVersion = 4;
 
   Database? _db;
 
@@ -206,6 +207,7 @@ class AppDatabase {
     );
 
     await _createPlatformTables(db);
+    await _createCommunityTables(db);
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
@@ -220,6 +222,44 @@ class AppDatabase {
       await db.execute('ALTER TABLE videos ADD COLUMN in_library INTEGER NOT NULL DEFAULT 1');
       await db.execute('CREATE INDEX IF NOT EXISTS idx_videos_in_lib ON videos(in_library, updated_at DESC)');
     }
+    if (oldVersion < 4) {
+      await _createCommunityTables(db);
+    }
+  }
+
+  Future<void> _createCommunityTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS video_comments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        video_key TEXT NOT NULL,
+        source TEXT NOT NULL,
+        author TEXT NOT NULL,
+        avatar_url TEXT NOT NULL DEFAULT '',
+        rating_stars INTEGER NOT NULL DEFAULT 0,
+        content TEXT NOT NULL,
+        likes INTEGER NOT NULL DEFAULT 0,
+        created_text TEXT NOT NULL DEFAULT '',
+        fetched_at INTEGER NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_vc_key_likes ON video_comments(video_key, likes DESC)',
+    );
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS danmaku_cache (
+        cache_key TEXT PRIMARY KEY,
+        video_key TEXT NOT NULL,
+        episode_index INTEGER NOT NULL DEFAULT 0,
+        total_count INTEGER NOT NULL DEFAULT 0,
+        sources_summary TEXT NOT NULL DEFAULT '',
+        payload BLOB NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_dm_video ON danmaku_cache(video_key)',
+    );
   }
 
   Future<void> _createPlatformTables(Database db) async {
@@ -1153,6 +1193,83 @@ class AppDatabase {
       'downloads',
       where: 'task_key = ?',
       whereArgs: [taskKey],
+    );
+  }
+
+  // ==================== Public Comments & Merged Danmaku ====================
+
+  Future<List<PublicComment>> getCachedComments(String videoKey) async {
+    final db = await database;
+    final rows = await db.query(
+      'video_comments',
+      where: 'video_key = ?',
+      whereArgs: [videoKey],
+      orderBy: 'likes DESC, id ASC',
+    );
+    return rows.map(PublicComment.fromMap).toList();
+  }
+
+  Future<void> replaceCachedComments(
+    String videoKey,
+    List<PublicComment> comments,
+  ) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete(
+        'video_comments',
+        where: 'video_key = ?',
+        whereArgs: [videoKey],
+      );
+      final batch = txn.batch();
+      for (final c in comments) {
+        batch.insert('video_comments', c.toMap());
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  Future<DanmakuBundle?> getCachedDanmaku(String cacheKey) async {
+    final db = await database;
+    final rows = await db.query(
+      'danmaku_cache',
+      where: 'cache_key = ?',
+      whereArgs: [cacheKey],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final row = rows.first;
+    final payload = row['payload'];
+    if (payload is! Uint8List || payload.isEmpty) return null;
+    final items = DanmakuItem.decodeCompressed(payload);
+    final summary = (row['sources_summary'] as String?) ?? '';
+    return DanmakuBundle(
+      cacheKey: cacheKey,
+      items: items,
+      sourceCounts: DanmakuBundle.parseSourcesSummary(summary),
+      updatedAt: (row['updated_at'] as int?) ?? 0,
+    );
+  }
+
+  Future<void> saveCachedDanmaku({
+    required String cacheKey,
+    required String videoKey,
+    required int episodeIndex,
+    required DanmakuBundle bundle,
+  }) async {
+    final db = await database;
+    final payload = DanmakuItem.encodeCompressed(bundle.items);
+    await db.insert(
+      'danmaku_cache',
+      {
+        'cache_key': cacheKey,
+        'video_key': videoKey,
+        'episode_index': episodeIndex,
+        'total_count': bundle.totalCount,
+        'sources_summary': bundle.sourcesSummary,
+        'payload': payload,
+        'updated_at': bundle.updatedAt,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
     );
   }
 
