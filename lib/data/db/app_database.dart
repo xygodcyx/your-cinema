@@ -1,4 +1,8 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../models/chart_models.dart';
@@ -19,7 +23,14 @@ class AppDatabase {
   Future<Database> get database async {
     final existing = _db;
     if (existing != null && existing.isOpen) return existing;
-    final dbDir = await getDatabasesPath();
+    final String dbDir;
+    if (!kIsWeb && (Platform.isWindows || Platform.isLinux)) {
+      final supportDir = await getApplicationSupportDirectory();
+      await supportDir.create(recursive: true);
+      dbDir = supportDir.path;
+    } else {
+      dbDir = await getDatabasesPath();
+    }
     final dbPath = p.join(dbDir, _dbName);
     _db = await openDatabase(
       dbPath,
