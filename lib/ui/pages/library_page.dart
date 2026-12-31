@@ -144,11 +144,10 @@ class _LibraryPageState extends State<LibraryPage> {
   void _selectSection(LibrarySection section) {
     if (_activeSection == section) return;
     setState(() => _activeSection = section);
-    _pageController.animateToPage(
-      section.index,
-      duration: const Duration(milliseconds: 200),
-      curve: Curves.easeOutCubic,
-    );
+    if (_pageController.hasClients) {
+      // 直接跳至目标页，避免 animateToPage 途经中间页触发逐格跳动
+      _pageController.jumpToPage(section.index);
+    }
   }
 
   Future<void> _openBindPlatformDialog(
@@ -397,31 +396,34 @@ class _LibraryPageState extends State<LibraryPage> {
       ),
       body: Column(
         children: [
-          // 清晰的单行胶囊分类栏（替代拥挤下划线 Tab，同时支持左右滑切）
-          SizedBox(
-            height: 44,
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              scrollDirection: Axis.horizontal,
-              itemCount: LibrarySection.values.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 8),
-              itemBuilder: (_, idx) {
-                final sec = LibrarySection.values[idx];
-                final selected = sec == _activeSection;
-                final count = _sectionCount(
-                  sec,
-                  followingCount: subscriptions.length,
-                  watchlistCount: syncSvc.items.length,
-                  downloadsCount: downloadGroups.length,
-                );
-                return _SectionPill(
-                  icon: selected ? sec.activeIcon : sec.icon,
-                  label: sec.label,
-                  count: count,
-                  selected: selected,
-                  onTap: () => _selectSection(sec),
-                );
-              },
+          // 5 分类等宽单行完整展示，直接直达目标分类不逐格跳动
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+            child: Container(
+              height: 38,
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  for (final sec in LibrarySection.values)
+                    Expanded(
+                      child: _SectionSegmentItem(
+                        label: sec.label,
+                        count: _sectionCount(
+                          sec,
+                          followingCount: subscriptions.length,
+                          watchlistCount: syncSvc.items.length,
+                          downloadsCount: downloadGroups.length,
+                        ),
+                        selected: sec == _activeSection,
+                        onTap: () => _selectSection(sec),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
           // 全分类统一即时筛选栏 + 右侧当前分类上下文操作
@@ -1374,8 +1376,15 @@ class _LibraryPageState extends State<LibraryPage> {
         .where((t) => t.status == DownloadStatus.completed)
         .firstOrNull;
 
+    final firstEpLabel = isMulti
+        ? ''
+        : DownloadManager.cleanDisplayEpisodeName(
+            group.tasks.first.episodeTitle,
+          );
     final summary = !isMulti
-        ? '${group.tasks.first.episodeTitle}  ${_downloadStatusText(group.tasks.first)}'
+        ? (firstEpLabel.isNotEmpty
+            ? '$firstEpLabel  ${_downloadStatusText(group.tasks.first)}'
+            : _downloadStatusText(group.tasks.first))
         : (group.isAllCompleted
             ? '已下载 ${group.totalCount} 集'
             : '已完成 ${group.completedCount}/${group.totalCount} 集  $overallPct%');
@@ -1678,16 +1687,14 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 }
 
-class _SectionPill extends StatelessWidget {
-  const _SectionPill({
-    required this.icon,
+class _SectionSegmentItem extends StatelessWidget {
+  const _SectionSegmentItem({
     required this.label,
     required this.count,
     required this.selected,
     required this.onTap,
   });
 
-  final IconData icon;
   final String label;
   final int count;
   final bool selected;
@@ -1697,43 +1704,47 @@ class _SectionPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final fg = selected ? cs.onPrimary : cs.onSurfaceVariant;
+    final countText = count > 99 ? '99+' : '$count';
 
     return Material(
-      color: selected ? cs.primary : cs.surfaceContainerHigh,
-      borderRadius: BorderRadius.circular(18),
+      color: selected ? cs.primary : Colors.transparent,
+      borderRadius: BorderRadius.circular(9),
       child: InkWell(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(9),
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 15, color: fg),
-              const SizedBox(width: 5),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: fg,
-                ),
-              ),
-              if (count > 0) ...[
-                const SizedBox(width: 4),
-                Text(
-                  '$count',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: selected
-                        ? cs.onPrimary.withValues(alpha: 0.85)
-                        : cs.onSurfaceVariant.withValues(alpha: 0.78),
-                    fontFeatures: const [FontFeature.tabularFigures()],
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 3),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      color: fg,
+                    ),
                   ),
-                ),
-              ],
-            ],
+                  if (count > 0) ...[
+                    const SizedBox(width: 2.5),
+                    Text(
+                      countText,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: selected
+                            ? cs.onPrimary.withValues(alpha: 0.86)
+                            : cs.onSurfaceVariant.withValues(alpha: 0.78),
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
         ),
       ),
