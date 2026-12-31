@@ -8,13 +8,17 @@ class RawWatchlistEntry {
     required this.externalId,
     required this.title,
     this.originalTitle = '',
+    this.doubanId = '',
     this.year = '',
     this.releaseDate = '',
+    this.area = '',
     this.coverUrl = '',
     this.score = '',
     this.director = '',
     this.actors = '',
     this.genres = '',
+    this.remarks = '',
+    this.content = '',
     this.mediaType = 'movie',
     required this.addedAt,
   });
@@ -22,13 +26,17 @@ class RawWatchlistEntry {
   final String externalId;
   final String title;
   final String originalTitle;
+  final String doubanId;
   final String year;
   final String releaseDate;
+  final String area;
   final String coverUrl;
   final String score;
   final String director;
   final String actors;
   final String genres;
+  final String remarks;
+  final String content;
   final String mediaType;
   final int addedAt;
 }
@@ -45,6 +53,7 @@ abstract class PlatformAdapter {
 class PlatformAdapterRegistry {
   PlatformAdapterRegistry({Dio? dio})
       : _adapters = {
+          MediaPlatform.miniprogram: MiniprogramPlatformAdapter(dio: dio),
           MediaPlatform.douban: DoubanPlatformAdapter(dio: dio),
           MediaPlatform.bangumi: BangumiPlatformAdapter(dio: dio),
           MediaPlatform.tmdb: TmdbPlatformAdapter(dio: dio),
@@ -55,6 +64,295 @@ class PlatformAdapterRegistry {
   final Map<MediaPlatform, PlatformAdapter> _adapters;
 
   PlatformAdapter forPlatform(MediaPlatform platform) => _adapters[platform]!;
+
+  MiniprogramPlatformAdapter get miniprogram =>
+      _adapters[MediaPlatform.miniprogram]! as MiniprogramPlatformAdapter;
+}
+
+/// 自建影视小程序（「一日影单」/ movie 后端）想看适配器：
+/// - 支持账号密码换取复用 Bearer Token，也支持直接粘贴小程序「同步码」；
+/// - 拉取 `/api/watch/later` 稍后再看片单并完整保留豆瓣 ID、导演、主演、上映日期、简介等元数据。
+class MiniprogramPlatformAdapter implements PlatformAdapter {
+  MiniprogramPlatformAdapter({Dio? dio})
+      : _dio = dio ??
+            Dio(
+              BaseOptions(
+                connectTimeout: const Duration(seconds: 8),
+                receiveTimeout: const Duration(seconds: 12),
+              ),
+            );
+
+  final Dio _dio;
+
+  @override
+  MediaPlatform get platform => MediaPlatform.miniprogram;
+
+  static String normalizeServerUrl(String raw) {
+    var url = raw.trim();
+    if (url.isEmpty) return '';
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      url = 'https://$url';
+    }
+    return url.replaceAll(RegExp(r'/+$'), '');
+  }
+
+  static String resolvePosterUrl(String serverBase, String? rawPic) {
+    final pic = (rawPic ?? '').trim();
+    if (pic.isEmpty) return '';
+    if (pic.startsWith('http://') || pic.startsWith('https://')) return pic;
+    final base = normalizeServerUrl(serverBase);
+    if (base.isEmpty) return pic;
+    if (pic.startsWith('/imgs/')) return '$base/api$pic?w=360';
+    if (pic.startsWith('/')) return '$base$pic';
+    return '$base/$pic';
+  }
+
+  static String inferMediaType(String? typeName, String? remarks) {
+    final t = (typeName ?? '').trim();
+    final r = (remarks ?? '').trim();
+    if (t.contains('剧') ||
+        t.contains('动漫') ||
+        t.contains('番') ||
+        t.contains('综艺')) {
+      return 'tv';
+    }
+    if (r.contains('更新至') ||
+        r.contains('连载') ||
+        RegExp(r'(?:第|全|共)\s*\d+\s*[集话期話]').hasMatch(r)) {
+      return 'tv';
+    }
+    return 'movie';
+  }
+
+  static String _stripHtml(String raw) {
+    return raw
+        .replaceAll(RegExp(r'<[^>]*>'), '')
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .trim();
+  }
+
+  static String? extractTokenFromSetCookie(List<String>? setCookies) {
+    if (setCookies == null) return null;
+    for (final header in setCookies) {
+      final m = RegExp(r'(?:^|;\s*)auth_token=([^;\s]+)').firstMatch(header);
+      if (m != null) {
+        final v = m.group(1)?.trim() ?? '';
+        if (v.isNotEmpty) return v;
+      }
+    }
+    return null;
+  }
+
+  static String _extractErrorMessage(
+    DioException e, {
+    required String fallback,
+  }) {
+    final data = e.response?.data;
+    if (data is Map) {
+      final msg = (data['statusMessage'] ?? data['message'] ?? '')
+          .toString()
+          .trim();
+      if (msg.isNotEmpty) return msg;
+    }
+    if (e.response?.statusCode == 401) return '登录失效或账号密码错误';
+    if (e.type == DioExceptionType.connectionTimeout ||
+        e.type == DioExceptionType.receiveTimeout) {
+      return '连接服务器超时';
+    }
+    return fallback;
+  }
+
+  Future<({String token, String displayName})> loginWithCredentials({
+    required String serverUrl,
+    required String username,
+    required String password,
+    CancelToken? cancelToken,
+  }) async {
+    final base = normalizeServerUrl(serverUrl);
+    if (base.isEmpty) throw StateError('请输入服务器地址');
+    final u = username.trim();
+    if (u.isEmpty || password.isEmpty) {
+      throw StateError('请输入用户名和密码');
+    }
+
+    try {
+      final resp = await _dio.post<dynamic>(
+        '$base/api/auth/login',
+        data: {'username': u, 'password': password},
+        cancelToken: cancelToken,
+        options: Options(
+          headers: const {
+            'Content-Type': 'application/json',
+            'X-Client-Platform': 'your-cinema',
+          },
+        ),
+      );
+      final data = resp.data;
+      var token = '';
+      var displayName = '';
+      if (data is Map) {
+        token = (data['token'] ?? '').toString().trim();
+        displayName = (data['displayName'] ??
+                data['nickname'] ??
+                data['username'] ??
+                '')
+            .toString()
+            .trim();
+      }
+      if (token.isEmpty) {
+        token =
+            extractTokenFromSetCookie(resp.headers['set-cookie']) ?? '';
+      }
+      if (token.isEmpty) {
+        throw StateError('服务器未返回同步令牌');
+      }
+      return (token: token, displayName: displayName);
+    } on DioException catch (e) {
+      throw StateError(_extractErrorMessage(e, fallback: '登录失败，请检查地址与网络'));
+    }
+  }
+
+  Future<String> verifyTokenAndGetDisplayName({
+    required String serverUrl,
+    required String token,
+    CancelToken? cancelToken,
+  }) async {
+    final base = normalizeServerUrl(serverUrl);
+    final cleanToken = token.trim();
+    if (base.isEmpty) throw StateError('请输入服务器地址');
+    if (cleanToken.isEmpty) throw StateError('请输入同步码');
+
+    try {
+      final resp = await _dio.get<dynamic>(
+        '$base/api/auth/me',
+        cancelToken: cancelToken,
+        options: Options(
+          headers: {
+            'Authorization': 'Bearer $cleanToken',
+            'X-Client-Platform': 'your-cinema',
+          },
+        ),
+      );
+      final data = resp.data;
+      if (data is Map && data['id'] != null) {
+        return (data['displayName'] ??
+                data['nickname'] ??
+                data['username'] ??
+                '')
+            .toString()
+            .trim();
+      }
+      throw StateError('同步码无效或已过期');
+    } on DioException catch (e) {
+      throw StateError(_extractErrorMessage(e, fallback: '验证同步码失败'));
+    }
+  }
+
+  @override
+  Future<List<RawWatchlistEntry>> fetchWatchlist(
+    PlatformAccount account, {
+    CancelToken? cancelToken,
+  }) async {
+    final base = normalizeServerUrl(account.identifier);
+    final token = account.token.trim();
+    if (base.isEmpty) throw StateError('无效的服务器地址');
+    if (token.isEmpty) throw StateError('请先登录或填写同步码');
+
+    try {
+      final resp = await _dio.get<dynamic>(
+        '$base/api/watch/later',
+        cancelToken: cancelToken,
+        options: Options(
+          headers: {
+            'Authorization': 'Bearer $token',
+            'X-Client-Platform': 'your-cinema',
+          },
+        ),
+      );
+      if (resp.data is List) {
+        return parseWatchLaterList(
+          resp.data as List<dynamic>,
+          serverBase: base,
+        );
+      }
+      return const [];
+    } on DioException catch (e) {
+      throw StateError(_extractErrorMessage(e, fallback: '拉取小程序想看失败'));
+    }
+  }
+
+  static List<RawWatchlistEntry> parseWatchLaterList(
+    List<dynamic> list, {
+    required String serverBase,
+  }) {
+    final out = <RawWatchlistEntry>[];
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    for (final raw in list) {
+      if (raw is! Map) continue;
+      final video = raw['video'];
+      if (video is! Map) continue;
+
+      final title = (video['vod_name'] ?? '').toString().trim();
+      final videoId = (raw['videoId'] ?? video['id'] ?? '').toString().trim();
+      if (title.isEmpty || videoId.isEmpty) continue;
+
+      final rawSub = (video['vod_sub'] ?? '').toString().trim();
+      final rawScore = (video['vod_douban_score'] ?? '').toString().trim();
+      final parsedScore = double.tryParse(rawScore);
+      final score = (parsedScore != null && parsedScore > 0)
+          ? parsedScore.toStringAsFixed(1)
+          : '';
+
+      final rawDoubanId = video['vod_douban_id'];
+      final doubanNum = rawDoubanId is int
+          ? rawDoubanId
+          : int.tryParse((rawDoubanId ?? '').toString().trim());
+      final doubanId =
+          (doubanNum != null && doubanNum > 0) ? '$doubanNum' : '';
+
+      final typeName = (video['type_name'] ?? '').toString().trim();
+      final remarks = (video['vod_remarks'] ?? '').toString().trim();
+      final year = (video['vod_year'] ?? '').toString().trim();
+      final pubdate = (video['vod_pubdate'] ?? '').toString().trim();
+      final area = (video['vod_area'] ?? '').toString().trim();
+      final director = (video['vod_director'] ?? '').toString().trim();
+      final actors = (video['vod_actor'] ?? '').toString().trim();
+      final content = _stripHtml((video['vod_content'] ?? '').toString());
+      final coverUrl =
+          resolvePosterUrl(serverBase, video['vod_pic']?.toString());
+
+      final addedAtStr = (raw['addedAt'] ?? '').toString();
+      final addedAt = DateTime.tryParse(addedAtStr)?.millisecondsSinceEpoch ??
+          now;
+
+      out.add(
+        RawWatchlistEntry(
+          externalId: videoId,
+          title: title,
+          originalTitle: rawSub != title ? rawSub : '',
+          doubanId: doubanId,
+          year: year,
+          releaseDate: pubdate.isNotEmpty ? pubdate : year,
+          area: area,
+          coverUrl: coverUrl,
+          score: score,
+          director: director,
+          actors: actors,
+          genres: typeName,
+          remarks: remarks,
+          content: content,
+          mediaType: inferMediaType(typeName, remarks),
+          addedAt: addedAt,
+        ),
+      );
+    }
+    return out;
+  }
 }
 
 /// 豆瓣适配器：支持豆瓣 ID / 个人主页链接，通过 Rexxar 官方接口同步「想看/在看」，

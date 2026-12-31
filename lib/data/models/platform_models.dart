@@ -1,9 +1,12 @@
 enum MediaPlatform {
+  miniprogram('小程序'),
   douban('豆瓣'),
   bangumi('Bangumi'),
   tmdb('TMDB'),
   trakt('Trakt'),
   letterboxd('Letterboxd');
+
+  static const String defaultMiniprogramServer = 'https://animate.quhou.top';
 
   const MediaPlatform(this.label);
   final String label;
@@ -16,9 +19,12 @@ enum MediaPlatform {
   }
 
   bool get needsToken =>
-      this == MediaPlatform.tmdb || this == MediaPlatform.trakt;
+      this == MediaPlatform.miniprogram ||
+      this == MediaPlatform.tmdb ||
+      this == MediaPlatform.trakt;
 
   String get identifierLabel => switch (this) {
+        MediaPlatform.miniprogram => '服务器地址',
         MediaPlatform.douban => '豆瓣 ID 或主页链接',
         MediaPlatform.bangumi => 'Bangumi 用户名',
         MediaPlatform.tmdb => 'TMDB 账号 ID 或片单 ID',
@@ -27,6 +33,7 @@ enum MediaPlatform {
       };
 
   String get identifierHint => switch (this) {
+        MediaPlatform.miniprogram => defaultMiniprogramServer,
         MediaPlatform.douban => '如 ahbei 或 douban.com/people/xxx/',
         MediaPlatform.bangumi => '如 sai',
         MediaPlatform.tmdb => '账号 ID 或 list:12345',
@@ -35,6 +42,7 @@ enum MediaPlatform {
       };
 
   String get tokenLabel => switch (this) {
+        MediaPlatform.miniprogram => '同步码',
         MediaPlatform.douban => 'Cookie（仅私密主页需填）',
         MediaPlatform.bangumi => '访问令牌（可选）',
         MediaPlatform.tmdb => '访问令牌',
@@ -70,8 +78,14 @@ class PlatformAccount {
   final String lastStatus;
   final int createdAt;
 
-  String get title =>
-      displayName.isNotEmpty ? displayName : '${platform.label} $identifier';
+  String get title {
+    if (displayName.isNotEmpty) return displayName;
+    if (platform == MediaPlatform.miniprogram) {
+      final host = Uri.tryParse(identifier)?.host ?? '';
+      return host.isNotEmpty ? '${platform.label} $host' : platform.label;
+    }
+    return '${platform.label} $identifier';
+  }
 
   PlatformAccount copyWith({
     int? id,

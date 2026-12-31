@@ -73,7 +73,10 @@ class _YourCinemaAppState extends State<YourCinemaApp>
         onAction: () => HomeShell.jumpToLibrary(LibrarySection.downloads),
       );
     });
-    _platformSyncService = PlatformSyncService(searchEngine: _searchEngine);
+    _platformSyncService = PlatformSyncService(
+      searchEngine: _searchEngine,
+      seriesAutoDownloadService: _seriesAutoDownloadService,
+    );
     _backgroundCollector = BackgroundChartCollector(
       chartService: _chartService,
     );

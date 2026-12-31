@@ -1,8 +1,246 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:your_cinema/data/models/platform_models.dart';
 import 'package:your_cinema/services/platforms/platform_adapters.dart';
+
+class _RealHttpOverrides extends HttpOverrides {}
 
 void main() {
   group('Platform watchlist adapters', () {
+    test('MiniprogramPlatformAdapter normalizes server URL & resolves posters', () {
+      expect(
+        MiniprogramPlatformAdapter.normalizeServerUrl(' animate.quhou.top/ '),
+        'https://animate.quhou.top',
+      );
+      expect(
+        MiniprogramPlatformAdapter.normalizeServerUrl(
+          'https://animate.quhou.top///',
+        ),
+        'https://animate.quhou.top',
+      );
+      expect(
+        MiniprogramPlatformAdapter.resolvePosterUrl(
+          'https://animate.quhou.top',
+          '/imgs/abc.jpg',
+        ),
+        'https://animate.quhou.top/api/imgs/abc.jpg?w=360',
+      );
+      expect(
+        MiniprogramPlatformAdapter.resolvePosterUrl(
+          'https://animate.quhou.top',
+          '/uploads/poster.png',
+        ),
+        'https://animate.quhou.top/uploads/poster.png',
+      );
+      expect(
+        MiniprogramPlatformAdapter.resolvePosterUrl(
+          'https://animate.quhou.top',
+          'https://img.example.com/1.jpg',
+        ),
+        'https://img.example.com/1.jpg',
+      );
+      expect(
+        MiniprogramPlatformAdapter.extractTokenFromSetCookie([
+          'auth_token=deadbeef1234; Path=/; HttpOnly; SameSite=Lax',
+        ]),
+        'deadbeef1234',
+      );
+    });
+
+    test('MiniprogramPlatformAdapter parses /api/watch/later payload with full metadata', () {
+      final entries = MiniprogramPlatformAdapter.parseWatchLaterList(
+        [
+          {
+            'id': 11,
+            'videoId': 2048,
+            'addedAt': '2026-12-30T10:20:30.000Z',
+            'video': {
+              'id': 2048,
+              'vod_name': '林冲：风雪山神庙',
+              'vod_sub': 'Lin Chong',
+              'vod_pic': '/imgs/linchong.jpg',
+              'type_name': '动画电影',
+              'vod_remarks': 'HD',
+              'vod_year': '2026',
+              'vod_area': '中国大陆',
+              'vod_director': '邹靖 / 黄鹤宇',
+              'vod_actor': '杨天翔 / 张杰',
+              'vod_pubdate': '2026-12-31',
+              'vod_douban_id': 36123456,
+              'vod_douban_score': '8.6',
+              'vod_content': '<p>北宋末年，风雪山神庙。</p>',
+              'vod_isend': 1,
+            },
+          },
+          {
+            'id': 12,
+            'videoId': 3099,
+            'addedAt': '2026-12-31T08:00:00.000Z',
+            'video': {
+              'id': 3099,
+              'vod_name': '测试连载剧',
+              'vod_pic': 'https://cdn.example.com/tv.jpg',
+              'type_name': '国产剧',
+              'vod_remarks': '更新至第12集',
+              'vod_year': '2026',
+              'vod_douban_score': '0.0',
+              'vod_douban_id': 0,
+            },
+          },
+        ],
+        serverBase: 'https://animate.quhou.top',
+      );
+
+      expect(entries.length, 2);
+      final movie = entries.first;
+      expect(movie.externalId, '2048');
+      expect(movie.title, '林冲：风雪山神庙');
+      expect(movie.originalTitle, 'Lin Chong');
+      expect(movie.doubanId, '36123456');
+      expect(movie.score, '8.6');
+      expect(movie.director, '邹靖 / 黄鹤宇');
+      expect(movie.actors, '杨天翔 / 张杰');
+      expect(movie.area, '中国大陆');
+      expect(movie.releaseDate, '2026-12-31');
+      expect(movie.content, '北宋末年，风雪山神庙。');
+      expect(
+        movie.coverUrl,
+        'https://animate.quhou.top/api/imgs/linchong.jpg?w=360',
+      );
+      expect(movie.mediaType, 'movie');
+
+      final tv = entries[1];
+      expect(tv.externalId, '3099');
+      expect(tv.score, '');
+      expect(tv.doubanId, '');
+      expect(tv.mediaType, 'tv');
+      expect(tv.remarks, '更新至第12集');
+    });
+
+    test('MediaPlatform.miniprogram formats compact account title & labels', () {
+      const accNoName = PlatformAccount(
+        platform: MediaPlatform.miniprogram,
+        identifier: 'https://animate.quhou.top',
+        token: 'abc',
+        createdAt: 1,
+      );
+      expect(accNoName.title, '小程序 animate.quhou.top');
+
+      final accNamed = accNoName.copyWith(displayName: '我的影单');
+      expect(accNamed.title, '我的影单');
+      expect(MediaPlatform.miniprogram.needsToken, isTrue);
+      expect(MediaPlatform.fromString('miniprogram'), MediaPlatform.miniprogram);
+    });
+
+    test('MiniprogramPlatformAdapter performs login, token verify, and watchlist fetch over HTTP', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+
+        server.listen((req) async {
+          final path = req.uri.path;
+          if (path == '/api/auth/login' && req.method == 'POST') {
+            final body = jsonDecode(await utf8.decoder.bind(req).join())
+                as Map<String, dynamic>;
+            final platformHeader = req.headers.value('x-client-platform');
+            if (body['username'] == 'demo' &&
+                body['password'] == 'secret123' &&
+                platformHeader == 'your-cinema') {
+              req.response
+                ..statusCode = 200
+                ..headers.contentType = ContentType.json
+                ..write(
+                  jsonEncode({
+                    'id': 1,
+                    'username': 'demo',
+                    'displayName': '影迷小明',
+                    'token': 'tok_live_999',
+                  }),
+                );
+            } else {
+              req.response
+                ..statusCode = 401
+                ..headers.contentType = ContentType.json
+                ..write(jsonEncode({'statusMessage': '用户名或密码错误'}));
+            }
+          } else if (path == '/api/auth/me') {
+            if (req.headers.value('authorization') == 'Bearer tok_live_999') {
+              req.response
+                ..statusCode = 200
+                ..headers.contentType = ContentType.json
+                ..write(jsonEncode({'id': 1, 'displayName': '影迷小明'}));
+            } else {
+              req.response
+                ..statusCode = 200
+                ..headers.contentType = ContentType.json
+                ..write('null');
+            }
+          } else if (path == '/api/watch/later') {
+            if (req.headers.value('authorization') == 'Bearer tok_live_999') {
+              req.response
+                ..statusCode = 200
+                ..headers.contentType = ContentType.json
+                ..write(
+                  jsonEncode([
+                    {
+                      'id': 1,
+                      'videoId': 501,
+                      'addedAt': '2026-12-31T06:00:00.000Z',
+                      'video': {
+                        'id': 501,
+                        'vod_name': '沙丘3',
+                        'vod_pic': '/imgs/dune3.jpg',
+                        'type_name': '科幻片',
+                        'vod_year': '2026',
+                        'vod_douban_id': 998877,
+                        'vod_douban_score': '8.9',
+                      },
+                    },
+                  ]),
+                );
+            } else {
+              req.response.statusCode = 401;
+            }
+          } else {
+            req.response.statusCode = 404;
+          }
+          await req.response.close();
+        });
+
+        final baseUrl = 'http://127.0.0.1:${server.port}';
+        final adapter = MiniprogramPlatformAdapter();
+
+        final auth = await adapter.loginWithCredentials(
+          serverUrl: baseUrl,
+          username: 'demo',
+          password: 'secret123',
+        );
+        expect(auth.token, 'tok_live_999');
+        expect(auth.displayName, '影迷小明');
+
+        final verifiedName = await adapter.verifyTokenAndGetDisplayName(
+          serverUrl: baseUrl,
+          token: auth.token,
+        );
+        expect(verifiedName, '影迷小明');
+
+        final items = await adapter.fetchWatchlist(
+          PlatformAccount(
+            platform: MediaPlatform.miniprogram,
+            identifier: baseUrl,
+            token: auth.token,
+            createdAt: 1,
+          ),
+        );
+        expect(items.length, 1);
+        expect(items.first.title, '沙丘3');
+        expect(items.first.doubanId, '998877');
+        expect(items.first.coverUrl, '$baseUrl/api/imgs/dune3.jpg?w=360');
+      }, _RealHttpOverrides());
+    });
+
     test('DoubanPlatformAdapter extracts user ID from URL or raw string', () {
       expect(
         DoubanPlatformAdapter.extractUserId('https://www.douban.com/people/ahbei/'),

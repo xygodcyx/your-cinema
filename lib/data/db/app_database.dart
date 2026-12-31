@@ -839,6 +839,72 @@ class AppDatabase {
     await db.delete('platform_sync_items', where: 'id = ?', whereArgs: [id]);
   }
 
+  Future<void> deletePlatformSyncItemsNotIn(
+    int accountId,
+    Set<String> keepExternalIds,
+  ) async {
+    final db = await database;
+    final rows = await db.query(
+      'platform_sync_items',
+      columns: ['id', 'external_id'],
+      where: 'account_id = ?',
+      whereArgs: [accountId],
+    );
+    final toDelete = <int>[];
+    for (final row in rows) {
+      final extId = (row['external_id'] as String?) ?? '';
+      if (!keepExternalIds.contains(extId)) {
+        final id = row['id'] as int?;
+        if (id != null) toDelete.add(id);
+      }
+    }
+    if (toDelete.isEmpty) return;
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      for (final id in toDelete) {
+        batch.delete('platform_sync_items', where: 'id = ?', whereArgs: [id]);
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  Future<void> markPlatformSyncItemsReadyByTitle({
+    required String title,
+    required int videoId,
+    required String sourceName,
+    int? latencyMs,
+    int? speedKbps,
+  }) async {
+    final targetKey = TextNormalizer.canonicalTitleKey(title);
+    if (targetKey.isEmpty) return;
+    final db = await database;
+    final rows = await db.query(
+      'platform_sync_items',
+      where: 'sync_status != ?',
+      whereArgs: [PlatformSyncItemStatus.ready.name],
+    );
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final row in rows) {
+      final itemTitle = (row['title'] as String?) ?? '';
+      if (TextNormalizer.canonicalTitleKey(itemTitle) != targetKey) continue;
+      final id = row['id'] as int?;
+      if (id == null) continue;
+      await db.update(
+        'platform_sync_items',
+        {
+          'sync_status': PlatformSyncItemStatus.ready.name,
+          'matched_video_id': videoId,
+          'fastest_source_name': sourceName,
+          'fastest_latency_ms': latencyMs,
+          'fastest_speed_kbps': speedKbps,
+          'updated_at': now,
+        },
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+    }
+  }
+
   Future<VideoItem?> findVideoByTitleOrDouban({
     String? title,
     String? doubanId,

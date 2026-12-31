@@ -155,119 +155,273 @@ class _LibraryPageState extends State<LibraryPage> {
     MediaPlatform initialPlatform, [
     PlatformAccount? existing,
   ]) async {
+    final syncSvc = context.read<PlatformSyncService>();
     var platform = existing?.platform ?? initialPlatform;
-    final idCtrl = TextEditingController(text: existing?.identifier ?? '');
+    final idCtrl = TextEditingController(
+      text: existing?.identifier ??
+          (platform == MediaPlatform.miniprogram
+              ? MediaPlatform.defaultMiniprogramServer
+              : ''),
+    );
     final nameCtrl = TextEditingController(text: existing?.displayName ?? '');
     final tokenCtrl = TextEditingController(text: existing?.token ?? '');
+    final userCtrl = TextEditingController();
+    final passCtrl = TextEditingController();
     var includeDoing = existing?.includeDoing ?? false;
     var autoSync = existing?.autoSync ?? true;
+    // 小程序支持账号密码登录（换取同步令牌）或直接粘贴小程序「同步码」
+    var mpUseToken = (existing?.token ?? '').isNotEmpty;
+    var submitting = false;
+    var errorText = '';
 
-    final ok = await showDialog<bool>(
+    PlatformAccount? resolvedAccount;
+
+    await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(existing == null ? '绑定平台' : '编辑平台'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (existing == null)
-                  DropdownButtonFormField<MediaPlatform>(
-                    initialValue: platform,
-                    decoration: const InputDecoration(labelText: '平台'),
-                    items: MediaPlatform.values
-                        .map(
-                          (p) => DropdownMenuItem(
-                            value: p,
-                            child: Text(p.label),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setDialogState(() => platform = v);
-                    },
-                  ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: idCtrl,
-                  decoration: InputDecoration(
-                    labelText: platform.identifierLabel,
-                    hintText: platform.identifierHint,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(labelText: '备注名（可选）'),
-                ),
-                if (platform != MediaPlatform.letterboxd) ...[
+        builder: (ctx, setDialogState) {
+          final isMiniprogram = platform == MediaPlatform.miniprogram;
+
+          Future<void> handleSubmit() async {
+            if (submitting) return;
+            final identifier = idCtrl.text.trim();
+            if (identifier.isEmpty) {
+              setDialogState(() => errorText = '请填写${platform.identifierLabel}');
+              return;
+            }
+
+            var finalToken = tokenCtrl.text.trim();
+            var finalDisplayName = nameCtrl.text.trim();
+
+            if (isMiniprogram) {
+              setDialogState(() {
+                submitting = true;
+                errorText = '';
+              });
+              try {
+                if (mpUseToken) {
+                  final remoteName = await syncSvc.verifyMiniprogramToken(
+                    serverUrl: identifier,
+                    token: finalToken,
+                  );
+                  if (finalDisplayName.isEmpty && remoteName.isNotEmpty) {
+                    finalDisplayName = remoteName;
+                  }
+                } else {
+                  final auth = await syncSvc.loginMiniprogram(
+                    serverUrl: identifier,
+                    username: userCtrl.text.trim(),
+                    password: passCtrl.text,
+                  );
+                  finalToken = auth.token;
+                  if (finalDisplayName.isEmpty && auth.displayName.isNotEmpty) {
+                    finalDisplayName = auth.displayName;
+                  }
+                }
+              } catch (e) {
+                final msg = e is StateError ? e.message : '连接失败';
+                if (ctx.mounted) {
+                  setDialogState(() {
+                    submitting = false;
+                    errorText = msg;
+                  });
+                }
+                return;
+              }
+            }
+
+            resolvedAccount = PlatformAccount(
+              id: existing?.id,
+              platform: platform,
+              identifier: identifier,
+              displayName: finalDisplayName,
+              token: finalToken,
+              includeDoing: includeDoing,
+              autoSync: autoSync,
+              enabled: existing?.enabled ?? true,
+              createdAt:
+                  existing?.createdAt ?? DateTime.now().millisecondsSinceEpoch,
+            );
+            if (ctx.mounted) Navigator.of(ctx).pop();
+          }
+
+          return AlertDialog(
+            title: Text(existing == null ? '绑定平台' : '编辑平台'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (existing == null)
+                    DropdownButtonFormField<MediaPlatform>(
+                      initialValue: platform,
+                      decoration: const InputDecoration(labelText: '平台'),
+                      items: MediaPlatform.values
+                          .map(
+                            (p) => DropdownMenuItem(
+                              value: p,
+                              child: Text(p.label),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: submitting
+                          ? null
+                          : (v) {
+                              if (v == null) return;
+                              setDialogState(() {
+                                final prevWasMp =
+                                    platform == MediaPlatform.miniprogram;
+                                platform = v;
+                                errorText = '';
+                                if (v == MediaPlatform.miniprogram &&
+                                    idCtrl.text.trim().isEmpty) {
+                                  idCtrl.text =
+                                      MediaPlatform.defaultMiniprogramServer;
+                                } else if (prevWasMp &&
+                                    v != MediaPlatform.miniprogram &&
+                                    idCtrl.text.trim() ==
+                                        MediaPlatform
+                                            .defaultMiniprogramServer) {
+                                  idCtrl.clear();
+                                }
+                              });
+                            },
+                    ),
                   const SizedBox(height: 10),
                   TextField(
-                    controller: tokenCtrl,
+                    controller: idCtrl,
+                    enabled: !submitting,
                     decoration: InputDecoration(
-                      labelText: platform.tokenLabel,
+                      labelText: platform.identifierLabel,
+                      hintText: platform.identifierHint,
                     ),
                   ),
-                ],
-                if (platform == MediaPlatform.douban ||
-                    platform == MediaPlatform.bangumi)
+                  if (isMiniprogram) ...[
+                    const SizedBox(height: 12),
+                    SegmentedButton<bool>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment<bool>(
+                          value: false,
+                          label: Text('账号登录'),
+                        ),
+                        ButtonSegment<bool>(
+                          value: true,
+                          label: Text('同步码'),
+                        ),
+                      ],
+                      selected: {mpUseToken},
+                      onSelectionChanged: submitting
+                          ? null
+                          : (s) => setDialogState(() {
+                                mpUseToken = s.first;
+                                errorText = '';
+                              }),
+                    ),
+                    const SizedBox(height: 10),
+                    if (!mpUseToken) ...[
+                      TextField(
+                        controller: userCtrl,
+                        enabled: !submitting,
+                        decoration: const InputDecoration(labelText: '用户名'),
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: passCtrl,
+                        enabled: !submitting,
+                        obscureText: true,
+                        decoration: const InputDecoration(labelText: '密码'),
+                      ),
+                    ] else
+                      TextField(
+                        controller: tokenCtrl,
+                        enabled: !submitting,
+                        decoration: const InputDecoration(
+                          labelText: '同步码',
+                          hintText: '小程序「我的」页复制',
+                        ),
+                      ),
+                  ] else ...[
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: nameCtrl,
+                      decoration: const InputDecoration(labelText: '备注名（可选）'),
+                    ),
+                    if (platform != MediaPlatform.letterboxd) ...[
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: tokenCtrl,
+                        decoration: InputDecoration(
+                          labelText: platform.tokenLabel,
+                        ),
+                      ),
+                    ],
+                  ],
+                  if (platform == MediaPlatform.douban ||
+                      platform == MediaPlatform.bangumi)
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('同时同步在看'),
+                      value: includeDoing,
+                      onChanged: (v) => setDialogState(() => includeDoing = v),
+                    ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('同时同步在看'),
-                    value: includeDoing,
-                    onChanged: (v) => setDialogState(() => includeDoing = v),
+                    title: const Text('切回自动同步'),
+                    value: autoSync,
+                    onChanged: submitting
+                        ? null
+                        : (v) => setDialogState(() => autoSync = v),
                   ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('切回自动同步'),
-                  value: autoSync,
-                  onChanged: (v) => setDialogState(() => autoSync = v),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            if (existing?.id != null)
-              TextButton(
-                onPressed: () async {
-                  Navigator.of(ctx).pop(false);
-                  await context
-                      .read<PlatformSyncService>()
-                      .deleteAccount(existing!.id!);
-                },
-                child: const Text('删除'),
+                  if (errorText.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        errorText,
+                        style: TextStyle(
+                          color: Theme.of(ctx).colorScheme.error,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ),
+                ],
               ),
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('取消'),
             ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('保存'),
-            ),
-          ],
-        ),
+            actions: [
+              if (existing?.id != null)
+                TextButton(
+                  onPressed: submitting
+                      ? null
+                      : () async {
+                          Navigator.of(ctx).pop();
+                          await syncSvc.deleteAccount(existing!.id!);
+                        },
+                  child: const Text('删除'),
+                ),
+              TextButton(
+                onPressed: submitting ? null : () => Navigator.of(ctx).pop(),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: submitting ? null : handleSubmit,
+                child: Text(submitting ? '连接中' : '保存'),
+              ),
+            ],
+          );
+        },
       ),
     );
 
-    if (ok != true || !mounted) return;
-    final identifier = idCtrl.text.trim();
-    if (identifier.isEmpty) return;
+    idCtrl.dispose();
+    nameCtrl.dispose();
+    tokenCtrl.dispose();
+    userCtrl.dispose();
+    passCtrl.dispose();
 
-    final syncSvc = context.read<PlatformSyncService>();
-    final saved = await syncSvc.saveAccount(
-      PlatformAccount(
-        id: existing?.id,
-        platform: platform,
-        identifier: identifier,
-        displayName: nameCtrl.text.trim(),
-        token: tokenCtrl.text.trim(),
-        includeDoing: includeDoing,
-        autoSync: autoSync,
-        enabled: existing?.enabled ?? true,
-        createdAt: existing?.createdAt ?? DateTime.now().millisecondsSinceEpoch,
-      ),
-    );
+    final accountToSave = resolvedAccount;
+    if (accountToSave == null || !mounted) return;
+
+    final saved = await syncSvc.saveAccount(accountToSave);
     await syncSvc.syncAccount(saved);
     await _reloadAll();
   }
@@ -915,7 +1069,7 @@ class _LibraryPageState extends State<LibraryPage> {
                     avatar: const Icon(Icons.add_rounded, size: 15),
                     label: const Text('绑定平台'),
                     onPressed: () =>
-                        _openBindPlatformDialog(MediaPlatform.douban),
+                        _openBindPlatformDialog(MediaPlatform.miniprogram),
                   );
                 }
                 final acc = accounts[idx];

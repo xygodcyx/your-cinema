@@ -544,12 +544,52 @@ class SeriesAutoDownloadService extends ChangeNotifier {
       videoId = saved.id;
     } catch (_) {}
 
+    return upgradePendingSource(
+      video: matched.copyWith(id: videoId),
+      bestLine: bestLine,
+      existingRule: rule,
+      sourcesByName: byName,
+    );
+  }
+
+  /// 将「待上线」追片升级为已锁定最快片源，并自动入列下载 + 发送去重通知
+  Future<int> upgradePendingSource({
+    required VideoItem video,
+    required VideoSourceLine bestLine,
+    SeriesAutoDownloadRule? existingRule,
+    Map<String, CollectSource>? sourcesByName,
+  }) async {
+    final eps = bestLine.episodes;
+    if (eps.isEmpty) return 0;
+
+    final groupKey = existingRule?.groupKey ??
+        DownloadManager.buildVideoGroupKey(
+          videoTitle: video.title,
+          videoId: video.id,
+        );
+    final rule = existingRule ?? _rules[groupKey];
+    if (rule == null) return 0;
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final videoId = video.id ?? rule.videoId;
+    if (videoId != null) {
+      unawaited(
+        _db.markPlatformSyncItemsReadyByTitle(
+          title: rule.videoTitle,
+          videoId: videoId,
+          sourceName: bestLine.sourceName,
+          latencyMs: bestLine.speedLatencyMs,
+          speedKbps: bestLine.speedKbps,
+        ),
+      );
+    }
+
     final queuedTitles = <String>[];
     for (final ep in eps) {
       final res = await downloadManager.enqueue(
         videoId: videoId,
         videoTitle: rule.videoTitle,
-        coverUrl: matched.coverUrl.isNotEmpty ? matched.coverUrl : rule.coverUrl,
+        coverUrl: video.coverUrl.isNotEmpty ? video.coverUrl : rule.coverUrl,
         episodeTitle: ep.title,
         sourceName: bestLine.sourceName,
         sourceUrl: ep.url,
@@ -559,17 +599,30 @@ class SeriesAutoDownloadService extends ChangeNotifier {
       }
     }
 
-    final srcApiUrl = byName[bestLine.sourceName.trim()]?.apiUrl ?? '';
-    final nextRemarks = matched.remarks;
+    var srcApiUrl = sourcesByName?[bestLine.sourceName.trim()]?.apiUrl ?? '';
+    if (srcApiUrl.isEmpty) {
+      try {
+        final allSources = await _db.getCollectSources();
+        for (final s in allSources) {
+          if ((bestLine.sourceId != null && s.id == bestLine.sourceId) ||
+              s.name.trim() == bestLine.sourceName.trim()) {
+            srcApiUrl = s.apiUrl;
+            break;
+          }
+        }
+      } catch (_) {}
+    }
+
+    final nextRemarks = video.remarks;
     final isStillOngoing = SeriesAutoDownloadRule.isOngoingSeries(
       remarks: nextRemarks,
-      typeName: matched.typeName,
+      typeName: video.typeName,
       episodeCount: eps.length,
     );
 
     final updated = rule.copyWith(
       videoId: videoId,
-      coverUrl: matched.coverUrl.isNotEmpty ? matched.coverUrl : rule.coverUrl,
+      coverUrl: video.coverUrl.isNotEmpty ? video.coverUrl : rule.coverUrl,
       sourceName: bestLine.sourceName,
       playFrom: bestLine.playFrom,
       sourceApiUrl: srcApiUrl,
@@ -585,6 +638,7 @@ class SeriesAutoDownloadService extends ChangeNotifier {
     );
     _rules[rule.groupKey] = await _db.upsertSeriesSubscription(updated);
     notifyListeners();
+    _syncPollTimer();
 
     if (queuedTitles.isNotEmpty) {
       final sig = buildNotificationSignature(rule.groupKey, queuedTitles);
