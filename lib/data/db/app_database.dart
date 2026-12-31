@@ -1,0 +1,874 @@
+import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart';
+
+import '../models/chart_models.dart';
+import '../models/media_models.dart';
+import '../models/source_models.dart';
+import '../models/video_models.dart';
+
+class AppDatabase {
+  AppDatabase._();
+  static final AppDatabase instance = AppDatabase._();
+
+  static const _dbName = 'your_cinema.db';
+  static const _dbVersion = 1;
+
+  Database? _db;
+
+  Future<Database> get database async {
+    final existing = _db;
+    if (existing != null && existing.isOpen) return existing;
+    final dbDir = await getDatabasesPath();
+    final dbPath = p.join(dbDir, _dbName);
+    _db = await openDatabase(
+      dbPath,
+      version: _dbVersion,
+      onConfigure: (db) async {
+        await db.execute('PRAGMA foreign_keys = ON');
+        await db.rawQuery('PRAGMA journal_mode = WAL');
+      },
+      onCreate: _onCreate,
+    );
+    return _db!;
+  }
+
+  Future<void> _onCreate(Database db, int version) async {
+    await db.execute('''
+      CREATE TABLE videos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        normalized_key TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        subtitle TEXT NOT NULL DEFAULT '',
+        cover_url TEXT NOT NULL DEFAULT '',
+        type_name TEXT NOT NULL DEFAULT '',
+        year TEXT NOT NULL DEFAULT '',
+        release_date TEXT NOT NULL DEFAULT '',
+        area TEXT NOT NULL DEFAULT '',
+        director TEXT NOT NULL DEFAULT '',
+        actors TEXT NOT NULL DEFAULT '',
+        remarks TEXT NOT NULL DEFAULT '',
+        score TEXT NOT NULL DEFAULT '',
+        douban_id TEXT NOT NULL DEFAULT '',
+        tags TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL DEFAULT '',
+        primary_source_name TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL
+      )
+    ''');
+    await db.execute('CREATE INDEX idx_videos_title ON videos(title)');
+    await db.execute('CREATE INDEX idx_videos_updated ON videos(updated_at DESC)');
+    await db.execute('CREATE INDEX idx_videos_douban ON videos(douban_id)');
+
+    await db.execute('''
+      CREATE TABLE video_sources (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        video_id INTEGER NOT NULL,
+        source_id INTEGER,
+        source_name TEXT NOT NULL,
+        play_from TEXT NOT NULL,
+        play_url_raw TEXT NOT NULL,
+        down_url_raw TEXT NOT NULL DEFAULT '',
+        remote_vod_id TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL,
+        UNIQUE(video_id, source_name, play_from),
+        FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE CASCADE
+      )
+    ''');
+    await db.execute('CREATE INDEX idx_vs_video ON video_sources(video_id)');
+    await db.execute('CREATE INDEX idx_vs_source ON video_sources(source_name)');
+
+    await db.execute('''
+      CREATE TABLE collect_sources (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        api_url TEXT NOT NULL UNIQUE,
+        format TEXT NOT NULL DEFAULT 'auto',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        priority INTEGER NOT NULL DEFAULT 5,
+        latency_ms INTEGER,
+        last_status TEXT NOT NULL DEFAULT '',
+        last_sync_at INTEGER,
+        created_at INTEGER NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE chart_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        chart_key TEXT NOT NULL,
+        rank INTEGER NOT NULL,
+        douban_id TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        cover_url TEXT NOT NULL DEFAULT '',
+        score TEXT NOT NULL DEFAULT '',
+        year TEXT NOT NULL DEFAULT '',
+        release_date TEXT NOT NULL DEFAULT '',
+        region TEXT NOT NULL DEFAULT '',
+        genres TEXT NOT NULL DEFAULT '',
+        director TEXT NOT NULL DEFAULT '',
+        actors TEXT NOT NULL DEFAULT '',
+        quote TEXT NOT NULL DEFAULT '',
+        media_type TEXT NOT NULL DEFAULT 'movie',
+        updated_at INTEGER NOT NULL,
+        UNIQUE(chart_key, title)
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX idx_chart_key_rank ON chart_items(chart_key, rank ASC)',
+    );
+
+    await db.execute('''
+      CREATE TABLE watch_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        video_id INTEGER NOT NULL UNIQUE,
+        video_title TEXT NOT NULL,
+        cover_url TEXT NOT NULL DEFAULT '',
+        source_name TEXT NOT NULL DEFAULT '',
+        episode_index INTEGER NOT NULL DEFAULT 0,
+        episode_title TEXT NOT NULL DEFAULT '',
+        play_url TEXT NOT NULL DEFAULT '',
+        position_ms INTEGER NOT NULL DEFAULT 0,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        watched_at INTEGER NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX idx_watch_at ON watch_history(watched_at DESC)',
+    );
+
+    await db.execute('''
+      CREATE TABLE favorites (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        unique_key TEXT NOT NULL UNIQUE,
+        video_id INTEGER,
+        douban_id TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        cover_url TEXT NOT NULL DEFAULT '',
+        score TEXT NOT NULL DEFAULT '',
+        year TEXT NOT NULL DEFAULT '',
+        director TEXT NOT NULL DEFAULT '',
+        actors TEXT NOT NULL DEFAULT '',
+        added_at INTEGER NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE search_history (
+        keyword TEXT PRIMARY KEY,
+        searched_at INTEGER NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE downloads (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_key TEXT NOT NULL UNIQUE,
+        video_id INTEGER,
+        video_title TEXT NOT NULL,
+        cover_url TEXT NOT NULL DEFAULT '',
+        episode_title TEXT NOT NULL,
+        source_name TEXT NOT NULL,
+        source_url TEXT NOT NULL,
+        media_format TEXT NOT NULL DEFAULT 'mp4',
+        local_path TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'queued',
+        progress REAL NOT NULL DEFAULT 0,
+        downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+        total_bytes INTEGER NOT NULL DEFAULT 0,
+        completed_segments INTEGER NOT NULL DEFAULT 0,
+        total_segments INTEGER NOT NULL DEFAULT 0,
+        error_message TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX idx_downloads_updated ON downloads(updated_at DESC)',
+    );
+  }
+
+  // ==================== Collect Sources ====================
+
+  Future<void> ensureDefaultSourcesSeeded() async {
+    final db = await database;
+    final count = Sqflite.firstIntValue(
+          await db.rawQuery('SELECT COUNT(*) FROM collect_sources'),
+        ) ??
+        0;
+    if (count > 0) return;
+
+    final batch = db.batch();
+    for (final src in PresetSources.defaults()) {
+      batch.insert(
+        'collect_sources',
+        src.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<List<CollectSource>> getCollectSources({bool onlyEnabled = false}) async {
+    final db = await database;
+    final rows = await db.query(
+      'collect_sources',
+      where: onlyEnabled ? 'enabled = 1' : null,
+      orderBy: 'priority DESC, id ASC',
+    );
+    return rows.map(CollectSource.fromMap).toList();
+  }
+
+  Future<int> upsertCollectSource(CollectSource source) async {
+    final db = await database;
+    if (source.id != null) {
+      await db.update(
+        'collect_sources',
+        source.toMap(),
+        where: 'id = ?',
+        whereArgs: [source.id],
+      );
+      return source.id!;
+    }
+    final existing = await db.query(
+      'collect_sources',
+      columns: ['id'],
+      where: 'api_url = ?',
+      whereArgs: [source.apiUrl],
+      limit: 1,
+    );
+    if (existing.isNotEmpty) {
+      final id = existing.first['id'] as int;
+      await db.update(
+        'collect_sources',
+        source.copyWith(id: id).toMap(),
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      return id;
+    }
+    return db.insert('collect_sources', source.toMap());
+  }
+
+  Future<void> updateCollectSourceStatus({
+    required int id,
+    int? latencyMs,
+    String? lastStatus,
+    int? lastSyncAt,
+  }) async {
+    final db = await database;
+    final data = <String, Object?>{};
+    if (latencyMs != null) data['latency_ms'] = latencyMs;
+    if (lastStatus != null) data['last_status'] = lastStatus;
+    if (lastSyncAt != null) data['last_sync_at'] = lastSyncAt;
+    if (data.isEmpty) return;
+    await db.update('collect_sources', data, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> toggleCollectSource(int id, bool enabled) async {
+    final db = await database;
+    await db.update(
+      'collect_sources',
+      {'enabled': enabled ? 1 : 0},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<void> deleteCollectSource(int id) async {
+    final db = await database;
+    await db.delete('collect_sources', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ==================== Videos & Sources (即搜即存) ====================
+
+  static String _pickRicher(String incoming, String existing) {
+    final a = incoming.trim();
+    final b = existing.trim();
+    if (a.isEmpty) return b;
+    if (b.isEmpty) return a;
+    if (a == '0.0' || a == '0') return b;
+    if (b == '0.0' || b == '0') return a;
+    return a.length >= b.length ? a : b;
+  }
+
+  Future<VideoItem> upsertVideoWithSources(
+    VideoItem incoming,
+    List<VideoSourceLine> lines,
+  ) async {
+    final db = await database;
+    final key = incoming.normalizedKey.isNotEmpty
+        ? incoming.normalizedKey
+        : TextNormalizer.canonicalTitleKey(incoming.title);
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    final videoId = await db.transaction<int>((txn) async {
+      final rows = await txn.query(
+        'videos',
+        where: 'normalized_key = ?',
+        whereArgs: [key],
+        limit: 1,
+      );
+
+      int vid;
+      if (rows.isEmpty) {
+        vid = await txn.insert(
+          'videos',
+          incoming.copyWith(normalizedKey: key, updatedAt: now).toMap(),
+        );
+      } else {
+        final existing = VideoItem.fromMap(rows.first);
+        vid = existing.id!;
+        final merged = VideoItem(
+          id: vid,
+          normalizedKey: key,
+          title: existing.title.length <= incoming.title.length &&
+                  existing.title.isNotEmpty
+              ? existing.title
+              : incoming.title,
+          subtitle: _pickRicher(incoming.subtitle, existing.subtitle),
+          coverUrl: incoming.coverUrl.isNotEmpty
+              ? incoming.coverUrl
+              : existing.coverUrl,
+          typeName: _pickRicher(incoming.typeName, existing.typeName),
+          year: _pickRicher(incoming.year, existing.year),
+          releaseDate: _pickRicher(incoming.releaseDate, existing.releaseDate),
+          area: _pickRicher(incoming.area, existing.area),
+          director: _pickRicher(incoming.director, existing.director),
+          actors: _pickRicher(incoming.actors, existing.actors),
+          remarks: incoming.remarks.isNotEmpty
+              ? incoming.remarks
+              : existing.remarks,
+          score: _pickRicher(incoming.score, existing.score),
+          doubanId: _pickRicher(incoming.doubanId, existing.doubanId),
+          tags: _pickRicher(incoming.tags, existing.tags),
+          summary: _pickRicher(incoming.summary, existing.summary),
+          primarySourceName: incoming.primarySourceName.isNotEmpty
+              ? incoming.primarySourceName
+              : existing.primarySourceName,
+          updatedAt: now,
+        );
+        await txn.update(
+          'videos',
+          merged.toMap(),
+          where: 'id = ?',
+          whereArgs: [vid],
+        );
+      }
+
+      for (final line in lines) {
+        if (line.playUrlRaw.trim().isEmpty) continue;
+        await txn.insert(
+          'video_sources',
+          VideoSourceLine(
+            videoId: vid,
+            sourceId: line.sourceId,
+            sourceName: line.sourceName,
+            playFrom: line.playFrom,
+            playUrlRaw: line.playUrlRaw,
+            downUrlRaw: line.downUrlRaw,
+            remoteVodId: line.remoteVodId,
+            updatedAt: now,
+          ).toMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+
+      return vid;
+    });
+
+    return (await getVideoById(videoId))!;
+  }
+
+  Future<void> upsertVideosBatch(
+    List<(VideoItem, List<VideoSourceLine>)> items,
+  ) async {
+    if (items.isEmpty) return;
+    final db = await database;
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    await db.transaction((txn) async {
+      for (final (incoming, lines) in items) {
+        final key = incoming.normalizedKey.isNotEmpty
+            ? incoming.normalizedKey
+            : TextNormalizer.canonicalTitleKey(incoming.title);
+        if (key.isEmpty) continue;
+
+        final rows = await txn.query(
+          'videos',
+          where: 'normalized_key = ?',
+          whereArgs: [key],
+          limit: 1,
+        );
+
+        int vid;
+        if (rows.isEmpty) {
+          vid = await txn.insert(
+            'videos',
+            incoming.copyWith(normalizedKey: key, updatedAt: now).toMap(),
+          );
+        } else {
+          final existing = VideoItem.fromMap(rows.first);
+          vid = existing.id!;
+          await txn.update(
+            'videos',
+            {
+              'subtitle': _pickRicher(incoming.subtitle, existing.subtitle),
+              'cover_url': incoming.coverUrl.isNotEmpty
+                  ? incoming.coverUrl
+                  : existing.coverUrl,
+              'type_name': _pickRicher(incoming.typeName, existing.typeName),
+              'year': _pickRicher(incoming.year, existing.year),
+              'release_date':
+                  _pickRicher(incoming.releaseDate, existing.releaseDate),
+              'area': _pickRicher(incoming.area, existing.area),
+              'director': _pickRicher(incoming.director, existing.director),
+              'actors': _pickRicher(incoming.actors, existing.actors),
+              'remarks': incoming.remarks.isNotEmpty
+                  ? incoming.remarks
+                  : existing.remarks,
+              'score': _pickRicher(incoming.score, existing.score),
+              'douban_id': _pickRicher(incoming.doubanId, existing.doubanId),
+              'tags': _pickRicher(incoming.tags, existing.tags),
+              'summary': _pickRicher(incoming.summary, existing.summary),
+              'updated_at': now,
+            },
+            where: 'id = ?',
+            whereArgs: [vid],
+          );
+        }
+
+        for (final line in lines) {
+          if (line.playUrlRaw.trim().isEmpty) continue;
+          await txn.insert(
+            'video_sources',
+            VideoSourceLine(
+              videoId: vid,
+              sourceId: line.sourceId,
+              sourceName: line.sourceName,
+              playFrom: line.playFrom,
+              playUrlRaw: line.playUrlRaw,
+              downUrlRaw: line.downUrlRaw,
+              remoteVodId: line.remoteVodId,
+              updatedAt: now,
+            ).toMap(),
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+      }
+    });
+  }
+
+  Future<VideoItem?> getVideoById(int id) async {
+    final db = await database;
+    final rows = await db.query(
+      'videos',
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final srcRows = await db.query(
+      'video_sources',
+      where: 'video_id = ?',
+      whereArgs: [id],
+      orderBy: 'updated_at DESC, id ASC',
+    );
+    return VideoItem.fromMap(
+      rows.first,
+      sources: srcRows.map(VideoSourceLine.fromMap).toList(),
+    );
+  }
+
+  Future<VideoItem?> findVideoByTitleOrDouban({
+    String? title,
+    String? doubanId,
+  }) async {
+    final db = await database;
+    if (doubanId != null && doubanId.isNotEmpty) {
+      final rows = await db.query(
+        'videos',
+        where: 'douban_id = ?',
+        whereArgs: [doubanId],
+        limit: 1,
+      );
+      if (rows.isNotEmpty) {
+        return getVideoById(rows.first['id'] as int);
+      }
+    }
+    if (title != null && title.isNotEmpty) {
+      final key = TextNormalizer.canonicalTitleKey(title);
+      final rows = await db.query(
+        'videos',
+        where: 'normalized_key = ? OR title = ?',
+        whereArgs: [key, title],
+        limit: 1,
+      );
+      if (rows.isNotEmpty) {
+        return getVideoById(rows.first['id'] as int);
+      }
+    }
+    return null;
+  }
+
+  Future<List<VideoItem>> _attachSources(
+    Database db,
+    List<Map<String, Object?>> videoRows,
+  ) async {
+    if (videoRows.isEmpty) return const [];
+    final ids = videoRows.map((r) => r['id'] as int).toList();
+    final placeholders = List.filled(ids.length, '?').join(',');
+    final srcRows = await db.query(
+      'video_sources',
+      where: 'video_id IN ($placeholders)',
+      whereArgs: ids,
+      orderBy: 'updated_at DESC, id ASC',
+    );
+    final grouped = <int, List<VideoSourceLine>>{};
+    for (final row in srcRows) {
+      final line = VideoSourceLine.fromMap(row);
+      grouped.putIfAbsent(line.videoId, () => []).add(line);
+    }
+    return videoRows
+        .map(
+          (r) => VideoItem.fromMap(
+            r,
+            sources: grouped[r['id'] as int] ?? const [],
+          ),
+        )
+        .toList();
+  }
+
+  Future<List<VideoItem>> searchLocalVideos(
+    String query, {
+    int limit = 80,
+  }) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const [];
+    final db = await database;
+    final norm = TextNormalizer.normalize(trimmed);
+    final pattern = '%$trimmed%';
+    final normPattern = '%$norm%';
+    final rows = await db.query(
+      'videos',
+      where:
+          'title LIKE ? OR subtitle LIKE ? OR normalized_key LIKE ? OR director LIKE ? OR actors LIKE ? OR tags LIKE ?',
+      whereArgs: [
+        pattern,
+        pattern,
+        normPattern,
+        pattern,
+        pattern,
+        pattern,
+      ],
+      orderBy: 'updated_at DESC',
+      limit: limit,
+    );
+    return _attachSources(db, rows);
+  }
+
+  Future<List<VideoItem>> getLibraryVideos({
+    String? query,
+    String? sourceName,
+    int limit = 60,
+    int offset = 0,
+  }) async {
+    final db = await database;
+    if (sourceName != null && sourceName.isNotEmpty) {
+      final args = <Object?>[sourceName];
+      var where = 'vs.source_name = ?';
+      if (query != null && query.trim().isNotEmpty) {
+        final ptn = '%${query.trim()}%';
+        where += ' AND (v.title LIKE ? OR v.actors LIKE ? OR v.director LIKE ?)';
+        args.addAll([ptn, ptn, ptn]);
+      }
+      args.addAll([limit, offset]);
+      final rows = await db.rawQuery('''
+        SELECT DISTINCT v.* FROM videos v
+        INNER JOIN video_sources vs ON vs.video_id = v.id
+        WHERE $where
+        ORDER BY v.updated_at DESC
+        LIMIT ? OFFSET ?
+      ''', args);
+      return _attachSources(db, rows);
+    }
+
+    if (query != null && query.trim().isNotEmpty) {
+      return searchLocalVideos(query, limit: limit);
+    }
+
+    final rows = await db.query(
+      'videos',
+      orderBy: 'updated_at DESC',
+      limit: limit,
+      offset: offset,
+    );
+    return _attachSources(db, rows);
+  }
+
+  Future<void> deleteVideo(int id) async {
+    final db = await database;
+    await db.delete('videos', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> clearVideosCache() async {
+    final db = await database;
+    await db.delete('video_sources');
+    await db.delete('videos');
+  }
+
+  // ==================== Charts (权威榜单缓存) ====================
+
+  Future<int> getChartItemCount([String? chartKey]) async {
+    final db = await database;
+    if (chartKey != null) {
+      return Sqflite.firstIntValue(
+            await db.rawQuery(
+              'SELECT COUNT(*) FROM chart_items WHERE chart_key = ?',
+              [chartKey],
+            ),
+          ) ??
+          0;
+    }
+    return Sqflite.firstIntValue(
+          await db.rawQuery('SELECT COUNT(*) FROM chart_items'),
+        ) ??
+        0;
+  }
+
+  Future<List<ChartEntry>> getChartEntries(
+    String chartKey, {
+    int? limit,
+  }) async {
+    final db = await database;
+    final rows = await db.query(
+      'chart_items',
+      where: 'chart_key = ?',
+      whereArgs: [chartKey],
+      orderBy: 'rank ASC',
+      limit: limit,
+    );
+    return rows.map(ChartEntry.fromMap).toList();
+  }
+
+  Future<void> replaceChartEntries(
+    String chartKey,
+    List<ChartEntry> entries,
+  ) async {
+    if (entries.isEmpty) return;
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete(
+        'chart_items',
+        where: 'chart_key = ?',
+        whereArgs: [chartKey],
+      );
+      final batch = txn.batch();
+      for (final entry in entries) {
+        batch.insert(
+          'chart_items',
+          entry.toMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  Future<void> seedChartsBatch(Map<String, List<ChartEntry>> allCharts) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      for (final entry in allCharts.entries) {
+        for (final item in entry.value) {
+          batch.insert(
+            'chart_items',
+            item.toMap(),
+            conflictAlgorithm: ConflictAlgorithm.ignore,
+          );
+        }
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  // ==================== Watch History & Favorites ====================
+
+  Future<void> upsertWatchHistory(WatchHistoryEntry entry) async {
+    final db = await database;
+    await db.insert(
+      'watch_history',
+      entry.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<WatchHistoryEntry?> getWatchHistoryForVideo(int videoId) async {
+    final db = await database;
+    final rows = await db.query(
+      'watch_history',
+      where: 'video_id = ?',
+      whereArgs: [videoId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return WatchHistoryEntry.fromMap(rows.first);
+  }
+
+  Future<List<WatchHistoryEntry>> getWatchHistory({int limit = 50}) async {
+    final db = await database;
+    final rows = await db.query(
+      'watch_history',
+      orderBy: 'watched_at DESC',
+      limit: limit,
+    );
+    return rows.map(WatchHistoryEntry.fromMap).toList();
+  }
+
+  Future<void> deleteWatchHistory(int videoId) async {
+    final db = await database;
+    await db.delete(
+      'watch_history',
+      where: 'video_id = ?',
+      whereArgs: [videoId],
+    );
+  }
+
+  Future<void> clearWatchHistory() async {
+    final db = await database;
+    await db.delete('watch_history');
+  }
+
+  Future<bool> isFavorite(String uniqueKey) async {
+    final db = await database;
+    final rows = await db.query(
+      'favorites',
+      columns: ['id'],
+      where: 'unique_key = ?',
+      whereArgs: [uniqueKey],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
+
+  Future<bool> toggleFavorite(FavoriteEntry entry) async {
+    final db = await database;
+    final exists = await isFavorite(entry.uniqueKey);
+    if (exists) {
+      await db.delete(
+        'favorites',
+        where: 'unique_key = ?',
+        whereArgs: [entry.uniqueKey],
+      );
+      return false;
+    }
+    await db.insert(
+      'favorites',
+      entry.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    return true;
+  }
+
+  Future<List<FavoriteEntry>> getFavorites() async {
+    final db = await database;
+    final rows = await db.query('favorites', orderBy: 'added_at DESC');
+    return rows.map(FavoriteEntry.fromMap).toList();
+  }
+
+  // ==================== Search History ====================
+
+  Future<void> addSearchHistory(String keyword) async {
+    final trimmed = keyword.trim();
+    if (trimmed.isEmpty) return;
+    final db = await database;
+    await db.insert(
+      'search_history',
+      {
+        'keyword': trimmed,
+        'searched_at': DateTime.now().millisecondsSinceEpoch,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<List<String>> getSearchHistory({int limit = 16}) async {
+    final db = await database;
+    final rows = await db.query(
+      'search_history',
+      orderBy: 'searched_at DESC',
+      limit: limit,
+    );
+    return rows.map((r) => (r['keyword'] as String?) ?? '').toList();
+  }
+
+  Future<void> clearSearchHistory() async {
+    final db = await database;
+    await db.delete('search_history');
+  }
+
+  // ==================== Downloads ====================
+
+  Future<void> upsertDownload(DownloadTask task) async {
+    final db = await database;
+    await db.insert(
+      'downloads',
+      task.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<List<DownloadTask>> getDownloads() async {
+    final db = await database;
+    final rows = await db.query('downloads', orderBy: 'updated_at DESC');
+    return rows.map(DownloadTask.fromMap).toList();
+  }
+
+  Future<DownloadTask?> getDownloadByKey(String taskKey) async {
+    final db = await database;
+    final rows = await db.query(
+      'downloads',
+      where: 'task_key = ?',
+      whereArgs: [taskKey],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return DownloadTask.fromMap(rows.first);
+  }
+
+  Future<void> deleteDownload(String taskKey) async {
+    final db = await database;
+    await db.delete(
+      'downloads',
+      where: 'task_key = ?',
+      whereArgs: [taskKey],
+    );
+  }
+
+  Future<LibraryStats> getLibraryStats() async {
+    final db = await database;
+    final vCount = Sqflite.firstIntValue(
+          await db.rawQuery('SELECT COUNT(*) FROM videos'),
+        ) ??
+        0;
+    final sCount = Sqflite.firstIntValue(
+          await db.rawQuery('SELECT COUNT(*) FROM video_sources'),
+        ) ??
+        0;
+    final cCount = Sqflite.firstIntValue(
+          await db.rawQuery('SELECT COUNT(*) FROM chart_items'),
+        ) ??
+        0;
+    final dCount = Sqflite.firstIntValue(
+          await db.rawQuery(
+            "SELECT COUNT(*) FROM downloads WHERE status = 'completed'",
+          ),
+        ) ??
+        0;
+    return LibraryStats(
+      videoCount: vCount,
+      sourceLineCount: sCount,
+      chartItemCount: cCount,
+      downloadCount: dCount,
+    );
+  }
+}
