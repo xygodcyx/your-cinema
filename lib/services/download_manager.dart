@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../data/db/app_database.dart';
+import '../data/models/ad_filter_models.dart';
 import '../data/models/community_models.dart';
 import '../data/models/media_models.dart';
 import '../data/models/video_models.dart';
@@ -996,10 +997,22 @@ class DownloadManager extends ChangeNotifier {
       parsed = HlsPlaylistParser.parse(playlistResp.data ?? '', playlistUri);
     }
 
-    // 离线下载前自动剔除插播广告切片，确保离线文件纯净且与本地缓存弹幕时间轴一致
+    // 离线下载前自动剔除插播广告切片（同时复用用户针对该片源手动恢复/确认的本地标注）
+    Map<String, bool> savedAdOverrides = const {};
+    try {
+      savedAdOverrides = await AppDatabase.instance.getHlsAdOverrides(
+        HlsAdRuleTarget(
+          videoTitle: task.videoTitle,
+          mediaUrl: task.sourceUrl,
+          sourceName: task.sourceName,
+          episodeTitle: task.episodeTitle,
+        ),
+      );
+    } catch (_) {}
     final cleaned = HlsAdCleaner.cleanMediaPlaylist(
       playlistResp.data ?? '',
       playlistUri,
+      overrides: savedAdOverrides,
     );
     if (cleaned.hadAds) {
       parsed = HlsPlaylistParser.parse(cleaned.cleanedM3u8, playlistUri);

@@ -11,6 +11,7 @@ import 'package:video_player/video_player.dart';
 import '../../core/platform/native_bridge.dart';
 import '../../core/ui/responsive.dart';
 import '../../data/db/app_database.dart';
+import '../../data/models/ad_filter_models.dart';
 import '../../data/models/community_models.dart';
 import '../../data/models/media_models.dart';
 import '../../data/models/video_models.dart';
@@ -18,6 +19,8 @@ import '../../services/community_comment_service.dart';
 import '../../services/danmaku_service.dart';
 import '../../services/download_manager.dart';
 import '../../services/hls_ad_cleaner.dart';
+import '../../services/local_media_server.dart';
+import '../widgets/ad_segment_preview_dialog.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/cast_sheet.dart';
 import '../widgets/community_reviews_section.dart';
@@ -232,6 +235,15 @@ class _PlayerPageState extends State<PlayerPage> {
   String get _danmakuEpisodeOffsetPrefKey =>
       'danmaku_ep_offset_${TextNormalizer.canonicalTitleKey(widget.title)}';
 
+  HlsAdRuleTarget get _currentAdRuleTarget => HlsAdRuleTarget(
+        videoTitle: widget.title,
+        mediaUrl: _currentUrl,
+        sourceName: _activeSource?.sourceName ?? '',
+        playFrom: _activeSource?.playFrom ?? '',
+        episodeTitle: _currentEpisodeTitle,
+        episodeIndex: _episodeIdx,
+      );
+
   int? get _cleanDurationSeconds {
     final clean = _hlsCleanResult;
     if (clean != null && clean.totalCleanedMs > 0) {
@@ -298,7 +310,136 @@ class _PlayerPageState extends State<PlayerPage> {
     } catch (_) {}
 
     if (!widget.isLocalFile && clean != null && clean.hadAds) {
-      unawaited(_initPlayer(_currentUrl, seekMs: targetMs));
+      unawaited(
+        _initPlayer(
+          _currentUrl,
+          seekMs: targetMs,
+          precomputedCleanResult: clean,
+        ),
+      );
+    }
+  }
+
+  Future<void> _persistAndApplyAdOverride({
+    required String segmentId,
+    required bool isAd,
+  }) async {
+    final current = _hlsCleanResult;
+    if (current == null) return;
+
+    final nextOverrides = <String, bool>{
+      ...current.appliedOverrides,
+      segmentId: isAd,
+    };
+    final updated = current.reapplyOverrides(nextOverrides);
+    if (mounted) {
+      setState(() => _hlsCleanResult = updated);
+    }
+    try {
+      await AppDatabase.instance.saveHlsAdFilterRule(
+        target: _currentAdRuleTarget,
+        overrides: nextOverrides,
+        segments: [for (final ad in updated.detectedAds) ad.toSavedSegment()],
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _inspectAdSegment(
+    HlsDetectedAd segment, {
+    VoidCallback? onPanelRefresh,
+  }) async {
+    final beforeClean = _hlsCleanResult;
+    if (beforeClean == null) return;
+
+    final ctrl = _controller;
+    final wasPlaying =
+        ctrl != null && ctrl.value.isInitialized && ctrl.value.isPlaying;
+    final beforePosMs = (ctrl != null && ctrl.value.isInitialized)
+        ? ctrl.value.position.inMilliseconds
+        : 0;
+    final beforeRawMs = (_autoSkipAds && beforeClean.hadAds)
+        ? HlsAdCleaner.mapCleanPositionToRawMs(
+            beforePosMs,
+            beforeClean.removedAdIntervals,
+          )
+        : beforePosMs;
+
+    // 弹出独立预览卡片前自动暂停正片
+    if (wasPlaying) {
+      _hideTimer?.cancel();
+      await ctrl.pause();
+      if (mounted) setState(() {});
+    }
+
+    final latestSegment = beforeClean.detectedAds.firstWhere(
+      (e) => e.id == segment.id,
+      orElse: () => segment,
+    );
+    final initialIsAd = latestSegment.isAd;
+    var lastMarkedIsAd = initialIsAd;
+    var hasSavedManualMark = false;
+
+    if (!mounted) return;
+    await AdSegmentPreviewDialog.show(
+      context,
+      segment: latestSegment,
+      onMarkChanged: (nextIsAd) async {
+        lastMarkedIsAd = nextIsAd;
+        hasSavedManualMark = true;
+        await _persistAndApplyAdOverride(
+          segmentId: latestSegment.id,
+          isAd: nextIsAd,
+        );
+        onPanelRefresh?.call();
+      },
+    );
+
+    if (!mounted) return;
+    final afterClean = _hlsCleanResult;
+    final filterChanged = afterClean != null &&
+        !identical(afterClean, beforeClean) &&
+        lastMarkedIsAd != initialIsAd;
+
+    if (filterChanged) {
+      if (_autoSkipAds) {
+        final nextTargetMs = afterClean.hadAds
+            ? HlsAdCleaner.mapRawPositionToCleanMs(
+                beforeRawMs,
+                afterClean.removedAdIntervals,
+              ).cleanMs
+            : beforeRawMs;
+        await _initPlayer(
+          _currentUrl,
+          seekMs: nextTargetMs,
+          autoPlay: wasPlaying,
+          precomputedCleanResult: afterClean,
+        );
+      } else if (wasPlaying &&
+          _controller != null &&
+          _controller!.value.isInitialized) {
+        await _controller!.play();
+      }
+      onPanelRefresh?.call();
+      if (mounted) {
+        _showToastHud(
+          lastMarkedIsAd ? Icons.block_rounded : Icons.restore_rounded,
+          lastMarkedIsAd ? '已标记为广告并保存' : '已恢复为正片并保存',
+          ms: 1500,
+        );
+      }
+    } else {
+      if (hasSavedManualMark && mounted) {
+        _showToastHud(
+          Icons.check_rounded,
+          lastMarkedIsAd ? '已确认为广告并保存' : '已保存标注',
+          ms: 1400,
+        );
+      }
+      if (wasPlaying &&
+          _controller != null &&
+          _controller!.value.isInitialized) {
+        await _controller!.play();
+      }
     }
   }
 
@@ -388,7 +529,12 @@ class _PlayerPageState extends State<PlayerPage> {
     });
   }
 
-  Future<void> _initPlayer(String url, {int seekMs = 0}) async {
+  Future<void> _initPlayer(
+    String url, {
+    int seekMs = 0,
+    bool autoPlay = true,
+    HlsCleanResult? precomputedCleanResult,
+  }) async {
     _bufferDebounceTimer?.cancel();
     _hlsCleanToken?.cancel();
     final cleanToken = CancelToken();
@@ -396,14 +542,18 @@ class _PlayerPageState extends State<PlayerPage> {
 
     setState(() {
       _loading = true;
-      _loadStageLabel = widget.isLocalFile ? '加载视频' : '检测片源';
+      _loadStageLabel = widget.isLocalFile
+          ? '加载视频'
+          : (precomputedCleanResult != null ? '切换片源流' : '检测片源');
       _loadStageProgress = widget.isLocalFile ? 0.35 : 0.18;
       _isBuffering = false;
       _error = null;
       _autoNextTriggered = false;
       _sliderDragMs = null;
       _seekPreviewPos = null;
-      _hlsCleanResult = null;
+      if (precomputedCleanResult == null) {
+        _hlsCleanResult = null;
+      }
     });
 
     final prev = _controller;
@@ -412,16 +562,30 @@ class _PlayerPageState extends State<PlayerPage> {
 
     try {
       var effectiveUrl = url;
-      HlsCleanResult? cleanResult;
+      HlsCleanResult? cleanResult = precomputedCleanResult;
       if (!widget.isLocalFile && HlsAdCleaner.looksLikeHlsUrl(url)) {
-        final prepared = await _hlsAdCleaner.preparePlaybackUrl(
-          url,
-          stripAds: _autoSkipAds,
-          cancelToken: cleanToken,
-        );
-        if (!mounted || cleanToken.isCancelled) return;
-        effectiveUrl = prepared.playbackUrl;
-        cleanResult = prepared.cleanResult;
+        if (cleanResult != null) {
+          if (cleanResult.hadAds && _autoSkipAds) {
+            effectiveUrl = await LocalMediaServer.instance
+                .registerVirtualPlaylist(cleanResult.cleanedM3u8);
+          }
+        } else {
+          Map<String, bool> savedOverrides = const {};
+          try {
+            savedOverrides = await AppDatabase.instance
+                .getHlsAdOverrides(_currentAdRuleTarget);
+          } catch (_) {}
+          if (!mounted || cleanToken.isCancelled) return;
+          final prepared = await _hlsAdCleaner.preparePlaybackUrl(
+            url,
+            stripAds: _autoSkipAds,
+            adOverrides: savedOverrides,
+            cancelToken: cleanToken,
+          );
+          if (!mounted || cleanToken.isCancelled) return;
+          effectiveUrl = prepared.playbackUrl;
+          cleanResult = prepared.cleanResult;
+        }
       }
 
       if (mounted && !cleanToken.isCancelled) {
@@ -461,7 +625,9 @@ class _PlayerPageState extends State<PlayerPage> {
           await ctrl.seekTo(Duration(milliseconds: seekMs));
         }
       }
-      await ctrl.play();
+      if (autoPlay) {
+        await ctrl.play();
+      }
       ctrl.addListener(_onVideoTick);
 
       if (!mounted || cleanToken.isCancelled) {
@@ -473,7 +639,10 @@ class _PlayerPageState extends State<PlayerPage> {
         _hlsCleanResult = cleanResult;
         _loading = false;
       });
-      if (cleanResult != null && cleanResult.hadAds && _autoSkipAds) {
+      if (precomputedCleanResult == null &&
+          cleanResult != null &&
+          cleanResult.hadAds &&
+          _autoSkipAds) {
         _showToastHud(
           Icons.bolt_rounded,
           '已过滤 ${cleanResult.removedAdCount} 段广告',
@@ -482,10 +651,13 @@ class _PlayerPageState extends State<PlayerPage> {
       }
       _scheduleControlsHide();
       _startHistoryTicker();
-      final pureDurSec = (cleanResult != null && cleanResult.totalCleanedMs > 0)
-          ? cleanResult.totalCleanedMs ~/ 1000
-          : ctrl.value.duration.inSeconds;
-      unawaited(_loadDanmaku(durationSeconds: pureDurSec));
+      if (precomputedCleanResult == null || _danmakuBundle == null) {
+        final pureDurSec =
+            (cleanResult != null && cleanResult.totalCleanedMs > 0)
+                ? cleanResult.totalCleanedMs ~/ 1000
+                : ctrl.value.duration.inSeconds;
+        unawaited(_loadDanmaku(durationSeconds: pureDurSec));
+      }
     } catch (_) {
       if (!mounted || cleanToken.isCancelled) return;
       setState(() {
@@ -936,6 +1108,16 @@ class _PlayerPageState extends State<PlayerPage> {
             setSheetState(() {});
           },
           hlsCleanResult: _hlsCleanResult,
+          onInspectAdSegment: (ad) {
+            unawaited(
+              _inspectAdSegment(
+                ad,
+                onPanelRefresh: () {
+                  if (ctx.mounted) setSheetState(() {});
+                },
+              ),
+            );
+          },
           showAdSkipOption:
               !widget.isLocalFile && HlsAdCleaner.looksLikeHlsUrl(_currentUrl),
           onChanged: (next) {
@@ -1363,6 +1545,8 @@ class _PlayerPageState extends State<PlayerPage> {
                                     onAutoSkipAdsChanged: (v) =>
                                         unawaited(_setAutoSkipAds(v)),
                                     hlsCleanResult: _hlsCleanResult,
+                                    onInspectAdSegment: (ad) =>
+                                        unawaited(_inspectAdSegment(ad)),
                                     showAdSkipOption: !widget.isLocalFile &&
                                         HlsAdCleaner.looksLikeHlsUrl(
                                           _currentUrl,

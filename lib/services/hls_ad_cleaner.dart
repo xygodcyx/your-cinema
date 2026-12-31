@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 
+import '../data/models/ad_filter_models.dart';
 import 'local_media_server.dart';
 
 /// 被识别出的插播广告区间（基于原始未清洗时间轴，单位毫秒）
@@ -20,6 +22,57 @@ class HlsAdInterval {
   int get durationMs => math.max(0, endMs - startMs);
 }
 
+/// 单段被识别出的广告候选片段（支持独立预览播放与用户手动标注/恢复）
+class HlsDetectedAd {
+  const HlsDetectedAd({
+    required this.id,
+    required this.index,
+    required this.startMs,
+    required this.endMs,
+    required this.segmentCount,
+    required this.previewM3u8,
+    required this.isAd,
+    this.isManualOverride = false,
+  });
+
+  /// 基于去域名、去 query 的切片路径签名与出现序号生成的稳定标识
+  final String id;
+
+  /// 在检测列表中的序号（从 0 开始）
+  final int index;
+
+  /// 在原始未清洗流中的起始时间（ms）
+  final int startMs;
+
+  /// 在原始未清洗流中的结束时间（ms）
+  final int endMs;
+
+  /// 包含的切片数量
+  final int segmentCount;
+
+  /// 仅含该片段的独立可播 `.m3u8` 内容（绝对 URL、保留加密密钥与固化 IV）
+  final String previewM3u8;
+
+  /// 当前生效标注：true = 广告（过滤）；false = 正片（手动恢复保留）
+  final bool isAd;
+
+  /// 是否为用户手动标注
+  final bool isManualOverride;
+
+  int get durationMs => math.max(0, endMs - startMs);
+
+  int get durationSeconds => (durationMs / 1000.0).round();
+
+  HlsSavedAdSegment toSavedSegment() => HlsSavedAdSegment(
+        id: id,
+        startMs: startMs,
+        endMs: endMs,
+        segmentCount: segmentCount,
+        isAd: isAd,
+        isManualOverride: isManualOverride,
+      );
+}
+
 /// HLS 播放列表广告识别与清洗结果
 class HlsCleanResult {
   const HlsCleanResult({
@@ -29,6 +82,9 @@ class HlsCleanResult {
     required this.totalOriginalMs,
     required this.totalCleanedMs,
     required this.mediaBaseUri,
+    this.detectedAds = const [],
+    this.rawM3u8 = '',
+    this.appliedOverrides = const {},
   });
 
   final String cleanedM3u8;
@@ -38,14 +94,39 @@ class HlsCleanResult {
   final int totalCleanedMs;
   final Uri mediaBaseUri;
 
+  /// 全部检测出的广告候选片段（包含当前生效过滤与用户已手动恢复为正片的片段）
+  final List<HlsDetectedAd> detectedAds;
+
+  /// 原始 Media Playlist 内容，用于本地实时重算覆写结果而无需重新请求网络
+  final String rawM3u8;
+
+  /// 本次生效的手动标注覆写（segmentId -> true:广告 / false:正片）
+  final Map<String, bool> appliedOverrides;
+
   bool get hadAds => removedAdIntervals.isNotEmpty;
 
+  bool get hasDetectedAds => detectedAds.isNotEmpty;
+
   int get removedAdCount => removedAdIntervals.length;
+
+  int get restoredAdCount => detectedAds.where((e) => !e.isAd).length;
 
   int get totalRemovedMs =>
       removedAdIntervals.fold<int>(0, (acc, e) => acc + e.durationMs);
 
   int get totalRemovedSeconds => (totalRemovedMs / 1000.0).round();
+
+  /// 基于新的用户手动标注覆写实时重算纯净播放列表与广告区间
+  HlsCleanResult reapplyOverrides(Map<String, bool> nextOverrides) {
+    if (rawM3u8.isEmpty) {
+      return this;
+    }
+    return HlsAdCleaner.cleanMediaPlaylist(
+      rawM3u8,
+      mediaBaseUri,
+      overrides: nextOverrides,
+    );
+  }
 }
 
 /// 原始时间轴映射到纯净正片时间轴的结果
@@ -102,6 +183,10 @@ class _HlsBlock {
       segments.fold<double>(0.0, (sum, s) => sum + s.durationSec);
 
   String get exactUrlSignature => segments.map((s) => s.resolvedUri).join('|');
+
+  /// 去除域名与 query 参数的切片路径签名，用于跨 CDN 与防盗链刷新稳定匹配同一片段
+  String get normalizedPathSignature =>
+      segments.map((s) => '${s.dirPath}${s.filename}').join('|');
 
   String get dominantOriginAndDir {
     final counts = <String, int>{};
@@ -193,11 +278,13 @@ class HlsAdCleaner {
 
   /// 获取并分析远端 `.m3u8`：
   /// - 若检测到插播广告且 `stripAds == true`，通过 `LocalMediaServer` 返回纯净播放列表回环地址；
-  /// - 若无广告或 `stripAds == false` 或网络异常，无缝回退到原始 `rawUrl`（并在有广告时仍返回 `cleanResult` 用于弹幕时间补偿）。
+  /// - 若无广告或 `stripAds == false` 或网络异常，无缝回退到原始 `rawUrl`（并在有广告时仍返回 `cleanResult` 用于弹幕时间补偿）；
+  /// - `adOverrides` 为本地保存的手动标注（segmentId -> true:过滤 / false:恢复正片）。
   Future<({String playbackUrl, HlsCleanResult? cleanResult})>
       preparePlaybackUrl(
     String rawUrl, {
     bool stripAds = true,
+    Map<String, bool> adOverrides = const {},
     CancelToken? cancelToken,
   }) async {
     if (!looksLikeHlsUrl(rawUrl)) {
@@ -207,6 +294,7 @@ class HlsAdCleaner {
     try {
       final fetched = await fetchAndCleanMediaPlaylist(
         rawUrl,
+        adOverrides: adOverrides,
         cancelToken: cancelToken,
       );
       if (fetched == null) {
@@ -228,6 +316,7 @@ class HlsAdCleaner {
   /// 拉取远端 HLS（自动追踪 Master Playlist 最高码率子列表及 HTTP 重定向）并执行广告清洗
   Future<HlsCleanResult?> fetchAndCleanMediaPlaylist(
     String rawUrl, {
+    Map<String, bool> adOverrides = const {},
     CancelToken? cancelToken,
   }) async {
     var currentUri = Uri.parse(rawUrl);
@@ -250,7 +339,11 @@ class HlsAdCleaner {
         continue;
       }
 
-      return cleanMediaPlaylist(body, resolvedBase);
+      return cleanMediaPlaylist(
+        body,
+        resolvedBase,
+        overrides: adOverrides,
+      );
     }
     return null;
   }
@@ -293,7 +386,12 @@ class HlsAdCleaner {
   }
 
   /// 纯函数：分析 Media Playlist，识别并剔除插播广告块，生成绝对地址纯净 `.m3u8`
-  static HlsCleanResult cleanMediaPlaylist(String rawM3u8, Uri baseUri) {
+  /// 可传入用户手动标注覆写 `overrides`（segmentId -> true:强制过滤 / false:恢复为正片）
+  static HlsCleanResult cleanMediaPlaylist(
+    String rawM3u8,
+    Uri baseUri, {
+    Map<String, bool> overrides = const {},
+  }) {
     final lines = const LineSplitter().convert(rawM3u8);
     final headerLines = <String>[];
     final allSegments = <_HlsSegment>[];
@@ -400,6 +498,8 @@ class HlsAdCleaner {
         allSegments.fold<double>(0.0, (s, e) => s + e.durationSec);
     final totalOriginalMs = (totalOriginalSec * 1000).round();
 
+    final immutableOverrides = Map<String, bool>.unmodifiable(overrides);
+
     // 切片极少或短片/预告片（< 2 分钟）不做剔除，避免误伤
     if (allSegments.length < 6 || totalOriginalSec < 120.0) {
       return HlsCleanResult(
@@ -420,6 +520,9 @@ class HlsAdCleaner {
         totalOriginalMs: totalOriginalMs,
         totalCleanedMs: totalOriginalMs,
         mediaBaseUri: baseUri,
+        detectedAds: const [],
+        rawM3u8: rawM3u8,
+        appliedOverrides: immutableOverrides,
       );
     }
 
@@ -489,7 +592,22 @@ class HlsAdCleaner {
         totalOriginalMs: totalOriginalMs,
         totalCleanedMs: totalOriginalMs,
         mediaBaseUri: baseUri,
+        detectedAds: const [],
+        rawM3u8: rawM3u8,
+        appliedOverrides: immutableOverrides,
       );
+    }
+
+    // 为每个连续块生成稳定标识：sha1(去域名去query路径签名)前16位 + 出现序号
+    final pathSigOccurrences = <String, int>{};
+    final blockIds = <String>[];
+    for (final b in blocks) {
+      final sig = b.normalizedPathSignature;
+      final occ = pathSigOccurrences[sig] ?? 0;
+      pathSigOccurrences[sig] = occ + 1;
+      final digest =
+          sha1.convert(utf8.encode(sig)).toString().substring(0, 16);
+      blockIds.add('${digest}_$occ');
     }
 
     // 计算正片主导特征（按总时长聚合 originAndDir / dirPath / stemPrefix）
@@ -595,14 +713,32 @@ class HlsAdCleaner {
       }
     }
 
-    // 安全守卫：若未检出广告或异常剔除比例超过 45%，回退保留全部
-    final removedSec = adBlockIndices.fold<double>(
+    // 安全守卫：若自动检出异常剔除比例超过 45% 或覆盖全部块，丢弃自动检测结果
+    final autoRemovedSec = adBlockIndices.fold<double>(
       0.0,
       (sum, idx) => sum + blocks[idx].durationSec,
     );
-    if (adBlockIndices.isEmpty ||
-        adBlockIndices.length == blocks.length ||
-        removedSec >= totalOriginalSec * 0.45) {
+    if (adBlockIndices.length == blocks.length ||
+        autoRemovedSec >= totalOriginalSec * 0.45) {
+      adBlockIndices.clear();
+    }
+
+    // 合并自动检出块与用户手动标注覆写，形成候选列表与最终生效过滤集合
+    final candidateIndices = <int>{...adBlockIndices};
+    final effectiveAdIndices = <int>{};
+    for (var i = 0; i < blocks.length; i++) {
+      final id = blockIds[i];
+      if (overrides.containsKey(id)) {
+        candidateIndices.add(i);
+        if (overrides[id]!) {
+          effectiveAdIndices.add(i);
+        }
+      } else if (adBlockIndices.contains(i)) {
+        effectiveAdIndices.add(i);
+      }
+    }
+
+    if (candidateIndices.isEmpty) {
       return HlsCleanResult(
         cleanedM3u8: _rebuildM3u8(
           headerLines: headerLines,
@@ -616,12 +752,21 @@ class HlsAdCleaner {
         totalOriginalMs: totalOriginalMs,
         totalCleanedMs: totalOriginalMs,
         mediaBaseUri: baseUri,
+        detectedAds: const [],
+        rawM3u8: rawM3u8,
+        appliedOverrides: immutableOverrides,
       );
     }
 
-    // 汇总被剔除广告区间与保留块
+    // 防止极端手动覆写导致全部块被过滤无内容可播
+    if (effectiveAdIndices.length == blocks.length) {
+      effectiveAdIndices.clear();
+    }
+
+    // 汇总被剔除广告区间、全部候选片段（含独立预览 m3u8）与保留块
     final keptIndices = <int>{};
     final removedIntervals = <HlsAdInterval>[];
+    final detectedAds = <HlsDetectedAd>[];
     final keptUrls = <String>[];
     var cursorSec = 0.0;
 
@@ -631,7 +776,31 @@ class HlsAdCleaner {
       cursorSec += b.durationSec;
       final endMs = (cursorSec * 1000).round();
 
-      if (adBlockIndices.contains(i)) {
+      final isCandidate = candidateIndices.contains(i);
+      final isFilteredAd = effectiveAdIndices.contains(i);
+
+      if (isCandidate) {
+        final id = blockIds[i];
+        detectedAds.add(
+          HlsDetectedAd(
+            id: id,
+            index: detectedAds.length,
+            startMs: startMs,
+            endMs: endMs,
+            segmentCount: b.segments.length,
+            previewM3u8: _buildBlockPreviewM3u8(
+              headerLines: headerLines,
+              blocks: blocks,
+              blockIndex: i,
+              baseMediaSequence: baseMediaSequence,
+            ),
+            isAd: isFilteredAd,
+            isManualOverride: overrides.containsKey(id),
+          ),
+        );
+      }
+
+      if (isFilteredAd) {
         removedIntervals.add(
           HlsAdInterval(
             startMs: startMs,
@@ -664,6 +833,9 @@ class HlsAdCleaner {
       totalOriginalMs: totalOriginalMs,
       totalCleanedMs: math.max(0, totalOriginalMs - totalRemovedMs),
       mediaBaseUri: baseUri,
+      detectedAds: List<HlsDetectedAd>.unmodifiable(detectedAds),
+      rawM3u8: rawM3u8,
+      appliedOverrides: immutableOverrides,
     );
   }
 
@@ -717,12 +889,52 @@ class HlsAdCleaner {
     return rawPos;
   }
 
+  /// 生成仅包含单个候选广告块的独立 `.m3u8` 播放列表，供独立视频预览卡片直接播放
+  static String _buildBlockPreviewM3u8({
+    required List<String> headerLines,
+    required List<_HlsBlock> blocks,
+    required int blockIndex,
+    required int baseMediaSequence,
+  }) {
+    final previewHeaders = <String>[];
+    var hasTargetDuration = false;
+    for (final h in headerLines) {
+      if (h.startsWith('#EXT-X-MEDIA-SEQUENCE:') ||
+          h.startsWith('#EXT-X-PLAYLIST-TYPE:')) {
+        continue;
+      }
+      if (h.startsWith('#EXT-X-TARGETDURATION:')) {
+        hasTargetDuration = true;
+      }
+      previewHeaders.add(h);
+    }
+    if (!hasTargetDuration) {
+      var maxDur = 1;
+      for (final seg in blocks[blockIndex].segments) {
+        final ceilSec = seg.durationSec.ceil();
+        if (ceilSec > maxDur) maxDur = ceilSec;
+      }
+      previewHeaders.add('#EXT-X-TARGETDURATION:$maxDur');
+    }
+    previewHeaders.add('#EXT-X-MEDIA-SEQUENCE:0');
+
+    return _rebuildM3u8(
+      headerLines: previewHeaders,
+      blocks: blocks,
+      keptIndices: {blockIndex},
+      hasEndlist: true,
+      baseMediaSequence: baseMediaSequence,
+      previewMode: true,
+    );
+  }
+
   static String _rebuildM3u8({
     required List<String> headerLines,
     required List<_HlsBlock> blocks,
     required Set<int> keptIndices,
     required bool hasEndlist,
     required int baseMediaSequence,
+    bool previewMode = false,
   }) {
     final out = StringBuffer();
     if (headerLines.isEmpty || headerLines.first != '#EXTM3U') {
@@ -750,10 +962,11 @@ class HlsAdCleaner {
                 (prevBlock.dominantStemPrefix.isNotEmpty &&
                     prevBlock.dominantStemPrefix == block.dominantStemPrefix));
 
-        // 若两段保留块之间原本有显式不连续标记，且不属于同源连续正片续接，则保留不连续标记以防解码异常
+        // 1) 未跳过中间块但原流本身存在显式不连续标记（例如手动恢复了异编码片段），保留该标记防解码异常；
+        // 2) 跳过中间块后若不属于同源连续正片续接，也保留不连续标记。
         final needDiscontinuity =
-            (block.precededByExplicitDiscontinuity || hadSkippedBetween) &&
-            !resumesContinuousStream;
+            (!hadSkippedBetween && block.precededByExplicitDiscontinuity) ||
+            (hadSkippedBetween && !resumesContinuousStream);
         if (needDiscontinuity) {
           out.writeln('#EXT-X-DISCONTINUITY');
         }
@@ -762,12 +975,14 @@ class HlsAdCleaner {
       for (final seg in block.segments) {
         var effectiveKey = seg.activeKeyTag;
         // RFC 8216: AES-128 未显式声明 IV 时以原始 Media Sequence 作为 IV；
-        // 剔除前序广告后序号偏移，需为后续切片显式固化原始 IV 以防解密花屏。
+        // 剔除前序广告或生成独立预览清单后序号偏移，需为后续切片显式固化原始 IV 以防解密花屏。
         if (effectiveKey != null &&
             effectiveKey.contains('METHOD=AES-128') &&
             !effectiveKey.contains('IV=')) {
           final origSeq = baseMediaSequence + seg.originalIndex;
-          final newSeq = baseMediaSequence + emittedSegmentCount;
+          final newSeq = previewMode
+              ? emittedSegmentCount
+              : baseMediaSequence + emittedSegmentCount;
           if (newSeq != origSeq) {
             final ivHex = origSeq.toRadixString(16).padLeft(32, '0');
             effectiveKey = '$effectiveKey,IV=0x$ivHex';

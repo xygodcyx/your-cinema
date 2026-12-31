@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
+import '../models/ad_filter_models.dart';
 import '../models/chart_models.dart';
 import '../models/community_models.dart';
 import '../models/media_models.dart';
@@ -17,28 +18,50 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
 
   static const _dbName = 'your_cinema.db';
-  static const _dbVersion = 6;
+  static const _dbVersion = 7;
 
   Database? _db;
+  String? _testingDbPath;
+
+  @visibleForTesting
+  Future<void> useTestingDatabasePath(String path) async {
+    await _db?.close();
+    _db = null;
+    _testingDbPath = path;
+  }
+
+  @visibleForTesting
+  Future<void> closeForTesting() async {
+    await _db?.close();
+    _db = null;
+    _testingDbPath = null;
+  }
 
   Future<Database> get database async {
     final existing = _db;
     if (existing != null && existing.isOpen) return existing;
-    final String dbDir;
-    if (!kIsWeb && (Platform.isWindows || Platform.isLinux)) {
-      final supportDir = await getApplicationSupportDirectory();
-      await supportDir.create(recursive: true);
-      dbDir = supportDir.path;
+    final String dbPath;
+    if (_testingDbPath != null) {
+      dbPath = _testingDbPath!;
     } else {
-      dbDir = await getDatabasesPath();
+      final String dbDir;
+      if (!kIsWeb && (Platform.isWindows || Platform.isLinux)) {
+        final supportDir = await getApplicationSupportDirectory();
+        await supportDir.create(recursive: true);
+        dbDir = supportDir.path;
+      } else {
+        dbDir = await getDatabasesPath();
+      }
+      dbPath = p.join(dbDir, _dbName);
     }
-    final dbPath = p.join(dbDir, _dbName);
     _db = await openDatabase(
       dbPath,
       version: _dbVersion,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
-        await db.rawQuery('PRAGMA journal_mode = WAL');
+        if (dbPath != inMemoryDatabasePath) {
+          await db.rawQuery('PRAGMA journal_mode = WAL');
+        }
       },
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
@@ -209,6 +232,7 @@ class AppDatabase {
     await _createPlatformTables(db);
     await _createCommunityTables(db);
     await _createSeriesSubscriptionTable(db);
+    await _createHlsAdFilterTable(db);
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
@@ -234,6 +258,34 @@ class AppDatabase {
     if (oldVersion < 6) {
       await _createSeriesSubscriptionTable(db);
     }
+    if (oldVersion < 7) {
+      await _createHlsAdFilterTable(db);
+    }
+  }
+
+  Future<void> _createHlsAdFilterTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS hls_ad_filter_rules (
+        rule_key TEXT PRIMARY KEY,
+        video_key TEXT NOT NULL,
+        video_title TEXT NOT NULL DEFAULT '',
+        source_key TEXT NOT NULL,
+        source_name TEXT NOT NULL DEFAULT '',
+        play_from TEXT NOT NULL DEFAULT '',
+        episode_key TEXT NOT NULL DEFAULT '',
+        episode_title TEXT NOT NULL DEFAULT '',
+        media_url_key TEXT NOT NULL DEFAULT '',
+        overrides_json TEXT NOT NULL DEFAULT '{}',
+        segments_json TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_ad_rule_video_source ON hls_ad_filter_rules(video_key, source_key)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_ad_rule_media_url ON hls_ad_filter_rules(media_url_key)',
+    );
   }
 
   Future<void> _createSeriesSubscriptionTable(Database db) async {
@@ -1525,6 +1577,142 @@ class AppDatabase {
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+  }
+
+  Future<HlsAdFilterRule?> getHlsAdFilterRule(HlsAdRuleTarget target) async {
+    final db = await database;
+    final rk = target.ruleKey;
+    if (rk.isNotEmpty) {
+      final rows = await db.query(
+        'hls_ad_filter_rules',
+        where: 'rule_key = ?',
+        whereArgs: [rk],
+        limit: 1,
+      );
+      if (rows.isNotEmpty) {
+        return HlsAdFilterRule.fromMap(rows.first);
+      }
+    }
+    final urlKey = target.mediaUrlKey;
+    if (urlKey.isNotEmpty) {
+      final normSourceName = target.sourceName.trim().toLowerCase();
+      final rows = normSourceName.isNotEmpty
+          ? await db.query(
+              'hls_ad_filter_rules',
+              where:
+                  "media_url_key = ? AND (source_name = '' OR LOWER(source_name) = ?)",
+              whereArgs: [urlKey, normSourceName],
+              orderBy: 'updated_at DESC',
+              limit: 1,
+            )
+          : await db.query(
+              'hls_ad_filter_rules',
+              where: 'media_url_key = ?',
+              whereArgs: [urlKey],
+              orderBy: 'updated_at DESC',
+              limit: 1,
+            );
+      if (rows.isNotEmpty) {
+        return HlsAdFilterRule.fromMap(rows.first);
+      }
+    }
+    return null;
+  }
+
+  Future<Map<String, bool>> getHlsAdOverrides(HlsAdRuleTarget target) async {
+    final rule = await getHlsAdFilterRule(target);
+    return rule?.overrides ?? const {};
+  }
+
+  Future<void> saveHlsAdFilterRule({
+    required HlsAdRuleTarget target,
+    required Map<String, bool> overrides,
+    required List<HlsSavedAdSegment> segments,
+  }) async {
+    final db = await database;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final hasExplicitSource =
+        target.sourceName.trim().isNotEmpty || target.playFrom.trim().isNotEmpty;
+
+    var effectiveRuleKey = target.ruleKey;
+    var effectiveVideoKey = target.videoKey;
+    var effectiveVideoTitle = target.videoTitle;
+    var effectiveSourceKey = target.sourceKey;
+    var effectiveSourceName = target.sourceName;
+    var effectivePlayFrom = target.playFrom;
+    var effectiveEpisodeKey = target.episodeKey;
+    var effectiveEpisodeTitle = target.episodeTitle;
+
+    // 若本次调用缺少片源信息（如旧历史记录直连播放），但库里已有同 URL 的完整片源规则，则沿用该主键更新
+    if (!hasExplicitSource && target.mediaUrlKey.isNotEmpty) {
+      final existing = await db.query(
+        'hls_ad_filter_rules',
+        where: 'media_url_key = ?',
+        whereArgs: [target.mediaUrlKey],
+        orderBy: 'updated_at DESC',
+        limit: 1,
+      );
+      if (existing.isNotEmpty) {
+        final prev = HlsAdFilterRule.fromMap(existing.first);
+        effectiveRuleKey = prev.ruleKey;
+        effectiveVideoKey = prev.videoKey;
+        effectiveVideoTitle = prev.videoTitle.isNotEmpty
+            ? prev.videoTitle
+            : effectiveVideoTitle;
+        effectiveSourceKey = prev.sourceKey;
+        effectiveSourceName = prev.sourceName;
+        effectivePlayFrom = prev.playFrom;
+        effectiveEpisodeKey = prev.episodeKey;
+        effectiveEpisodeTitle = prev.episodeTitle.isNotEmpty
+            ? prev.episodeTitle
+            : effectiveEpisodeTitle;
+      }
+    }
+
+    if (effectiveRuleKey.isEmpty) return;
+
+    final rule = HlsAdFilterRule(
+      ruleKey: effectiveRuleKey,
+      videoKey: effectiveVideoKey,
+      videoTitle: effectiveVideoTitle,
+      sourceKey: effectiveSourceKey,
+      sourceName: effectiveSourceName,
+      playFrom: effectivePlayFrom,
+      episodeKey: effectiveEpisodeKey,
+      episodeTitle: effectiveEpisodeTitle,
+      mediaUrlKey: target.mediaUrlKey,
+      overrides: Map<String, bool>.unmodifiable(overrides),
+      segments: List<HlsSavedAdSegment>.unmodifiable(segments),
+      updatedAt: now,
+    );
+
+    await db.transaction((txn) async {
+      // 若之前以无片源回退键存过同 URL 规则，升级为完整片源主键并清理旧回退行
+      if (hasExplicitSource && target.mediaUrlKey.isNotEmpty) {
+        await txn.delete(
+          'hls_ad_filter_rules',
+          where: "media_url_key = ? AND source_name = '' AND play_from = '' AND rule_key != ?",
+          whereArgs: [target.mediaUrlKey, effectiveRuleKey],
+        );
+      }
+      await txn.insert(
+        'hls_ad_filter_rules',
+        rule.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    });
+  }
+
+  Future<void> deleteHlsAdFilterRule(HlsAdRuleTarget target) async {
+    final db = await database;
+    final rk = target.ruleKey;
+    if (rk.isNotEmpty) {
+      await db.delete(
+        'hls_ad_filter_rules',
+        where: 'rule_key = ?',
+        whereArgs: [rk],
+      );
+    }
   }
 
   Future<LibraryStats> getLibraryStats() async {
