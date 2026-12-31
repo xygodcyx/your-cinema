@@ -206,18 +206,18 @@ void main() {
               ..headers.contentType = ContentType.json
               ..write(
                 jsonEncode({
-                  'tag_name': 'v2.0.0',
-                  'name': 'Your Cinema v2.0.0',
-                  'body': '## 更新日志（v1.3.0 -> v2.0.0）\n\n'
+                  'tag_name': 'v99.0.0',
+                  'name': 'Your Cinema v99.0.0',
+                  'body': '## 更新日志（v1.3.0 -> v99.0.0）\n\n'
                       '- feat(update): 自动检测 GitHub 更新 (111aaaa)\n'
                       '- feat(platform-sync): 对接小程序想看 (222bbbb)\n'
-                      '\n完整提交对比: https://github.com/xygodcyx/your-cinema/compare/v1.3.0...v2.0.0',
+                      '\n完整提交对比: https://github.com/xygodcyx/your-cinema/compare/v1.3.0...v99.0.0',
                   'html_url':
-                      'https://github.com/xygodcyx/your-cinema/releases/tag/v2.0.0',
+                      'https://github.com/xygodcyx/your-cinema/releases/tag/v99.0.0',
                   'published_at': '2026-12-31T08:00:00Z',
                   'assets': [
                     {
-                      'name': 'your-cinema-v2.0.0-macos.dmg',
+                      'name': 'your-cinema-v99.0.0-macos.dmg',
                       'browser_download_url':
                           'http://127.0.0.1:${server.port}/dl/app.dmg',
                       'size': 30000000,
@@ -252,7 +252,7 @@ void main() {
       await tester.pump();
 
       expect(find.text('发现新版本'), findsOneWidget);
-      expect(find.text('v1.3.0 → v2.0.0'), findsOneWidget);
+      expect(find.text('v${svc.currentVersion} → v99.0.0'), findsOneWidget);
       expect(find.textContaining('自动检测 GitHub 更新'), findsOneWidget);
       expect(find.textContaining('对接小程序想看'), findsOneWidget);
       expect(find.text('忽略此版'), findsOneWidget);
@@ -273,15 +273,15 @@ void main() {
               ..headers.contentType = ContentType.json
               ..write(
                 jsonEncode({
-                  'tag_name': 'v2.0.0',
-                  'name': 'Your Cinema v2.0.0',
+                  'tag_name': 'v99.0.0',
+                  'name': 'Your Cinema v99.0.0',
                   'body': '- feat: test',
                   'html_url':
-                      'https://github.com/xygodcyx/your-cinema/releases/tag/v2.0.0',
+                      'https://github.com/xygodcyx/your-cinema/releases/tag/v99.0.0',
                   'published_at': '2026-12-31T08:00:00Z',
                   'assets': [
                     {
-                      'name': 'your-cinema-v2.0.0-macos.dmg',
+                      'name': 'your-cinema-v99.0.0-macos.dmg',
                       'browser_download_url':
                           'http://127.0.0.1:${server.port}/dl/app.dmg',
                       'size': 30000000,
