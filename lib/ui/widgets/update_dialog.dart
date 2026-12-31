@@ -5,7 +5,7 @@ import '../../core/platform/native_bridge.dart';
 import '../../services/app_update_service.dart';
 import 'loading_progress_bar.dart';
 
-/// GitHub Release 更新提示弹窗：展示来自 GitHub Release 的提交日志并支持端内下载安装
+/// 更新提示弹窗：支持 Shorebird 热更新重启生效与 GitHub Release 整包下载安装
 class UpdateDialog extends StatelessWidget {
   const UpdateDialog({
     super.key,
@@ -62,6 +62,10 @@ class UpdateDialog extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
 
+    if (svc.hasHotPatchReady && !svc.hasUpdate) {
+      return _buildHotPatchDialog(context, svc, cs, tt);
+    }
+
     if (rel == null) {
       return const SizedBox.shrink();
     }
@@ -74,7 +78,7 @@ class UpdateDialog extends StatelessWidget {
         : (svc.downloadedBytes > 0 ? _formatBytes(svc.downloadedBytes) : null);
 
     return PopScope(
-      canPop: !svc.downloading,
+      canPop: !svc.downloading && !svc.restarting,
       child: AlertDialog(
         titlePadding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
         contentPadding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
@@ -168,7 +172,7 @@ class UpdateDialog extends StatelessWidget {
                 ),
               ]
             : [
-                if (allowIgnore)
+                if (allowIgnore && !svc.restarting)
                   TextButton(
                     onPressed: () async {
                       await svc.ignoreVersion(rel.version);
@@ -176,33 +180,118 @@ class UpdateDialog extends StatelessWidget {
                     },
                     child: const Text('忽略此版'),
                   ),
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('稍后'),
-                ),
-                if (svc.errorMessage.isNotEmpty && !svc.waitingInstallPermission)
+                if (!svc.restarting)
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('稍后'),
+                  ),
+                if (svc.errorMessage.isNotEmpty &&
+                    !svc.waitingInstallPermission &&
+                    !svc.restarting)
                   OutlinedButton(
                     onPressed: () => NativeBridge.openUrl(rel.htmlUrl),
                     child: const Text('发布页'),
                   ),
                 FilledButton(
-                  onPressed: () async {
-                    final res = await svc.downloadAndInstall();
-                    if (res.ok &&
-                        res.status != 'restarting' &&
-                        context.mounted) {
-                      Navigator.of(context).pop();
-                    }
-                  },
+                  onPressed: svc.restarting
+                      ? null
+                      : () async {
+                          final res = await svc.downloadAndInstall();
+                          if (res.ok &&
+                              res.status != 'restarting' &&
+                              context.mounted) {
+                            Navigator.of(context).pop();
+                          }
+                        },
                   child: Text(
                     svc.restarting
-                        ? '重启更新中'
+                        ? '正在重启'
                         : (hasReady
                             ? (svc.waitingInstallPermission ? '继续安装' : '立即安装')
                             : (asset != null ? '立即更新' : '前往下载')),
                   ),
                 ),
               ],
+      ),
+    );
+  }
+
+  Widget _buildHotPatchDialog(
+    BuildContext context,
+    AppUpdateService svc,
+    ColorScheme cs,
+    TextTheme tt,
+  ) {
+    final badgeText = svc.nextPatchNumber != null
+        ? 'v${svc.currentVersion} · 补丁 #${svc.nextPatchNumber}'
+        : 'v${svc.currentVersion}';
+
+    return PopScope(
+      canPop: !svc.restarting,
+      child: AlertDialog(
+        titlePadding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
+        contentPadding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+        actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              '热更新已就绪',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: cs.primaryContainer,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                badgeText,
+                style: tt.labelMedium?.copyWith(
+                  color: cs.onPrimaryContainer,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 320,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '重启后生效',
+                style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+              ),
+              if (svc.errorMessage.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  svc.errorMessage,
+                  style: tt.bodySmall?.copyWith(color: cs.error),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          if (!svc.restarting)
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('稍后'),
+            ),
+          FilledButton(
+            onPressed: svc.restarting
+                ? null
+                : () async {
+                    await svc.restartToApplyHotPatch();
+                  },
+            child: Text(svc.restarting ? '正在重启' : '立即重启'),
+          ),
+        ],
       ),
     );
   }
@@ -221,7 +310,10 @@ class _ReleaseNotesBody extends StatelessWidget {
         .split('\n')
         .map((l) => l.trim())
         .where((l) => l.isNotEmpty)
-        .where((l) => !l.startsWith('完整提交对比:') && !l.startsWith('**Full Changelog**'))
+        .where(
+          (l) =>
+              !l.startsWith('完整提交对比:') && !l.startsWith('**Full Changelog**'),
+        )
         .toList();
 
     if (lines.isEmpty) {

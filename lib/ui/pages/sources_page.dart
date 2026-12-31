@@ -598,7 +598,7 @@ class _SourcesPageState extends State<SourcesPage> {
                       clipBehavior: Clip.none,
                       children: [
                         const Icon(Icons.system_update_rounded, size: 18),
-                        if (updateSvc.hasUpdate)
+                        if (updateSvc.hasAnyUpdate)
                           Positioned(
                             right: -2,
                             top: -2,
@@ -618,11 +618,15 @@ class _SourcesPageState extends State<SourcesPage> {
                       style: TextStyle(fontWeight: FontWeight.w600),
                     ),
                     subtitle: Text(
-                      updateSvc.hasUpdate
-                          ? '新版本 ${updateSvc.latestRelease!.tagName}'
-                          : 'v${updateSvc.currentVersion}',
+                      updateSvc.downloadingHotPatch
+                          ? '正在下载热更新'
+                          : updateSvc.hasHotPatchReady && !updateSvc.hasUpdate
+                              ? '热更新已就绪，点击重启'
+                              : updateSvc.hasUpdate
+                                  ? '新版本 ${updateSvc.latestRelease!.tagName}'
+                                  : 'v${updateSvc.displayVersion}',
                       style: tt.labelSmall?.copyWith(
-                        color: updateSvc.hasUpdate
+                        color: updateSvc.hasAnyUpdate
                             ? cs.primary
                             : cs.onSurfaceVariant,
                       ),
@@ -637,23 +641,29 @@ class _SourcesPageState extends State<SourcesPage> {
                     onTap: updateSvc.checking
                         ? null
                         : () async {
-                            final res = await updateSvc.checkForUpdates(
-                              silent: false,
-                            );
-                            if (!context.mounted) return;
-                            if (res.error != null) {
-                              AppSnackBar.show(context, res.error!);
-                              return;
-                            }
-                            if (res.hasUpdate) {
+                            if (updateSvc.hasHotPatchReady &&
+                                !updateSvc.hasUpdate) {
                               await UpdateDialog.show(
                                 context,
                                 allowIgnore: false,
                               );
+                              return;
+                            }
+                            final res = await updateSvc.checkForUpdates(
+                              silent: false,
+                            );
+                            if (!context.mounted) return;
+                            if (res.hasUpdate || res.restartRequired) {
+                              await UpdateDialog.show(
+                                context,
+                                allowIgnore: false,
+                              );
+                            } else if (res.error != null) {
+                              AppSnackBar.show(context, res.error!);
                             } else {
                               AppSnackBar.show(
                                 context,
-                                '已是最新版本 v${updateSvc.currentVersion}',
+                                '已是最新版本 v${updateSvc.displayVersion}',
                               );
                             }
                           },

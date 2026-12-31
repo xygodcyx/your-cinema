@@ -1,0 +1,7 @@
+# Shorebird Code Push 配置（Android / macOS / Windows 三端热更新）
+# 首次启用请在本机执行：
+#   shorebird login
+#   shorebird init --force
+# 将生成的 app_id 提交到仓库，并在 GitHub Secrets 配置 SHOREBIRD_TOKEN
+app_id: REPLACE_WITH_SHOREBIRD_APP_ID
+auto_update: false

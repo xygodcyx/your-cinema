@@ -1,14 +1,67 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shorebird_code_push/shorebird_code_push.dart';
+import 'package:your_cinema/core/platform/native_bridge.dart';
 import 'package:your_cinema/services/app_update_service.dart';
 import 'package:your_cinema/ui/widgets/update_dialog.dart';
 
 class _RealHttpOverrides extends HttpOverrides {}
+
+class _FakeShorebirdUpdater implements ShorebirdUpdater {
+  _FakeShorebirdUpdater({
+    this.available = true,
+    this.currentPatch,
+    this.nextPatch,
+    this.statusToReturn = UpdateStatus.upToDate,
+    this.patchAfterUpdate,
+    this.throwOnUpdate = false,
+  });
+
+  final bool available;
+  Patch? currentPatch;
+  Patch? nextPatch;
+  UpdateStatus statusToReturn;
+  Patch? patchAfterUpdate;
+  bool throwOnUpdate;
+  int checkCalls = 0;
+  int updateCalls = 0;
+
+  @override
+  bool get isAvailable => available;
+
+  @override
+  Future<Patch?> readCurrentPatch() async => currentPatch;
+
+  @override
+  Future<Patch?> readNextPatch() async => nextPatch;
+
+  @override
+  Future<UpdateStatus> checkForUpdate({UpdateTrack? track}) async {
+    checkCalls++;
+    return statusToReturn;
+  }
+
+  @override
+  Future<void> update({UpdateTrack? track}) async {
+    updateCalls++;
+    if (throwOnUpdate) {
+      throw const UpdateException(
+        reason: UpdateFailureReason.downloadFailed,
+        message: 'network error',
+      );
+    }
+    if (patchAfterUpdate != null) {
+      nextPatch = patchAfterUpdate;
+      statusToReturn = UpdateStatus.restartRequired;
+    }
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -40,7 +93,7 @@ void main() {
       expect(parsed.length, 2);
     });
 
-    test('根据平台与 Android ABI 自动挑选最匹配的安装包', () {
+    test('根据平台与 Android ABI 自动挑选最匹配的安装包（macOS 优先 .zip 并兼容 .dmg）', () {
       const assets = [
         ReleaseAsset(
           name: 'your-cinema-v1.4.0-android-arm64-v8a.apk',
@@ -100,12 +153,188 @@ void main() {
       );
       expect(
         AppReleaseInfo.selectBestAsset(assets, platformName: 'macos')?.name,
+        'your-cinema-v1.4.0-macos.zip',
+      );
+      expect(
+        AppReleaseInfo.selectBestAsset(
+          const [
+            ReleaseAsset(
+              name: 'your-cinema-v1.4.0-macos.dmg',
+              downloadUrl: 'https://example/app.dmg',
+              size: 40000000,
+            ),
+          ],
+          platformName: 'macos',
+        )?.name,
         'your-cinema-v1.4.0-macos.dmg',
       );
       expect(
         AppReleaseInfo.selectBestAsset(assets, platformName: 'windows')?.name,
         'your-cinema-v1.4.0-windows-x64.zip',
       );
+    });
+  });
+
+  group('Windows 自更新 PowerShell UTF-16LE 编码与防闪退脚本', () {
+    test('encodePowerShellCommand 精确编码含中文路径的 UTF-16LE Base64', () {
+      const sample = r"$appDir = 'C:\Users\张三\桌面\Your Cinema [测试]'";
+      final b64 = NativeBridge.encodePowerShellCommand(sample);
+      final raw = base64Decode(b64);
+      final data = ByteData.sublistView(raw);
+      final decodedUnits = <int>[
+        for (var i = 0; i < raw.length; i += 2) data.getUint16(i, Endian.little),
+      ];
+      expect(String.fromCharCodes(decodedUnits), sample);
+    });
+
+    test('buildWindowsUpdateScript 包含就绪握手、LiteralPath、文件锁重试与失败回拉', () {
+      final script = NativeBridge.buildWindowsUpdateScript(
+        parentPid: 12345,
+        zipPath: r"C:\Users\张三\AppData\Local\Temp\your's.zip",
+        appDir: r'D:\软件\Your Cinema [v1]',
+        exePath: r'D:\软件\Your Cinema [v1]\your_cinema.exe',
+        readyFlagPath: r'C:\Users\张三\AppData\Local\Temp\ready.flag',
+        logPath: r'C:\Users\张三\AppData\Local\Temp\update.log',
+      );
+
+      expect(script, contains('your\'\'s.zip'));
+      expect(script, contains('WriteAllText(\$readyFlag'));
+      expect(script, contains('ZipFile]::ExtractToDirectory'));
+      expect(script, contains('-LiteralPath'));
+      expect(script, contains('Start-Process -FilePath \$exePath -WorkingDirectory \$appDir'));
+      expect(script, contains('WScript.Shell'));
+    });
+  });
+
+  group('Shorebird 真热更新与重启流转', () {
+    test('检测到补丁后自动下载、更新 displayVersion 并通知重启生效（且对同补丁去重）', () async {
+      SharedPreferences.setMockInitialValues({});
+      final fake = _FakeShorebirdUpdater(
+        available: true,
+        currentPatch: const Patch(number: 1),
+        nextPatch: const Patch(number: 1),
+        statusToReturn: UpdateStatus.outdated,
+        patchAfterUpdate: const Patch(number: 2),
+      );
+
+      final svc = AppUpdateService(
+        shorebirdUpdater: fake,
+        autoCheckCooldown: const Duration(hours: 6),
+        hotPatchCooldown: Duration.zero,
+      );
+      addTearDown(svc.dispose);
+
+      await svc.init(scheduleStartupCheck: false);
+      expect(svc.hotUpdateSupported, isTrue);
+      expect(svc.currentPatchNumber, 1);
+      expect(svc.displayVersion, contains('补丁 #1'));
+      expect(svc.hasHotPatchReady, isFalse);
+
+      final readyEvents = <int?>[];
+      final sub = svc.hotPatchReadyStream.listen(readyEvents.add);
+      addTearDown(sub.cancel);
+
+      final res = await svc.checkHotPatch(silent: true, autoDownload: true);
+      expect(res.restartRequired, isTrue);
+      expect(res.status, UpdateStatus.restartRequired);
+      expect(fake.updateCalls, 1);
+      expect(svc.hasHotPatchReady, isTrue);
+      expect(svc.hasAnyUpdate, isTrue);
+      expect(svc.nextPatchNumber, 2);
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(readyEvents, [2]);
+
+      // 再次检测同补丁不重复推送通知
+      await svc.checkHotPatch(silent: true, autoDownload: true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(readyEvents, [2]);
+    });
+
+    test('GitHub Release 接口不可达时，已就绪的 Shorebird 热更新仍正常返回', () async {
+      SharedPreferences.setMockInitialValues({});
+      final fake = _FakeShorebirdUpdater(
+        available: true,
+        currentPatch: null,
+        nextPatch: null,
+        statusToReturn: UpdateStatus.outdated,
+        patchAfterUpdate: const Patch(number: 3),
+      );
+
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((req) async {
+          req.response.statusCode = 500;
+          await req.response.close();
+        });
+
+        final svc = AppUpdateService(
+          shorebirdUpdater: fake,
+          apiBaseUrl: 'http://127.0.0.1:${server.port}',
+        );
+        addTearDown(svc.dispose);
+        await svc.init(scheduleStartupCheck: false);
+
+        final res = await svc.checkForUpdates(silent: false);
+        expect(res.restartRequired, isTrue);
+        expect(res.error, isNull);
+        expect(svc.hasHotPatchReady, isTrue);
+        expect(svc.nextPatchNumber, 3);
+      }, _RealHttpOverrides());
+    });
+
+    testWidgets('热更新就绪时 UpdateDialog 展示热更新重启界面而非整包安装按钮', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final fake = _FakeShorebirdUpdater(
+        available: true,
+        currentPatch: const Patch(number: 1),
+        nextPatch: const Patch(number: 2),
+        statusToReturn: UpdateStatus.restartRequired,
+      );
+
+      final svc = AppUpdateService(shorebirdUpdater: fake);
+      await tester.runAsync(() => svc.init(scheduleStartupCheck: false));
+      addTearDown(svc.dispose);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: svc,
+          child: const MaterialApp(
+            home: Scaffold(
+              body: UpdateDialog(allowIgnore: false),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('热更新已就绪'), findsOneWidget);
+      expect(find.textContaining('补丁 #2'), findsOneWidget);
+      expect(find.text('立即重启'), findsOneWidget);
+      expect(find.text('立即更新'), findsNothing);
+    });
+
+    test('热更新补丁下载异常时手动检测返回清晰错误且静默检测不打扰', () async {
+      SharedPreferences.setMockInitialValues({});
+      final fake = _FakeShorebirdUpdater(
+        available: true,
+        statusToReturn: UpdateStatus.outdated,
+        throwOnUpdate: true,
+      );
+      final svc = AppUpdateService(shorebirdUpdater: fake);
+      addTearDown(svc.dispose);
+      await svc.init(scheduleStartupCheck: false);
+
+      final silentRes = await svc.checkHotPatch(silent: true);
+      expect(silentRes.restartRequired, isFalse);
+      expect(silentRes.error, isNull);
+      expect(svc.errorMessage, isEmpty);
+
+      final manualRes = await svc.checkHotPatch(silent: false);
+      expect(manualRes.restartRequired, isFalse);
+      expect(manualRes.error, isNotNull);
+      expect(svc.errorMessage, isNotEmpty);
     });
   });
 
@@ -140,9 +369,9 @@ void main() {
                       'size': 25000000,
                     },
                     {
-                      'name': 'your-cinema-v9.9.0-macos.dmg',
+                      'name': 'your-cinema-v9.9.0-macos.zip',
                       'browser_download_url':
-                          'http://127.0.0.1:${server.port}/dl/app.dmg',
+                          'http://127.0.0.1:${server.port}/dl/app.zip',
                       'size': 32000000,
                     },
                   ],
@@ -217,9 +446,9 @@ void main() {
                   'published_at': '2026-12-31T08:00:00Z',
                   'assets': [
                     {
-                      'name': 'your-cinema-v99.0.0-macos.dmg',
+                      'name': 'your-cinema-v99.0.0-macos.zip',
                       'browser_download_url':
-                          'http://127.0.0.1:${server.port}/dl/app.dmg',
+                          'http://127.0.0.1:${server.port}/dl/app.zip',
                       'size': 30000000,
                     },
                   ],
@@ -281,9 +510,9 @@ void main() {
                   'published_at': '2026-12-31T08:00:00Z',
                   'assets': [
                     {
-                      'name': 'your-cinema-v99.0.0-macos.dmg',
+                      'name': 'your-cinema-v99.0.0-macos.zip',
                       'browser_download_url':
-                          'http://127.0.0.1:${server.port}/dl/app.dmg',
+                          'http://127.0.0.1:${server.port}/dl/app.zip',
                       'size': 30000000,
                     },
                   ],

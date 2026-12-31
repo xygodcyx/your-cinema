@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shorebird_code_push/shorebird_code_push.dart';
 
 import '../core/app_version.dart';
 import '../core/platform/native_bridge.dart';
@@ -145,13 +146,14 @@ class AppReleaseInfo {
     }
 
     if (lowerPlatform == 'macos') {
-      return findWhere((n) => n.endsWith('.dmg')) ??
-          findWhere((n) => n.contains('macos') && n.endsWith('.zip'));
+      // 端内自动更新优先选择 .zip（静默 ditto 解压，不挂 DMG、不弹 Finder 窗口），无 .zip 时兜底 .dmg
+      return findWhere((n) => n.contains('macos') && n.endsWith('.zip')) ??
+          findWhere((n) => n.endsWith('.dmg'));
     }
 
     if (lowerPlatform == 'windows') {
-      return findWhere((n) => n.contains('windows') && n.endsWith('.exe')) ??
-          findWhere((n) => n.contains('windows') && n.endsWith('.zip')) ??
+      return findWhere((n) => n.contains('windows') && n.endsWith('.zip')) ??
+          findWhere((n) => n.contains('windows') && n.endsWith('.exe')) ??
           findWhere((n) => n.endsWith('.msix'));
     }
 
@@ -200,16 +202,19 @@ class AppReleaseInfo {
   }
 }
 
-/// 基于 GitHub Releases 的应用自动更新服务：
-/// - 启动与切回前台时按冷却周期自动检查 GitHub 最新 Release；
-/// - 完整拉取并展示 GitHub Release 日志（两次 Release 之间的全部 commit）；
-/// - 端内实时进度下载对应平台/架构安装包，自动校验 SHA-256 并拉起安装。
+/// 双轨应用更新服务：
+/// 1. Shorebird Code Push 真热更新（Android / macOS / Windows）：
+///    日常 Dart 代码与资源变动后台静默下发增量补丁，免重装、重启即生效；
+/// 2. GitHub Releases 整包更新兜底：
+///    仅在原生代码或引擎大版本升级时拉取对应平台安装包并静默覆盖重启。
 class AppUpdateService extends ChangeNotifier {
   AppUpdateService({
     Dio? dio,
+    ShorebirdUpdater? shorebirdUpdater,
     this.owner = kGithubOwner,
     this.repo = kGithubRepo,
     this.autoCheckCooldown = const Duration(hours: 6),
+    this.hotPatchCooldown = const Duration(minutes: 15),
     this.platformOverride,
     String? apiBaseUrl,
   })  : _ownsDio = dio == null,
@@ -220,6 +225,8 @@ class AppUpdateService extends ChangeNotifier {
                 receiveTimeout: const Duration(seconds: 25),
               ),
             ),
+        _shorebirdUpdater =
+            shorebirdUpdater ?? (kReleaseMode ? ShorebirdUpdater() : null),
         _apiBaseUrl = (apiBaseUrl ?? 'https://api.github.com')
             .replaceAll(RegExp(r'/+$'), '');
 
@@ -228,14 +235,18 @@ class AppUpdateService extends ChangeNotifier {
 
   final bool _ownsDio;
   final Dio _dio;
+  final ShorebirdUpdater? _shorebirdUpdater;
   final String owner;
   final String repo;
   final Duration autoCheckCooldown;
+  final Duration hotPatchCooldown;
   final String? platformOverride;
   final String _apiBaseUrl;
 
   final StreamController<AppReleaseInfo> _autoPromptController =
       StreamController<AppReleaseInfo>.broadcast();
+  final StreamController<int?> _hotPatchReadyController =
+      StreamController<int?>.broadcast();
 
   String _currentVersion = kCompiledAppVersion.trim().isNotEmpty
       ? kCompiledAppVersion.trim()
@@ -243,7 +254,16 @@ class AppUpdateService extends ChangeNotifier {
   List<String> _deviceAbis = const [];
   String _ignoredVersion = '';
   int _lastAutoCheckMs = 0;
+  int _lastHotPatchCheckMs = 0;
   String _promptedVersionThisSession = '';
+  int? _notifiedHotPatchNumber;
+  bool _notifiedHotPatchRollback = false;
+
+  int? _currentPatchNumber;
+  int? _nextPatchNumber;
+  bool _checkingHotPatch = false;
+  bool _downloadingHotPatch = false;
+  bool _patchRestartRequired = false;
 
   AppReleaseInfo? _latestRelease;
   bool _checking = false;
@@ -257,13 +277,25 @@ class AppUpdateService extends ChangeNotifier {
   bool _restarting = false;
   String _errorMessage = '';
 
+  Timer? _startupHotPatchTimer;
   Timer? _startupTimer;
   CancelToken? _downloadCancelToken;
 
   String get currentVersion => _currentVersion;
+  String get displayVersion => _currentPatchNumber != null
+      ? '$_currentVersion · 补丁 #$_currentPatchNumber'
+      : _currentVersion;
   List<String> get deviceAbis => _deviceAbis;
   AppReleaseInfo? get latestRelease => _latestRelease;
-  bool get checking => _checking;
+
+  bool get hotUpdateSupported => _shorebirdUpdater?.isAvailable ?? false;
+  int? get currentPatchNumber => _currentPatchNumber;
+  int? get nextPatchNumber => _nextPatchNumber;
+  bool get checkingHotPatch => _checkingHotPatch;
+  bool get downloadingHotPatch => _downloadingHotPatch;
+  bool get hasHotPatchReady => _patchRestartRequired;
+
+  bool get checking => _checking || _checkingHotPatch || _downloadingHotPatch;
   bool get downloading => _downloading;
   double get downloadProgress => _downloadProgress;
   int get downloadedBytes => _downloadedBytes;
@@ -271,14 +303,18 @@ class AppUpdateService extends ChangeNotifier {
   bool get waitingInstallPermission => _waitingInstallPermission;
   bool get restarting => _restarting;
   String get errorMessage => _errorMessage;
+
   Stream<AppReleaseInfo> get autoUpdateAvailable =>
       _autoPromptController.stream;
+  Stream<int?> get hotPatchReadyStream => _hotPatchReadyController.stream;
 
   bool get hasUpdate {
     final rel = _latestRelease;
     if (rel == null) return false;
     return AppReleaseInfo.compareSemVer(rel.version, _currentVersion) > 0;
   }
+
+  bool get hasAnyUpdate => hasUpdate || _patchRestartRequired;
 
   bool get hasReadyInstaller {
     final rel = _latestRelease;
@@ -318,6 +354,13 @@ class AppUpdateService extends ChangeNotifier {
       _deviceAbis = info.abis;
     } catch (_) {}
 
+    if (hotUpdateSupported) {
+      await _refreshPatchNumbers();
+      if (_currentPatchNumber != _nextPatchNumber) {
+        _patchRestartRequired = true;
+      }
+    }
+
     try {
       final prefs = await SharedPreferences.getInstance();
       _ignoredVersion = prefs.getString(_prefIgnoredVersionKey) ?? '';
@@ -327,6 +370,12 @@ class AppUpdateService extends ChangeNotifier {
     notifyListeners();
 
     if (scheduleStartupCheck) {
+      if (hotUpdateSupported) {
+        _startupHotPatchTimer?.cancel();
+        _startupHotPatchTimer = Timer(const Duration(seconds: 2), () {
+          unawaited(checkHotPatch(silent: true, autoDownload: true));
+        });
+      }
       _startupTimer?.cancel();
       _startupTimer = Timer(const Duration(seconds: 4), () {
         unawaited(checkAutoIfDue());
@@ -334,58 +383,256 @@ class AppUpdateService extends ChangeNotifier {
     }
   }
 
-  /// 应用启动或切回前台时静默按冷却间隔检查更新
-  Future<void> checkAutoIfDue() async {
-    if (_checking || _downloading) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (now - _lastAutoCheckMs < autoCheckCooldown.inMilliseconds) return;
-    await checkForUpdates(silent: true);
+  Future<void> _refreshPatchNumbers() async {
+    final updater = _shorebirdUpdater;
+    if (updater == null || !updater.isAvailable) return;
+    try {
+      final current = await updater.readCurrentPatch();
+      final next = await updater.readNextPatch();
+      _currentPatchNumber = current?.number;
+      _nextPatchNumber = next?.number;
+    } catch (_) {}
   }
 
-  Future<({bool hasUpdate, AppReleaseInfo? release, String? error})>
-      checkForUpdates({bool silent = false}) async {
+  void _emitHotPatchReadyIfNeeded() {
+    if (!_patchRestartRequired || _hotPatchReadyController.isClosed) return;
+    final nextNum = _nextPatchNumber;
+    if (nextNum != null) {
+      if (_notifiedHotPatchNumber == nextNum) return;
+      _notifiedHotPatchNumber = nextNum;
+      _hotPatchReadyController.add(nextNum);
+    } else {
+      if (_notifiedHotPatchRollback) return;
+      _notifiedHotPatchRollback = true;
+      _hotPatchReadyController.add(null);
+    }
+  }
+
+  /// 检查并自动静默下载 Shorebird 热更新补丁
+  Future<({UpdateStatus status, bool restartRequired, String? error})>
+      checkHotPatch({
+    bool silent = true,
+    bool autoDownload = true,
+  }) async {
+    final updater = _shorebirdUpdater;
+    if (updater == null || !updater.isAvailable) {
+      return (
+        status: UpdateStatus.unavailable,
+        restartRequired: false,
+        error: null,
+      );
+    }
+    if (_checkingHotPatch || _downloadingHotPatch) {
+      return (
+        status: _patchRestartRequired
+            ? UpdateStatus.restartRequired
+            : UpdateStatus.upToDate,
+        restartRequired: _patchRestartRequired,
+        error: null,
+      );
+    }
+
+    _checkingHotPatch = true;
+    _lastHotPatchCheckMs = DateTime.now().millisecondsSinceEpoch;
+    if (!silent) _errorMessage = '';
+    notifyListeners();
+
+    try {
+      final status = await updater.checkForUpdate();
+      if (status == UpdateStatus.restartRequired) {
+        await _refreshPatchNumbers();
+        _patchRestartRequired = true;
+        _checkingHotPatch = false;
+        notifyListeners();
+        _emitHotPatchReadyIfNeeded();
+        return (
+          status: UpdateStatus.restartRequired,
+          restartRequired: true,
+          error: null,
+        );
+      }
+
+      if (status == UpdateStatus.outdated && autoDownload) {
+        _checkingHotPatch = false;
+        _downloadingHotPatch = true;
+        notifyListeners();
+        try {
+          await updater.update();
+          await _refreshPatchNumbers();
+          final ready = _currentPatchNumber != _nextPatchNumber;
+          _patchRestartRequired = ready;
+          _downloadingHotPatch = false;
+          notifyListeners();
+          if (ready) {
+            _emitHotPatchReadyIfNeeded();
+          }
+          return (
+            status: ready ? UpdateStatus.restartRequired : UpdateStatus.upToDate,
+            restartRequired: ready,
+            error: null,
+          );
+        } on UpdateException catch (_) {
+          final msg = '热更新拉取失败，请稍后重试';
+          if (!silent) _errorMessage = msg;
+          return (
+            status: UpdateStatus.outdated,
+            restartRequired: false,
+            error: silent ? null : msg,
+          );
+        } finally {
+          _downloadingHotPatch = false;
+          notifyListeners();
+        }
+      }
+
+      if (status == UpdateStatus.upToDate) {
+        await _refreshPatchNumbers();
+        _patchRestartRequired = _currentPatchNumber != _nextPatchNumber;
+      }
+
+      return (
+        status: status,
+        restartRequired: _patchRestartRequired,
+        error: null,
+      );
+    } catch (_) {
+      final msg = '热更新检查失败，请稍后重试';
+      if (!silent) _errorMessage = msg;
+      return (
+        status: UpdateStatus.unavailable,
+        restartRequired: _patchRestartRequired,
+        error: silent ? null : msg,
+      );
+    } finally {
+      _checkingHotPatch = false;
+      notifyListeners();
+    }
+  }
+
+  /// 应用启动或切回前台时静默按冷却间隔检查热更新与整包更新
+  Future<void> checkAutoIfDue() async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (hotUpdateSupported &&
+        !_checkingHotPatch &&
+        !_downloadingHotPatch &&
+        now - _lastHotPatchCheckMs >= hotPatchCooldown.inMilliseconds) {
+      unawaited(checkHotPatch(silent: true, autoDownload: true));
+    }
+
+    if (_checking || _downloading) return;
+    if (now - _lastAutoCheckMs < autoCheckCooldown.inMilliseconds) return;
+    await checkForUpdates(silent: true, includeHotPatch: false);
+  }
+
+  Future<
+      ({
+        bool hasUpdate,
+        bool restartRequired,
+        AppReleaseInfo? release,
+        String? error,
+      })> checkForUpdates({
+    bool silent = false,
+    bool includeHotPatch = true,
+  }) async {
     if (_checking) {
-      return (hasUpdate: hasUpdate, release: _latestRelease, error: null);
+      return (
+        hasUpdate: hasUpdate,
+        restartRequired: _patchRestartRequired,
+        release: _latestRelease,
+        error: null,
+      );
     }
     _checking = true;
     if (!silent) _errorMessage = '';
     notifyListeners();
 
+    var hotPatchReady = _patchRestartRequired;
+    String? hotPatchError;
+
     try {
-      final release = await _fetchLatestRelease();
-      final now = DateTime.now().millisecondsSinceEpoch;
-      if (silent) {
-        _lastAutoCheckMs = now;
-        try {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setInt(_prefLastAutoCheckKey, now);
-        } catch (_) {}
+      if (includeHotPatch && hotUpdateSupported) {
+        final hotRes = await checkHotPatch(silent: silent, autoDownload: true);
+        hotPatchReady = hotRes.restartRequired;
+        hotPatchError = hotRes.error;
       }
 
-      if (release != null) {
-        _latestRelease = release;
-        final newer =
-            AppReleaseInfo.compareSemVer(release.version, _currentVersion) > 0;
-        if (newer &&
-            silent &&
-            _ignoredVersion != release.version &&
-            _promptedVersionThisSession != release.version) {
-          _promptedVersionThisSession = release.version;
-          if (!_autoPromptController.isClosed) {
-            _autoPromptController.add(release);
-          }
+      try {
+        final release = await _fetchLatestRelease();
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (silent) {
+          _lastAutoCheckMs = now;
+          try {
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setInt(_prefLastAutoCheckKey, now);
+          } catch (_) {}
         }
-        return (hasUpdate: newer, release: release, error: null);
+
+        if (release != null) {
+          _latestRelease = release;
+          final newer =
+              AppReleaseInfo.compareSemVer(release.version, _currentVersion) >
+                  0;
+          if (newer &&
+              silent &&
+              _ignoredVersion != release.version &&
+              _promptedVersionThisSession != release.version) {
+            _promptedVersionThisSession = release.version;
+            if (!_autoPromptController.isClosed) {
+              _autoPromptController.add(release);
+            }
+          }
+          return (
+            hasUpdate: newer,
+            restartRequired: hotPatchReady,
+            release: release,
+            error: null,
+          );
+        }
+        return (
+          hasUpdate: false,
+          restartRequired: hotPatchReady,
+          release: null,
+          error: hotPatchReady ? null : hotPatchError,
+        );
+      } catch (_) {
+        // 若热更新已就绪，不让 GitHub 偶发网络波动掩盖热更新结果
+        if (hotPatchReady) {
+          return (
+            hasUpdate: hasUpdate,
+            restartRequired: true,
+            release: _latestRelease,
+            error: null,
+          );
+        }
+        final msg = hotPatchError ?? '检测更新失败，请稍后重试';
+        if (!silent) _errorMessage = msg;
+        return (
+          hasUpdate: false,
+          restartRequired: false,
+          release: _latestRelease,
+          error: msg,
+        );
       }
-      return (hasUpdate: false, release: null, error: null);
-    } catch (_) {
-      final msg = '检测更新失败，请稍后重试';
-      if (!silent) _errorMessage = msg;
-      return (hasUpdate: false, release: _latestRelease, error: msg);
     } finally {
       _checking = false;
       notifyListeners();
     }
+  }
+
+  /// 触发原生进程重启，使已下载的 Shorebird 热更新补丁立即生效
+  Future<bool> restartToApplyHotPatch() async {
+    if (_restarting) return true;
+    _restarting = true;
+    _errorMessage = '';
+    notifyListeners();
+
+    final ok = await NativeBridge.restartApp();
+    if (!ok) {
+      _restarting = false;
+      _errorMessage = '请手动重启应用以生效';
+      notifyListeners();
+    }
+    return ok;
   }
 
   Future<AppReleaseInfo?> _fetchLatestRelease() async {
@@ -614,12 +861,14 @@ class AppUpdateService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _startupHotPatchTimer?.cancel();
     _startupTimer?.cancel();
     _downloadCancelToken?.cancel();
     if (_ownsDio) {
       _dio.close(force: true);
     }
     _autoPromptController.close();
+    _hotPatchReadyController.close();
     super.dispose();
   }
 }

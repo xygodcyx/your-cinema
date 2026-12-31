@@ -50,6 +50,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
   late final AppUpdateService _updateService;
   StreamSubscription<SeriesUpdateNotice>? _noticeSub;
   StreamSubscription<AppReleaseInfo>? _updateSub;
+  StreamSubscription<int?>? _hotPatchSub;
 
   @override
   void initState() {
@@ -91,6 +92,15 @@ class _YourCinemaAppState extends State<YourCinemaApp>
       if (ctx != null && ctx.mounted) {
         unawaited(UpdateDialog.show(ctx, allowIgnore: true));
       }
+    });
+    _hotPatchSub = _updateService.hotPatchReadyStream.listen((patchNum) {
+      final label = patchNum != null ? '热更新 #$patchNum 已就绪' : '热更新已就绪';
+      AppSnackBar.showWithMessenger(
+        _messengerKey.currentState,
+        label,
+        actionLabel: '重启生效',
+        onAction: () => unawaited(_updateService.restartToApplyHotPatch()),
+      );
     });
 
     if (widget.bootstrap) {
@@ -137,6 +147,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
     WidgetsBinding.instance.removeObserver(this);
     _noticeSub?.cancel();
     _updateSub?.cancel();
+    _hotPatchSub?.cancel();
     _backgroundCollector.dispose();
     _themeController.dispose();
     _crawlerService.dispose();

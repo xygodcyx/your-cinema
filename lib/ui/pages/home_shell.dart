@@ -76,7 +76,8 @@ class _HomeShellState extends State<HomeShell> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final hasAppUpdate = context.watch<AppUpdateService?>()?.hasUpdate ?? false;
+    final hasAppUpdate =
+        context.watch<AppUpdateService?>()?.hasAnyUpdate ?? false;
     final width = MediaQuery.sizeOf(context).width;
     final isDesktop = width >= AppBreakpoints.desktopWidth;
     final extendedRail = width >= AppBreakpoints.wideDesktopWidth;
