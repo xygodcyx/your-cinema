@@ -416,12 +416,32 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     if (eps.isEmpty) return;
     final dm = context.read<DownloadManager>();
     final srcName = _activeSource?.sourceName ?? '网络源';
+
+    // 下载前静默落盘影片元数据（保持 inLibrary 原值），确保离线播放可显示简介与记录进度
+    var videoId = _video?.id;
+    if (_video != null && (videoId == null || _summary.isNotEmpty)) {
+      try {
+        final saved = await AppDatabase.instance.upsertVideoWithSources(
+          _video!.copyWith(
+            summary: _summary,
+            doubanId: _video!.doubanId.isNotEmpty
+                ? _video!.doubanId
+                : (widget.chartEntry?.doubanId ?? ''),
+          ),
+          _video!.sources,
+          inLibrary: _isInLibrary,
+        );
+        videoId = saved.id;
+        if (mounted) _video = saved;
+      } catch (_) {}
+    }
+
     var added = 0;
     String? blockedBy;
 
     for (final ep in eps) {
       final res = await dm.enqueue(
-        videoId: _video?.id,
+        videoId: videoId,
         videoTitle: _title,
         coverUrl: _coverUrl,
         episodeTitle: ep.title,

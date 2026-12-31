@@ -28,6 +28,76 @@ class CommunityCommentService {
   final Dio _dio;
   String? _biliCookie;
   final Map<String, Map<int, String>> _episodeTitleCache = {};
+  final Map<String, String> _synopsisCache = {};
+
+  /// 拉取影片简介（优先读本地库，缺失时从豆瓣公开条目补全并回写本地缓存）
+  Future<String> fetchVideoSynopsis({
+    required String title,
+    String doubanId = '',
+    CancelToken? cancelToken,
+  }) async {
+    final clean = _cleanTitle(title);
+    final key = TextNormalizer.canonicalTitleKey(clean);
+    if (key.isEmpty) return '';
+
+    final mem = _synopsisCache[key];
+    if (mem != null && mem.isNotEmpty) return mem;
+
+    try {
+      final stored = await _db.findVideoByTitleOrDouban(
+        title: clean,
+        doubanId: doubanId,
+      );
+      if (stored != null && stored.summary.trim().isNotEmpty) {
+        final s = stored.summary.trim();
+        _synopsisCache[key] = s;
+        return s;
+      }
+    } catch (_) {}
+
+    try {
+      var sid = doubanId.trim();
+      var targetType = 'movie';
+      if (sid.isEmpty) {
+        final searchResp = await _dio.get<dynamic>(
+          'https://m.douban.com/rexxar/api/v2/search/movie',
+          queryParameters: {'q': clean, 'count': 5},
+          cancelToken: cancelToken,
+          options: Options(
+            headers: const {'Referer': 'https://m.douban.com/search/'},
+          ),
+        );
+        final items = _asMap(searchResp.data)['items'];
+        if (items is List && items.isNotEmpty) {
+          final picked = _pickBestDoubanTarget(items, clean);
+          if (picked != null) {
+            sid = picked.id;
+            targetType = picked.type;
+          }
+        }
+      }
+      if (sid.isEmpty) return '';
+
+      final headers = {'Referer': 'https://m.douban.com/movie/subject/$sid/'};
+      for (final typ in {targetType, targetType == 'movie' ? 'tv' : 'movie'}) {
+        try {
+          final resp = await _dio.get<dynamic>(
+            'https://m.douban.com/rexxar/api/v2/$typ/$sid',
+            cancelToken: cancelToken,
+            options: Options(headers: headers),
+          );
+          final intro = HtmlCleaner.strip(
+            (_asMap(resp.data)['intro'] ?? '').toString(),
+          );
+          if (intro.isNotEmpty) {
+            _synopsisCache[key] = intro;
+            return intro;
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+    return '';
+  }
 
   /// 拉取官方分集副标题（供选集列表模式显示各集真实集名，按 1-based 集数索引）
   Future<Map<int, String>> fetchEpisodeTitles({

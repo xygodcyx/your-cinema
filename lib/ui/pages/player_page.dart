@@ -35,6 +35,7 @@ class PlayerPage extends StatefulWidget {
     required this.title,
     required this.mediaUrl,
     this.video,
+    this.episodeTitle,
     this.sourceIndex = 0,
     this.episodeIndex = 0,
     this.isLocalFile = false,
@@ -44,6 +45,7 @@ class PlayerPage extends StatefulWidget {
   final String title;
   final String mediaUrl;
   final VideoItem? video;
+  final String? episodeTitle;
   final int sourceIndex;
   final int episodeIndex;
   final bool isLocalFile;
@@ -123,6 +125,10 @@ class _PlayerPageState extends State<PlayerPage> {
   CancelToken? _danmakuToken;
   Map<int, String> _episodeNames = const {};
   CancelToken? _epMetaToken;
+  String _summary = '';
+  String _doubanId = '';
+  bool _summaryExpanded = false;
+  CancelToken? _synopsisToken;
 
   List<String> _distinctSourceNames(List<VideoSourceLine> list) {
     final counts = <String, int>{};
@@ -153,15 +159,60 @@ class _PlayerPageState extends State<PlayerPage> {
     _sourceIdx = widget.sourceIndex;
     _episodeIdx = widget.episodeIndex;
     _currentUrl = widget.mediaUrl;
-    _currentEpisodeTitle = _episodes.length > _episodeIdx
-        ? _episodes[_episodeIdx].title
-        : '正片';
+    _currentEpisodeTitle = (widget.episodeTitle?.trim().isNotEmpty ?? false)
+        ? widget.episodeTitle!.trim()
+        : (_episodes.length > _episodeIdx
+            ? _episodes[_episodeIdx].title
+            : '正片');
+    _summary = widget.video?.summary.trim() ?? '';
+    _doubanId = widget.video?.doubanId.trim() ?? '';
     NativeBridge.setKeepScreenOn(true);
     _bgCollector = context.read<BackgroundChartCollector?>();
     _bgCollector?.setUserBusy(true);
     _preloadDeviceMediaLevels();
     _loadEpisodeTitlesIfMulti();
+    _hydrateVideoSynopsis();
     _bootstrapPlayback();
+  }
+
+  Future<void> _hydrateVideoSynopsis() async {
+    if (_summary.isNotEmpty && _doubanId.isNotEmpty) return;
+    try {
+      VideoItem? stored;
+      if (widget.video?.id != null) {
+        stored = await AppDatabase.instance.getVideoById(widget.video!.id!);
+      }
+      stored ??= await AppDatabase.instance.findVideoByTitleOrDouban(
+        title: widget.title,
+        doubanId: _doubanId,
+      );
+      if (mounted && stored != null) {
+        final nextSummary =
+            _summary.isNotEmpty ? _summary : stored.summary.trim();
+        final nextDouban =
+            _doubanId.isNotEmpty ? _doubanId : stored.doubanId.trim();
+        if (nextSummary != _summary || nextDouban != _doubanId) {
+          setState(() {
+            _summary = nextSummary;
+            _doubanId = nextDouban;
+          });
+        }
+      }
+    } catch (_) {}
+
+    if (!mounted || _summary.isNotEmpty) return;
+    final svc = context.read<CommunityCommentService?>();
+    if (svc == null) return;
+    _synopsisToken?.cancel();
+    final token = CancelToken();
+    _synopsisToken = token;
+    final fetched = await svc.fetchVideoSynopsis(
+      title: widget.title,
+      doubanId: _doubanId,
+      cancelToken: token,
+    );
+    if (!mounted || token.isCancelled || fetched.isEmpty) return;
+    setState(() => _summary = fetched);
   }
 
   Future<void> _bootstrapPlayback() async {
@@ -259,7 +310,7 @@ class _PlayerPageState extends State<PlayerPage> {
       title: widget.title,
       episodeIndex: _episodeIdx,
       episodeTitle: _currentEpisodeTitle,
-      doubanId: widget.video?.doubanId ?? '',
+      doubanId: _doubanId,
       durationSeconds: durationSeconds,
       forceRefresh: forceRefresh,
       cancelToken: token,
@@ -995,6 +1046,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _hlsCleanToken?.cancel();
     _danmakuToken?.cancel();
     _epMetaToken?.cancel();
+    _synopsisToken?.cancel();
     unawaited(_saveWatchHistory());
     _controller?.removeListener(_onVideoTick);
     _controller?.dispose();
@@ -1357,10 +1409,57 @@ class _PlayerPageState extends State<PlayerPage> {
                             onSelectEpisode: _switchEpisode,
                           ),
                         ],
+                        if (_summary.isNotEmpty) ...[
+                          const SizedBox(height: 16),
+                          Row(
+                            children: [
+                              Text(
+                                '简介',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .titleSmall
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                              const Spacer(),
+                              if (_summary.length > 68 ||
+                                  _summary.contains('\n'))
+                                GestureDetector(
+                                  onTap: () => setState(
+                                    () => _summaryExpanded = !_summaryExpanded,
+                                  ),
+                                  child: Text(
+                                    _summaryExpanded ? '收起' : '展开',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelMedium
+                                        ?.copyWith(
+                                          color: cs.primary,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            _summary,
+                            maxLines: _summaryExpanded ? null : 3,
+                            overflow: _summaryExpanded
+                                ? TextOverflow.visible
+                                : TextOverflow.ellipsis,
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodyMedium
+                                ?.copyWith(
+                                  color: cs.onSurfaceVariant,
+                                  height: 1.5,
+                                ),
+                          ),
+                        ],
                         const SizedBox(height: 18),
                         CommunityReviewsSection(
                           title: widget.title,
-                          doubanId: widget.video?.doubanId ?? '',
+                          doubanId: _doubanId,
                         ),
                       ],
                     ),

@@ -724,46 +724,64 @@ class _LibraryPageState extends State<LibraryPage>
     );
   }
 
-  void _playOfflineGroup(DownloadVideoGroup group, DownloadTask target) {
+  Future<void> _playOfflineGroup(
+    DownloadVideoGroup group,
+    DownloadTask target,
+  ) async {
     final completed = group.tasks
         .where((t) => t.status == DownloadStatus.completed)
         .toList();
     final epIdx = completed.indexWhere((t) => t.taskKey == target.taskKey);
 
-    VideoItem? offlineVideo;
-    if (completed.length > 1 &&
+    VideoItem? stored;
+    try {
+      if (group.videoId != null) {
+        stored = await AppDatabase.instance.getVideoById(group.videoId!);
+      }
+      stored ??= await AppDatabase.instance.findVideoByTitleOrDouban(
+        title: group.videoTitle,
+      );
+    } catch (_) {}
+    if (!mounted) return;
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final canBundleEpisodes = completed.isNotEmpty &&
         completed.every(
           (t) => !t.localPath.contains('#') && !t.localPath.contains(r'$'),
-        )) {
-      final raw = completed
-          .map((t) => '${t.episodeTitle}\$${t.localPath}')
-          .join('#');
-      final now = DateTime.now().millisecondsSinceEpoch;
-      offlineVideo = VideoItem(
-        id: group.videoId,
-        normalizedKey: group.groupKey,
-        title: group.videoTitle,
-        coverUrl: group.coverUrl,
-        primarySourceName: group.sourceName,
-        updatedAt: now,
-        sources: [
-          VideoSourceLine(
-            videoId: group.videoId ?? 0,
-            sourceName: group.sourceName.isNotEmpty ? group.sourceName : '离线',
-            playFrom: 'local',
-            playUrlRaw: raw,
-            updatedAt: now,
-          ),
-        ],
-      );
-    }
+        );
+    final offlineSources = canBundleEpisodes
+        ? [
+            VideoSourceLine(
+              videoId: stored?.id ?? group.videoId ?? 0,
+              sourceName: group.sourceName.isNotEmpty ? group.sourceName : '离线',
+              playFrom: 'local',
+              playUrlRaw: completed
+                  .map((t) => '${t.episodeTitle}\$${t.localPath}')
+                  .join('#'),
+              updatedAt: now,
+            ),
+          ]
+        : const <VideoSourceLine>[];
 
-    Navigator.of(context).push(
+    final offlineVideo = stored != null
+        ? stored.copyWith(sources: offlineSources)
+        : VideoItem(
+            id: group.videoId,
+            normalizedKey: group.groupKey,
+            title: group.videoTitle,
+            coverUrl: group.coverUrl,
+            primarySourceName: group.sourceName,
+            updatedAt: now,
+            sources: offlineSources,
+          );
+
+    await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => PlayerPage(
           title: group.videoTitle,
           mediaUrl: target.localPath,
           video: offlineVideo,
+          episodeTitle: target.episodeTitle,
           sourceIndex: 0,
           episodeIndex: epIdx >= 0 ? epIdx : 0,
           isLocalFile: true,
