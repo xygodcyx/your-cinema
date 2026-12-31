@@ -1,0 +1,253 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../data/models/community_models.dart';
+import 'danmaku_overlay.dart';
+
+/// 独立弹幕设置面板（竖屏为底部弹窗，横屏全屏为右侧滑出抽屉）
+class DanmakuSettingsPanel extends StatelessWidget {
+  const DanmakuSettingsPanel({
+    super.key,
+    required this.settings,
+    required this.bundle,
+    required this.loading,
+    required this.onChanged,
+    required this.onRefresh,
+    this.darkOverlay = false,
+    this.onClose,
+  });
+
+  final DanmakuSettings settings;
+  final DanmakuBundle? bundle;
+  final bool loading;
+  final ValueChanged<DanmakuSettings> onChanged;
+  final VoidCallback onRefresh;
+  final bool darkOverlay;
+  final VoidCallback? onClose;
+
+  static const _areas = <(double, String)>[
+    (0.25, '1/4屏'),
+    (0.5, '半屏'),
+    (0.75, '3/4屏'),
+    (1.0, '全屏'),
+  ];
+
+  static const _scales = <(double, String)>[
+    (0.85, '小'),
+    (1.0, '中'),
+    (1.2, '大'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    final fg = darkOverlay ? Colors.white : cs.onSurface;
+    final muted = darkOverlay ? Colors.white70 : cs.onSurfaceVariant;
+    final chipBg = darkOverlay
+        ? Colors.white.withValues(alpha: 0.12)
+        : cs.surfaceContainerHigh;
+    final activeBg = darkOverlay ? Colors.white : cs.primary;
+    final activeFg = darkOverlay ? Colors.black : cs.onPrimary;
+
+    final totalCount = bundle?.totalCount ?? 0;
+    final sourcesText = bundle?.sourcesSummary ?? '';
+
+    Widget buildChoiceRow<T>({
+      required String label,
+      required List<(T, String)> options,
+      required bool Function(T) isSelected,
+      required ValueChanged<T> onPick,
+    }) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: tt.labelMedium?.copyWith(
+              color: muted,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              for (var i = 0; i < options.length; i++) ...[
+                if (i > 0) const SizedBox(width: 8),
+                Expanded(
+                  child: Material(
+                    color: isSelected(options[i].$1) ? activeBg : chipBg,
+                    borderRadius: BorderRadius.circular(8),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => onPick(options[i].$1),
+                      child: Container(
+                        height: 36,
+                        alignment: Alignment.center,
+                        child: Text(
+                          options[i].$2,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: isSelected(options[i].$1) ? activeFg : fg,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      );
+    }
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        darkOverlay ? 14 : 0,
+        16,
+        darkOverlay ? 16 : 20,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text(
+                '弹幕设置',
+                style: tt.titleMedium?.copyWith(
+                  color: fg,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              Switch(
+                value: settings.enabled,
+                onChanged: (v) => onChanged(settings.copyWith(enabled: v)),
+              ),
+              if (onClose != null) ...[
+                const SizedBox(width: 4),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  color: muted,
+                  onPressed: onClose,
+                  icon: const Icon(Icons.close_rounded, size: 20),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 12),
+          buildChoiceRow<double>(
+            label: '显示区域',
+            options: _areas,
+            isSelected: (v) => (settings.areaFraction - v).abs() < 0.05,
+            onPick: (v) => onChanged(
+              settings.copyWith(enabled: true, areaFraction: v),
+            ),
+          ),
+          const SizedBox(height: 14),
+          buildChoiceRow<double>(
+            label: '字号大小',
+            options: _scales,
+            isSelected: (v) => (settings.fontScale - v).abs() < 0.05,
+            onPick: (v) => onChanged(
+              settings.copyWith(enabled: true, fontScale: v),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Text(
+                '不透明度',
+                style: tt.labelMedium?.copyWith(
+                  color: muted,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '${(settings.opacity * 100).round()}%',
+                style: tt.labelMedium?.copyWith(
+                  color: fg,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 3,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+              activeTrackColor: activeBg,
+              inactiveTrackColor: chipBg,
+              thumbColor: activeBg,
+            ),
+            child: Slider(
+              value: settings.opacity.clamp(0.3, 1.0),
+              min: 0.3,
+              max: 1.0,
+              onChanged: (v) => onChanged(
+                settings.copyWith(enabled: true, opacity: v),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: chipBg,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        loading ? '正在聚合弹幕' : '已加载 $totalCount 条弹幕',
+                        style: tt.labelMedium?.copyWith(
+                          color: fg,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (sourcesText.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          sourcesText,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: tt.labelSmall?.copyWith(color: muted),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    foregroundColor: darkOverlay ? Colors.white : cs.primary,
+                  ),
+                  onPressed: loading ? null : onRefresh,
+                  icon: loading
+                      ? SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: darkOverlay ? Colors.white : cs.primary,
+                          ),
+                        )
+                      : const Icon(Icons.refresh_rounded, size: 16),
+                  label: Text(loading ? '加载中' : '重新获取'),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

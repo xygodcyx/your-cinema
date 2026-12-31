@@ -17,7 +17,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
 
   static const _dbName = 'your_cinema.db';
-  static const _dbVersion = 4;
+  static const _dbVersion = 5;
 
   Database? _db;
 
@@ -225,6 +225,11 @@ class AppDatabase {
     if (oldVersion < 4) {
       await _createCommunityTables(db);
     }
+    if (oldVersion < 5) {
+      await db.execute("ALTER TABLE video_comments ADD COLUMN kind TEXT NOT NULL DEFAULT 'short'");
+      await db.execute("ALTER TABLE video_comments ADD COLUMN title TEXT NOT NULL DEFAULT ''");
+      await db.execute("ALTER TABLE video_comments ADD COLUMN external_id TEXT NOT NULL DEFAULT ''");
+    }
   }
 
   Future<void> _createCommunityTables(Database db) async {
@@ -239,6 +244,9 @@ class AppDatabase {
         content TEXT NOT NULL,
         likes INTEGER NOT NULL DEFAULT 0,
         created_text TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT 'short',
+        title TEXT NOT NULL DEFAULT '',
+        external_id TEXT NOT NULL DEFAULT '',
         fetched_at INTEGER NOT NULL
       )
     ''');
@@ -1226,6 +1234,21 @@ class AppDatabase {
       }
       await batch.commit(noResult: true);
     });
+  }
+
+  Future<void> updateCachedCommentContent({
+    required String videoKey,
+    required String externalId,
+    required String fullContent,
+  }) async {
+    if (externalId.isEmpty) return;
+    final db = await database;
+    await db.update(
+      'video_comments',
+      {'content': fullContent},
+      where: 'video_key = ? AND external_id = ?',
+      whereArgs: [videoKey, externalId],
+    );
   }
 
   Future<DanmakuBundle?> getCachedDanmaku(String cacheKey) async {

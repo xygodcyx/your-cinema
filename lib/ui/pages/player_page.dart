@@ -20,12 +20,13 @@ import '../../services/download_manager.dart';
 import '../widgets/cast_sheet.dart';
 import '../widgets/community_reviews_section.dart';
 import '../widgets/danmaku_overlay.dart';
+import '../widgets/danmaku_settings_panel.dart';
 import '../widgets/episode_picker_section.dart';
 import '../widgets/player_gesture_math.dart';
 
 enum _PlayerHudMode { none, brightness, volume, seek, toast }
 
-enum _QuickPanelMode { none, speed, volume, danmaku }
+enum _QuickPanelMode { none, speed, volume }
 
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
@@ -112,6 +113,7 @@ class _PlayerPageState extends State<PlayerPage> {
   DanmakuBundle? _danmakuBundle;
   bool _loadingDanmaku = false;
   DanmakuSettings _danmakuSettings = const DanmakuSettings();
+  bool _showFullscreenDanmakuDrawer = false;
   CancelToken? _danmakuToken;
   Map<int, String> _episodeNames = const {};
   CancelToken? _epMetaToken;
@@ -438,6 +440,11 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   void _handleSingleTap() {
+    if (_showFullscreenDanmakuDrawer) {
+      setState(() => _showFullscreenDanmakuDrawer = false);
+      _scheduleControlsHide();
+      return;
+    }
     if (_isLocked) {
       setState(() => _showLockHint = !_showLockHint);
       if (_showLockHint) _scheduleLockHintHide();
@@ -710,8 +717,50 @@ class _PlayerPageState extends State<PlayerPage> {
     setState(() => _quickPanel = mode);
   }
 
+  void _openDanmakuSettings() {
+    _hideTimer?.cancel();
+    setState(() => _quickPanel = _QuickPanelMode.none);
+
+    if (_isFullscreen) {
+      setState(() {
+        _showControls = false;
+        _showFullscreenDanmakuDrawer = true;
+      });
+      return;
+    }
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (_, setSheetState) => DanmakuSettingsPanel(
+          settings: _danmakuSettings,
+          bundle: _danmakuBundle,
+          loading: _loadingDanmaku,
+          onChanged: (next) {
+            unawaited(_updateDanmakuSettings(next));
+            setSheetState(() {});
+          },
+          onRefresh: () async {
+            setSheetState(() {});
+            await _loadDanmaku(
+              durationSeconds: _controller?.value.duration.inSeconds,
+              forceRefresh: true,
+            );
+            if (ctx.mounted) setSheetState(() {});
+          },
+        ),
+      ),
+    ).whenComplete(() {
+      if (mounted && _showControls) _scheduleControlsHide();
+    });
+  }
+
   Future<void> _toggleFullscreen() async {
     _isFullscreen = !_isFullscreen;
+    _showFullscreenDanmakuDrawer = false;
     if (Platform.isAndroid || Platform.isIOS) {
       if (_isFullscreen) {
         await SystemChrome.setEnabledSystemUIMode(
@@ -1018,6 +1067,51 @@ class _PlayerPageState extends State<PlayerPage> {
                               ),
                       ),
                     ),
+                    if (_isFullscreen)
+                      Positioned(
+                        top: 0,
+                        bottom: 0,
+                        right: 0,
+                        width: 300,
+                        child: IgnorePointer(
+                          ignoring: !_showFullscreenDanmakuDrawer,
+                          child: AnimatedSlide(
+                            offset: _showFullscreenDanmakuDrawer
+                                ? Offset.zero
+                                : const Offset(1.0, 0),
+                            duration: const Duration(milliseconds: 220),
+                            curve: Curves.easeOutCubic,
+                            child: AnimatedOpacity(
+                              opacity: _showFullscreenDanmakuDrawer ? 1.0 : 0.0,
+                              duration: const Duration(milliseconds: 200),
+                              child: Container(
+                                color: Colors.black.withValues(alpha: 0.88),
+                                child: SafeArea(
+                                  left: false,
+                                  child: DanmakuSettingsPanel(
+                                    darkOverlay: true,
+                                    settings: _danmakuSettings,
+                                    bundle: _danmakuBundle,
+                                    loading: _loadingDanmaku,
+                                    onChanged: (next) =>
+                                        unawaited(_updateDanmakuSettings(next)),
+                                    onRefresh: () => unawaited(
+                                      _loadDanmaku(
+                                        durationSeconds:
+                                            _controller?.value.duration.inSeconds,
+                                        forceRefresh: true,
+                                      ),
+                                    ),
+                                    onClose: () => setState(
+                                      () => _showFullscreenDanmakuDrawer = false,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -1420,101 +1514,6 @@ class _PlayerPageState extends State<PlayerPage> {
             ],
           ),
         );
-      case _QuickPanelMode.danmaku:
-        final count = _danmakuBundle?.totalCount ?? 0;
-        final areas = <(double, String)>[
-          (0.25, '1/4'),
-          (0.5, '半屏'),
-          (0.75, '3/4'),
-          (1.0, '全屏'),
-        ];
-        final scales = <(double, String)>[
-          (0.85, '小'),
-          (1.0, '中'),
-          (1.2, '大'),
-        ];
-        return _HudPill(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _MiniSettingTag(
-                  label: _danmakuSettings.enabled ? '已开' : '已关',
-                  selected: _danmakuSettings.enabled,
-                  onTap: () => unawaited(
-                    _updateDanmakuSettings(
-                      _danmakuSettings.copyWith(
-                        enabled: !_danmakuSettings.enabled,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                for (final (area, label) in areas) ...[
-                  _MiniSettingTag(
-                    label: label,
-                    selected:
-                        (_danmakuSettings.areaFraction - area).abs() < 0.05,
-                    onTap: () => unawaited(
-                      _updateDanmakuSettings(
-                        _danmakuSettings.copyWith(
-                          enabled: true,
-                          areaFraction: area,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                ],
-                const SizedBox(width: 4),
-                for (final (scale, label) in scales) ...[
-                  _MiniSettingTag(
-                    label: label,
-                    selected:
-                        (_danmakuSettings.fontScale - scale).abs() < 0.05,
-                    onTap: () => unawaited(
-                      _updateDanmakuSettings(
-                        _danmakuSettings.copyWith(
-                          enabled: true,
-                          fontScale: scale,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                ],
-                const SizedBox(width: 4),
-                Text(
-                  _loadingDanmaku ? '加载中' : '$count 条',
-                  style: const TextStyle(color: Colors.white70, fontSize: 11),
-                ),
-                const SizedBox(width: 4),
-                InkWell(
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: _loadingDanmaku
-                      ? null
-                      : () => unawaited(
-                            _loadDanmaku(
-                              durationSeconds:
-                                  _controller?.value.duration.inSeconds,
-                              forceRefresh: true,
-                            ),
-                          ),
-                  child: const Padding(
-                    padding: EdgeInsets.all(4),
-                    child: Icon(
-                      Icons.refresh_rounded,
-                      color: Colors.white70,
-                      size: 14,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
     }
   }
 
@@ -1757,15 +1756,39 @@ class _PlayerPageState extends State<PlayerPage> {
                           height: 32,
                           child: Row(
                             children: [
-                              const Spacer(),
                               _OverlayActionChip(
-                                label: _danmakuSettings.enabled ? '弹幕' : '弹幕关',
-                                active: _quickPanel == _QuickPanelMode.danmaku ||
-                                    _danmakuSettings.enabled,
-                                onTap: () =>
-                                    _openQuickPanel(_QuickPanelMode.danmaku),
+                                label: _danmakuSettings.enabled ? '弹' : '弹关',
+                                active: _danmakuSettings.enabled,
+                                onTap: () {
+                                  final next = !_danmakuSettings.enabled;
+                                  unawaited(
+                                    _updateDanmakuSettings(
+                                      _danmakuSettings.copyWith(enabled: next),
+                                    ),
+                                  );
+                                  _showToastHud(
+                                    Icons.subtitles_outlined,
+                                    next ? '弹幕已开' : '弹幕已关',
+                                  );
+                                  _scheduleControlsHide();
+                                },
                               ),
-                              const SizedBox(width: 6),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 30,
+                                  minHeight: 30,
+                                ),
+                                tooltip: '弹幕设置',
+                                color: Colors.white,
+                                onPressed: _openDanmakuSettings,
+                                icon: const Icon(
+                                  Icons.tune_rounded,
+                                  size: 17,
+                                ),
+                              ),
+                              const Spacer(),
                               _OverlayActionChip(
                                 label: _speed == 1.0
                                     ? '倍速'
@@ -1812,41 +1835,6 @@ class _PlayerPageState extends State<PlayerPage> {
                 ],
               ),
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _MiniSettingTag extends StatelessWidget {
-  const _MiniSettingTag({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(12),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-        decoration: BoxDecoration(
-          color: selected ? Colors.white : Colors.white.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: selected ? Colors.black : Colors.white,
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
           ),
         ),
       ),

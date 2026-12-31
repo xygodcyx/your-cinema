@@ -5,8 +5,9 @@ import 'package:provider/provider.dart';
 
 import '../../data/models/community_models.dart';
 import '../../services/community_comment_service.dart';
+import 'skeleton.dart';
 
-/// 只读公开短评展示区（无评论输入框或发评按钮）
+/// 只读公开短评与长评展示区（无评论输入框或发评按钮）
 class CommunityReviewsSection extends StatefulWidget {
   const CommunityReviewsSection({
     super.key,
@@ -23,10 +24,18 @@ class CommunityReviewsSection extends StatefulWidget {
 }
 
 class _CommunityReviewsSectionState extends State<CommunityReviewsSection> {
-  List<PublicComment> _comments = const [];
+  List<PublicComment> _all = const [];
   bool _loading = true;
-  bool _showAll = false;
+  bool _showLongTab = false;
+  int _shortVisibleCount = 15;
+  int _longVisibleCount = 8;
   CancelToken? _token;
+
+  List<PublicComment> get _shorts =>
+      _all.where((c) => !c.isLong).toList(growable: false);
+
+  List<PublicComment> get _longs =>
+      _all.where((c) => c.isLong).toList(growable: false);
 
   @override
   void initState() {
@@ -39,7 +48,9 @@ class _CommunityReviewsSectionState extends State<CommunityReviewsSection> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.title != widget.title ||
         oldWidget.doubanId != widget.doubanId) {
-      _showAll = false;
+      _shortVisibleCount = 15;
+      _longVisibleCount = 8;
+      _showLongTab = false;
       _load();
     }
   }
@@ -58,9 +69,40 @@ class _CommunityReviewsSectionState extends State<CommunityReviewsSection> {
     );
     if (!mounted || token.isCancelled) return;
     setState(() {
-      _comments = list;
+      _all = list;
       _loading = false;
+      if (_shorts.isEmpty && _longs.isNotEmpty) {
+        _showLongTab = true;
+      }
     });
+  }
+
+  void _openLongReviewReader(PublicComment comment) {
+    final svc = context.read<CommunityCommentService>();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (_) => _LongReviewReaderSheet(
+        comment: comment,
+        commentService: svc,
+        onFullTextLoaded: (full) {
+          if (!mounted) return;
+          setState(() {
+            _all = _all
+                .map(
+                  (c) => (c.isLong &&
+                          c.externalId.isNotEmpty &&
+                          c.externalId == comment.externalId)
+                      ? c.copyWith(content: full)
+                      : c,
+                )
+                .toList();
+          });
+        },
+      ),
+    );
   }
 
   @override
@@ -71,27 +113,41 @@ class _CommunityReviewsSectionState extends State<CommunityReviewsSection> {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading && _comments.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 12),
-        child: LinearProgressIndicator(minHeight: 2),
-      );
+    if (_loading && _all.isEmpty) {
+      return const SkeletonReviewList(count: 4);
     }
-    if (_comments.isEmpty) return const SizedBox.shrink();
+    if (_all.isEmpty) return const SizedBox.shrink();
 
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
-    final visible = _showAll ? _comments : _comments.take(8).toList();
+    final shorts = _shorts;
+    final longs = _longs;
+    final isLong = _showLongTab && longs.isNotEmpty;
+    final activeList = isLong ? longs : shorts;
+    final limit = isLong ? _longVisibleCount : _shortVisibleCount;
+    final visible = activeList.take(limit).toList();
+    final remaining = activeList.length - visible.length;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
-            Text(
-              '热门短评 (${_comments.length})',
-              style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+            _TabPill(
+              label: '短评 (${shorts.length})',
+              selected: !isLong,
+              onTap: shorts.isEmpty
+                  ? null
+                  : () => setState(() => _showLongTab = false),
             ),
+            if (longs.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              _TabPill(
+                label: '长评 (${longs.length})',
+                selected: isLong,
+                onTap: () => setState(() => _showLongTab = true),
+              ),
+            ],
           ],
         ),
         const SizedBox(height: 8),
@@ -100,13 +156,21 @@ class _CommunityReviewsSectionState extends State<CommunityReviewsSection> {
           child: ListView.separated(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             itemCount: visible.length,
-            separatorBuilder: (_, _) => const Divider(height: 16),
-            itemBuilder: (_, idx) => _ReviewTile(comment: visible[idx]),
+            separatorBuilder: (_, _) => const Divider(height: 18),
+            itemBuilder: (_, idx) {
+              final item = visible[idx];
+              return item.isLong
+                  ? _LongReviewCardItem(
+                      comment: item,
+                      onTap: () => _openLongReviewReader(item),
+                    )
+                  : _ShortReviewItem(comment: item);
+            },
           ),
         ),
-        if (!_showAll && _comments.length > 8)
+        if (remaining > 0)
           Padding(
             padding: const EdgeInsets.only(top: 6),
             child: Center(
@@ -114,9 +178,17 @@ class _CommunityReviewsSectionState extends State<CommunityReviewsSection> {
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                 ),
-                onPressed: () => setState(() => _showAll = true),
+                onPressed: () {
+                  setState(() {
+                    if (isLong) {
+                      _longVisibleCount += 12;
+                    } else {
+                      _shortVisibleCount += 25;
+                    }
+                  });
+                },
                 child: Text(
-                  '展开全部 ${_comments.length} 条',
+                  '加载更多 (剩余 $remaining)',
                   style: tt.labelMedium?.copyWith(color: cs.primary),
                 ),
               ),
@@ -127,17 +199,268 @@ class _CommunityReviewsSectionState extends State<CommunityReviewsSection> {
   }
 }
 
-class _ReviewTile extends StatefulWidget {
-  const _ReviewTile({required this.comment});
+class _TabPill extends StatelessWidget {
+  const _TabPill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: selected ? cs.primaryContainer : cs.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? cs.onPrimaryContainer : cs.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ShortReviewItem extends StatefulWidget {
+  const _ShortReviewItem({required this.comment});
 
   final PublicComment comment;
 
   @override
-  State<_ReviewTile> createState() => _ReviewTileState();
+  State<_ShortReviewItem> createState() => _ShortReviewItemState();
 }
 
-class _ReviewTileState extends State<_ReviewTile> {
+class _ShortReviewItemState extends State<_ShortReviewItem> {
   bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    final c = widget.comment;
+
+    return InkWell(
+      onTap: c.content.length > 90
+          ? () => setState(() => _expanded = !_expanded)
+          : null,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _ReviewAuthorRow(comment: c),
+          const SizedBox(height: 6),
+          Text(
+            c.content,
+            maxLines: _expanded ? null : 4,
+            overflow: _expanded ? TextOverflow.visible : TextOverflow.ellipsis,
+            style: tt.bodySmall?.copyWith(
+              color: cs.onSurface,
+              height: 1.48,
+            ),
+          ),
+          if (c.likes > 0) ...[
+            const SizedBox(height: 5),
+            _ReviewLikesRow(likes: c.likes),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _LongReviewCardItem extends StatelessWidget {
+  const _LongReviewCardItem({
+    required this.comment,
+    required this.onTap,
+  });
+
+  final PublicComment comment;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(6),
+      onTap: onTap,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (comment.title.isNotEmpty) ...[
+            Text(
+              comment.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: tt.titleSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+                height: 1.35,
+              ),
+            ),
+            const SizedBox(height: 6),
+          ],
+          _ReviewAuthorRow(comment: comment),
+          if (comment.content.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              comment.content,
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+              style: tt.bodySmall?.copyWith(
+                color: cs.onSurfaceVariant,
+                height: 1.5,
+              ),
+            ),
+          ],
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              if (comment.likes > 0) _ReviewLikesRow(likes: comment.likes),
+              const Spacer(),
+              Text(
+                '阅读全文',
+                style: tt.labelSmall?.copyWith(
+                  color: cs.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LongReviewReaderSheet extends StatefulWidget {
+  const _LongReviewReaderSheet({
+    required this.comment,
+    required this.commentService,
+    required this.onFullTextLoaded,
+  });
+
+  final PublicComment comment;
+  final CommunityCommentService commentService;
+  final ValueChanged<String> onFullTextLoaded;
+
+  @override
+  State<_LongReviewReaderSheet> createState() => _LongReviewReaderSheetState();
+}
+
+class _LongReviewReaderSheetState extends State<_LongReviewReaderSheet> {
+  late String _content;
+  bool _loadingFull = false;
+  final CancelToken _token = CancelToken();
+
+  @override
+  void initState() {
+    super.initState();
+    _content = widget.comment.content;
+    if (widget.comment.source == '豆瓣' &&
+        widget.comment.externalId.isNotEmpty &&
+        _content.length <= 700) {
+      _loadFull();
+    }
+  }
+
+  Future<void> _loadFull() async {
+    setState(() => _loadingFull = true);
+    final full = await widget.commentService.fetchFullLongReview(
+      widget.comment,
+      cancelToken: _token,
+    );
+    if (!mounted || _token.isCancelled) return;
+    setState(() {
+      _content = full;
+      _loadingFull = false;
+    });
+    widget.onFullTextLoaded(full);
+  }
+
+  @override
+  void dispose() {
+    _token.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    final c = widget.comment;
+
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.78,
+      minChildSize: 0.5,
+      maxChildSize: 0.94,
+      builder: (_, scrollCtrl) => ListView(
+        controller: scrollCtrl,
+        padding: const EdgeInsets.fromLTRB(18, 0, 18, 28),
+        children: [
+          if (c.title.isNotEmpty) ...[
+            Text(
+              c.title,
+              style: tt.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+                height: 1.35,
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+          _ReviewAuthorRow(comment: c),
+          const SizedBox(height: 12),
+          const Divider(height: 1),
+          const SizedBox(height: 14),
+          if (_loadingFull)
+            const SkeletonScope(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SkeletonBox(width: double.infinity, height: 13),
+                  SizedBox(height: 8),
+                  SkeletonBox(width: double.infinity, height: 13),
+                  SizedBox(height: 8),
+                  SkeletonBox(width: 220, height: 13),
+                  SizedBox(height: 16),
+                  SkeletonBox(width: double.infinity, height: 13),
+                  SizedBox(height: 8),
+                  SkeletonBox(width: 260, height: 13),
+                ],
+              ),
+            )
+          else
+            Text(
+              _content,
+              style: tt.bodyMedium?.copyWith(
+                color: cs.onSurface,
+                height: 1.68,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ReviewAuthorRow extends StatelessWidget {
+  const _ReviewAuthorRow({required this.comment});
+
+  final PublicComment comment;
 
   Map<String, String>? _avatarHeaders(String url) {
     if (url.contains('doubanio.com')) {
@@ -153,120 +476,101 @@ class _ReviewTileState extends State<_ReviewTile> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
-    final c = widget.comment;
-    final initial = c.author.isNotEmpty ? c.author.substring(0, 1) : '影';
+    final initial =
+        comment.author.isNotEmpty ? comment.author.substring(0, 1) : '影';
 
-    return InkWell(
-      onTap: c.content.length > 90
-          ? () => setState(() => _expanded = !_expanded)
-          : null,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+    return Row(
+      children: [
+        ClipOval(
+          child: SizedBox(
+            width: 24,
+            height: 24,
+            child: comment.avatarUrl.isNotEmpty
+                ? CachedNetworkImage(
+                    imageUrl: comment.avatarUrl,
+                    httpHeaders: _avatarHeaders(comment.avatarUrl),
+                    fit: BoxFit.cover,
+                    errorWidget: (_, _, _) => _AvatarFallback(initial: initial),
+                  )
+                : _AvatarFallback(initial: initial),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            comment.author,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: tt.labelMedium?.copyWith(fontWeight: FontWeight.w600),
+          ),
+        ),
+        if (comment.ratingStars > 0) ...[
+          const SizedBox(width: 6),
           Row(
-            children: [
-              ClipOval(
-                child: SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: c.avatarUrl.isNotEmpty
-                      ? CachedNetworkImage(
-                          imageUrl: c.avatarUrl,
-                          httpHeaders: _avatarHeaders(c.avatarUrl),
-                          fit: BoxFit.cover,
-                          errorWidget: (_, _, _) => _AvatarFallback(
-                            initial: initial,
-                          ),
-                        )
-                      : _AvatarFallback(initial: initial),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  c.author,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: tt.labelMedium?.copyWith(fontWeight: FontWeight.w600),
-                ),
-              ),
-              if (c.ratingStars > 0) ...[
-                const SizedBox(width: 6),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: List.generate(
-                    c.ratingStars,
-                    (_) => Icon(
-                      Icons.star_rounded,
-                      size: 12,
-                      color: cs.primary,
-                    ),
-                  ),
-                ),
-              ],
-              const Spacer(),
-              if (c.createdText.isNotEmpty)
-                Text(
-                  c.createdText,
-                  style: tt.labelSmall?.copyWith(
-                    color: cs.onSurfaceVariant,
-                    fontSize: 10.5,
-                  ),
-                ),
-              if (c.source.isNotEmpty) ...[
-                const SizedBox(width: 6),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 5,
-                    vertical: 1,
-                  ),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerHigh,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    c.source,
-                    style: tt.labelSmall?.copyWith(
-                      color: cs.onSurfaceVariant,
-                      fontSize: 10,
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            c.content,
-            maxLines: _expanded ? null : 4,
-            overflow: _expanded ? TextOverflow.visible : TextOverflow.ellipsis,
-            style: tt.bodySmall?.copyWith(
-              color: cs.onSurface,
-              height: 1.48,
+            mainAxisSize: MainAxisSize.min,
+            children: List.generate(
+              comment.ratingStars,
+              (_) => Icon(Icons.star_rounded, size: 12, color: cs.primary),
             ),
           ),
-          if (c.likes > 0) ...[
-            const SizedBox(height: 5),
-            Row(
-              children: [
-                Icon(
-                  Icons.thumb_up_alt_outlined,
-                  size: 12,
-                  color: cs.onSurfaceVariant,
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  '${c.likes}',
-                  style: tt.labelSmall?.copyWith(
-                    color: cs.onSurfaceVariant,
-                    fontSize: 10.5,
-                  ),
-                ),
-              ],
-            ),
-          ],
         ],
-      ),
+        const Spacer(),
+        if (comment.createdText.isNotEmpty)
+          Text(
+            comment.createdText,
+            style: tt.labelSmall?.copyWith(
+              color: cs.onSurfaceVariant,
+              fontSize: 10.5,
+            ),
+          ),
+        if (comment.source.isNotEmpty) ...[
+          const SizedBox(width: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Text(
+              comment.source,
+              style: tt.labelSmall?.copyWith(
+                color: cs.onSurfaceVariant,
+                fontSize: 10,
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _ReviewLikesRow extends StatelessWidget {
+  const _ReviewLikesRow({required this.likes});
+
+  final int likes;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          Icons.thumb_up_alt_outlined,
+          size: 12,
+          color: cs.onSurfaceVariant,
+        ),
+        const SizedBox(width: 4),
+        Text(
+          '$likes',
+          style: tt.labelSmall?.copyWith(
+            color: cs.onSurfaceVariant,
+            fontSize: 10.5,
+          ),
+        ),
+      ],
     );
   }
 }

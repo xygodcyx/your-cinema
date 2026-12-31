@@ -252,21 +252,23 @@ class CommunityCommentService {
 
     final cached = await _db.getCachedComments(videoKey);
     final now = DateTime.now().millisecondsSinceEpoch;
+    final hasLongCached = cached.any((c) => c.isLong);
     if (!forceRefresh &&
-        cached.isNotEmpty &&
+        cached.length >= 25 &&
+        hasLongCached &&
         now - cached.first.fetchedAt < _cacheTtlMs) {
       return cached;
     }
 
     final results = await Future.wait([
-      _fetchDoubanComments(
+      _fetchDoubanAllComments(
         videoKey: videoKey,
         title: cleanTitle,
         doubanId: doubanId,
         now: now,
         cancelToken: cancelToken,
       ),
-      _fetchBiliComments(
+      _fetchBiliAllComments(
         videoKey: videoKey,
         title: cleanTitle,
         now: now,
@@ -274,7 +276,19 @@ class CommunityCommentService {
       ),
     ]);
 
-    final merged = mergeComments(results[0], results[1]);
+    final doubanPack = results[0];
+    final biliPack = results[1];
+    final mergedShorts = mergeComments(
+      doubanPack.shorts,
+      biliPack.shorts,
+      limit: 120,
+    );
+    final mergedLongs = mergeComments(
+      doubanPack.longs,
+      biliPack.longs,
+      limit: 36,
+    );
+    final merged = [...mergedShorts, ...mergedLongs];
     if (merged.isNotEmpty) {
       await _db.replaceCachedComments(videoKey, merged);
       return merged;
@@ -282,7 +296,42 @@ class CommunityCommentService {
     return cached;
   }
 
-  Future<List<PublicComment>> _fetchDoubanComments({
+  /// 按需获取豆瓣长评完整正文并回写本地缓存
+  Future<String> fetchFullLongReview(
+    PublicComment comment, {
+    CancelToken? cancelToken,
+  }) async {
+    if (!comment.isLong ||
+        comment.source != '豆瓣' ||
+        comment.externalId.isEmpty) {
+      return comment.content;
+    }
+    if (comment.content.length > 700) return comment.content;
+    try {
+      final rid = comment.externalId;
+      final resp = await _dio.get<dynamic>(
+        'https://m.douban.com/rexxar/api/v2/review/$rid',
+        cancelToken: cancelToken,
+        options: Options(
+          headers: {'Referer': 'https://m.douban.com/movie/review/$rid/'},
+        ),
+      );
+      final rawHtml = (_asMap(resp.data)['content'] ?? '').toString();
+      final fullText = htmlToParagraphs(rawHtml);
+      if (fullText.length > comment.content.length) {
+        await _db.updateCachedCommentContent(
+          videoKey: comment.videoKey,
+          externalId: rid,
+          fullContent: fullText,
+        );
+        return fullText;
+      }
+    } catch (_) {}
+    return comment.content;
+  }
+
+  Future<({List<PublicComment> shorts, List<PublicComment> longs})>
+      _fetchDoubanAllComments({
     required String videoKey,
     required String title,
     required String doubanId,
@@ -313,32 +362,80 @@ class CommunityCommentService {
         }
       }
 
-      if (sid.isEmpty) return const [];
+      if (sid.isEmpty) return (shorts: const <PublicComment>[], longs: const <PublicComment>[]);
 
-      // 若指定了 doubanId，先按 movie 试探，空再回退 tv
+      // 解析正确的 movie / tv 类型后并发拉取 2 页热门短评（最多 100 条）+ 1 页热门长评（最多 20 条）
+      final headers = {'Referer': 'https://m.douban.com/movie/subject/$sid/'};
+      String? resolvedType;
+      List<PublicComment> page1Shorts = const [];
+
       for (final typ in {targetType, targetType == 'movie' ? 'tv' : 'movie'}) {
         try {
           final resp = await _dio.get<dynamic>(
             'https://m.douban.com/rexxar/api/v2/$typ/$sid/interests',
-            queryParameters: {'count': 25, 'order_by': 'hot', 'start': 0},
+            queryParameters: {'count': 50, 'order_by': 'hot', 'start': 0},
             cancelToken: cancelToken,
-            options: Options(
-              headers: {'Referer': 'https://m.douban.com/movie/subject/$sid/'},
-            ),
+            options: Options(headers: headers),
           );
           final parsed = parseDoubanInterests(
             _asMap(resp.data),
             videoKey: videoKey,
             nowMs: now,
           );
-          if (parsed.isNotEmpty) return parsed;
-        } catch (_) {
-          // 尝试另一种类型
-        }
+          if (parsed.isNotEmpty) {
+            resolvedType = typ;
+            page1Shorts = parsed;
+            break;
+          }
+        } catch (_) {}
       }
-      return const [];
+
+      if (resolvedType == null) {
+        return (shorts: const <PublicComment>[], longs: const <PublicComment>[]);
+      }
+
+      final extra = await Future.wait<List<PublicComment>>([
+        // 第二页热门短评（50 条）
+        () async {
+          try {
+            final resp = await _dio.get<dynamic>(
+              'https://m.douban.com/rexxar/api/v2/$resolvedType/$sid/interests',
+              queryParameters: {'count': 50, 'order_by': 'hot', 'start': 50},
+              cancelToken: cancelToken,
+              options: Options(headers: headers),
+            );
+            return parseDoubanInterests(
+              _asMap(resp.data),
+              videoKey: videoKey,
+              nowMs: now,
+            );
+          } catch (_) {
+            return const <PublicComment>[];
+          }
+        }(),
+        // 热门长评（20 篇）
+        () async {
+          try {
+            final resp = await _dio.get<dynamic>(
+              'https://m.douban.com/rexxar/api/v2/$resolvedType/$sid/reviews',
+              queryParameters: {'count': 20, 'order_by': 'hot', 'start': 0},
+              cancelToken: cancelToken,
+              options: Options(headers: headers),
+            );
+            return parseDoubanLongReviews(
+              _asMap(resp.data),
+              videoKey: videoKey,
+              nowMs: now,
+            );
+          } catch (_) {
+            return const <PublicComment>[];
+          }
+        }(),
+      ]);
+
+      return (shorts: [...page1Shorts, ...extra[0]], longs: extra[1]);
     } catch (_) {
-      return const [];
+      return (shorts: const <PublicComment>[], longs: const <PublicComment>[]);
     }
   }
 
@@ -360,7 +457,8 @@ class CommunityCommentService {
     return 'buvid3=infoc';
   }
 
-  Future<List<PublicComment>> _fetchBiliComments({
+  Future<({List<PublicComment> shorts, List<PublicComment> longs})>
+      _fetchBiliAllComments({
     required String videoKey,
     required String title,
     required int now,
@@ -403,26 +501,54 @@ class CommunityCommentService {
         if (mediaId != null) break;
       }
 
-      if (mediaId == null) return const [];
+      if (mediaId == null) {
+        return (shorts: const <PublicComment>[], longs: const <PublicComment>[]);
+      }
 
-      final revResp = await _dio.get<dynamic>(
-        'https://api.bilibili.com/pgc/review/short/list',
-        queryParameters: {'media_id': mediaId, 'ps': 15, 'sort': 0},
-        cancelToken: cancelToken,
-        options: Options(
-          headers: {
-            'Referer': 'https://www.bilibili.com/',
-            'Cookie': cookie,
-          },
-        ),
-      );
-      return parseBilibiliShortReviews(
-        _asMap(revResp.data),
-        videoKey: videoKey,
-        nowMs: now,
-      );
+      final headers = {
+        'Referer': 'https://www.bilibili.com/',
+        'Cookie': cookie,
+      };
+      final results = await Future.wait<List<PublicComment>>([
+        () async {
+          try {
+            final resp = await _dio.get<dynamic>(
+              'https://api.bilibili.com/pgc/review/short/list',
+              queryParameters: {'media_id': mediaId, 'ps': 30, 'sort': 0},
+              cancelToken: cancelToken,
+              options: Options(headers: headers),
+            );
+            return parseBilibiliShortReviews(
+              _asMap(resp.data),
+              videoKey: videoKey,
+              nowMs: now,
+            );
+          } catch (_) {
+            return const <PublicComment>[];
+          }
+        }(),
+        () async {
+          try {
+            final resp = await _dio.get<dynamic>(
+              'https://api.bilibili.com/pgc/review/long/list',
+              queryParameters: {'media_id': mediaId, 'ps': 20, 'sort': 0},
+              cancelToken: cancelToken,
+              options: Options(headers: headers),
+            );
+            return parseBilibiliLongReviews(
+              _asMap(resp.data),
+              videoKey: videoKey,
+              nowMs: now,
+            );
+          } catch (_) {
+            return const <PublicComment>[];
+          }
+        }(),
+      ]);
+
+      return (shorts: results[0], longs: results[1]);
     } catch (_) {
-      return const [];
+      return (shorts: const <PublicComment>[], longs: const <PublicComment>[]);
     }
   }
 
@@ -534,27 +660,140 @@ class CommunityCommentService {
     return out;
   }
 
+  static List<PublicComment> parseDoubanLongReviews(
+    Map<String, dynamic> payload, {
+    required String videoKey,
+    required int nowMs,
+  }) {
+    final list = payload['reviews'];
+    if (list is! List) return const [];
+    final out = <PublicComment>[];
+    for (final raw in list) {
+      if (raw is! Map) continue;
+      final title = HtmlCleaner.strip((raw['title'] ?? '').toString());
+      final abstractText = htmlToParagraphs((raw['abstract'] ?? '').toString());
+      if (title.isEmpty && abstractText.isEmpty) continue;
+      final user = raw['user'] is Map ? raw['user'] as Map : const {};
+      final author = (user['name'] ?? '豆友').toString().trim();
+      final avatar = (user['avatar'] ?? '').toString().trim();
+      final rating = raw['rating'] is Map ? raw['rating'] as Map : const {};
+      final stars = (num.tryParse('${rating['value'] ?? 0}')?.round() ?? 0)
+          .clamp(0, 5);
+      final likes = int.tryParse('${raw['useful_count'] ?? 0}') ?? 0;
+      final rawTime = (raw['create_time'] ?? '').toString().trim();
+      final dateText = rawTime.length >= 10 ? rawTime.substring(0, 10) : rawTime;
+      final extId = (raw['id'] ?? '').toString().trim();
+
+      out.add(
+        PublicComment(
+          videoKey: videoKey,
+          source: '豆瓣',
+          author: author.isEmpty ? '豆友' : author,
+          avatarUrl: avatar,
+          ratingStars: stars,
+          content: abstractText,
+          likes: likes,
+          createdText: dateText,
+          kind: 'long',
+          title: title,
+          externalId: extId,
+          fetchedAt: nowMs,
+        ),
+      );
+    }
+    return out;
+  }
+
+  static List<PublicComment> parseBilibiliLongReviews(
+    Map<String, dynamic> payload, {
+    required String videoKey,
+    required int nowMs,
+  }) {
+    final data = payload['data'];
+    final list = data is Map ? data['list'] : null;
+    if (list is! List) return const [];
+    final out = <PublicComment>[];
+    for (final raw in list) {
+      if (raw is! Map) continue;
+      final title = HtmlCleaner.strip((raw['title'] ?? '').toString());
+      final content = htmlToParagraphs((raw['content'] ?? '').toString());
+      if (title.isEmpty && content.isEmpty) continue;
+      final authorMap = raw['author'] is Map ? raw['author'] as Map : const {};
+      final author = (authorMap['uname'] ?? 'B站观众').toString().trim();
+      final avatar = (authorMap['avatar'] ?? '').toString().trim();
+      final score10 = num.tryParse('${raw['score'] ?? 0}') ?? 0;
+      final stars = (score10 / 2).round().clamp(0, 5);
+      final stat = raw['stat'] is Map ? raw['stat'] as Map : const {};
+      final likes = int.tryParse('${stat['likes'] ?? 0}') ?? 0;
+      final ctimeSec = int.tryParse('${raw['ctime'] ?? 0}') ?? 0;
+      var dateText = '';
+      if (ctimeSec > 0) {
+        final dt = DateTime.fromMillisecondsSinceEpoch(ctimeSec * 1000);
+        dateText =
+            '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+      }
+      final extId = (raw['review_id'] ?? '').toString().trim();
+
+      out.add(
+        PublicComment(
+          videoKey: videoKey,
+          source: 'B站',
+          author: author.isEmpty ? 'B站观众' : author,
+          avatarUrl: avatar,
+          ratingStars: stars,
+          content: content,
+          likes: likes,
+          createdText: dateText,
+          kind: 'long',
+          title: title,
+          externalId: extId,
+          fetchedAt: nowMs,
+        ),
+      );
+    }
+    return out;
+  }
+
+  static String htmlToParagraphs(String raw) {
+    if (raw.trim().isEmpty) return '';
+    return raw
+        .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+        .replaceAll(RegExp(r'</p\s*>', caseSensitive: false), '\n\n')
+        .replaceAll(RegExp(r'<[^>]+>'), '')
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
+        .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+        .trim();
+  }
+
   static List<PublicComment> mergeComments(
     List<PublicComment> douban,
-    List<PublicComment> bili,
-  ) {
+    List<PublicComment> bili, {
+    int limit = 120,
+  }) {
     final seen = <String>{};
     final out = <PublicComment>[];
 
     void addUnique(PublicComment c) {
-      final fp = TextNormalizer.normalize(c.content);
-      final key = fp.length > 24 ? fp.substring(0, 24) : fp;
+      final fp = TextNormalizer.normalize(
+        c.title.isNotEmpty ? '${c.title}${c.content}' : c.content,
+      );
+      final key = fp.length > 28 ? fp.substring(0, 28) : fp;
       if (key.isEmpty || !seen.add(key)) return;
       out.add(c);
     }
 
-    // 按热度穿插合并豆瓣与 B站热评，社区感更自然
+    // 穿插合并豆瓣与 B站，优先保留高赞内容
     final maxLen = douban.length > bili.length ? douban.length : bili.length;
     for (var i = 0; i < maxLen; i++) {
       if (i < douban.length) addUnique(douban[i]);
       if (i < bili.length) addUnique(bili[i]);
     }
-    return out.take(36).toList();
+    return out.take(limit).toList();
   }
 
   static String _cleanTitle(String raw) {

@@ -12,6 +12,9 @@ class PublicComment {
     required this.content,
     this.likes = 0,
     this.createdText = '',
+    this.kind = 'short',
+    this.title = '',
+    this.externalId = '',
     required this.fetchedAt,
   });
 
@@ -23,7 +26,32 @@ class PublicComment {
   final String content;
   final int likes;
   final String createdText;
+  final String kind; // short | long
+  final String title; // 长评标题
+  final String externalId; // 长评远端 ID（用于按需加载完整全文）
   final int fetchedAt;
+
+  bool get isLong => kind == 'long';
+
+  PublicComment copyWith({
+    String? content,
+    int? fetchedAt,
+  }) {
+    return PublicComment(
+      videoKey: videoKey,
+      source: source,
+      author: author,
+      avatarUrl: avatarUrl,
+      ratingStars: ratingStars,
+      content: content ?? this.content,
+      likes: likes,
+      createdText: createdText,
+      kind: kind,
+      title: title,
+      externalId: externalId,
+      fetchedAt: fetchedAt ?? this.fetchedAt,
+    );
+  }
 
   Map<String, Object?> toMap() => {
         'video_key': videoKey,
@@ -34,6 +62,9 @@ class PublicComment {
         'content': content,
         'likes': likes,
         'created_text': createdText,
+        'kind': kind,
+        'title': title,
+        'external_id': externalId,
         'fetched_at': fetchedAt,
       };
 
@@ -47,6 +78,9 @@ class PublicComment {
       content: (map['content'] as String?) ?? '',
       likes: (map['likes'] as int?) ?? 0,
       createdText: (map['created_text'] as String?) ?? '',
+      kind: (map['kind'] as String?) ?? 'short',
+      title: (map['title'] as String?) ?? '',
+      externalId: (map['external_id'] as String?) ?? '',
       fetchedAt: (map['fetched_at'] as int?) ?? 0,
     );
   }

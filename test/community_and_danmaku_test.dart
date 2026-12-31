@@ -1,9 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:your_cinema/data/models/community_models.dart';
 import 'package:your_cinema/data/models/video_models.dart';
 import 'package:your_cinema/services/community_comment_service.dart';
 import 'package:your_cinema/services/danmaku_service.dart';
+import 'package:your_cinema/services/download_manager.dart';
+import 'package:your_cinema/ui/widgets/danmaku_overlay.dart';
+import 'package:your_cinema/ui/widgets/danmaku_settings_panel.dart';
 import 'package:your_cinema/ui/widgets/episode_picker_section.dart';
+import 'package:your_cinema/ui/widgets/skeleton.dart';
 
 void main() {
   group('Danmaku compressed codec & 4-platform parsers', () {
@@ -150,5 +155,98 @@ void main() {
       expect(external.label, '第02集');
       expect(external.subtitle, '风起云涌');
     });
+
+    test('parses Douban & Bilibili long reviews and converts HTML paragraphs', () {
+      final dl = CommunityCommentService.parseDoubanLongReviews(
+        {
+          'reviews': [
+            {
+              'id': '1000369',
+              'title': '十年 肖申克的救赎',
+              'abstract': '<p>第一段内容</p><p>第二段内容</p>',
+              'useful_count': 18971,
+              'create_time': '2006-05-12 00:00:00',
+              'rating': {'value': 5},
+              'user': {'name': '大头绿豆', 'avatar': ''},
+            },
+          ],
+        },
+        videoKey: '肖申克的救赎',
+        nowMs: 1,
+      );
+      expect(dl.length, 1);
+      expect(dl.first.isLong, isTrue);
+      expect(dl.first.title, '十年 肖申克的救赎');
+      expect(dl.first.externalId, '1000369');
+      expect(dl.first.content, '第一段内容\n\n第二段内容');
+
+      final bl = CommunityCommentService.parseBilibiliLongReviews(
+        {
+          'data': {
+            'list': [
+              {
+                'review_id': 9981,
+                'title': '深度拉片解析',
+                'content': '镜头语言极佳<br/>节奏克制',
+                'score': 10,
+                'ctime': 1700000000,
+                'stat': {'likes': 420},
+                'author': {'uname': '影评人', 'avatar': ''},
+              },
+            ],
+          },
+        },
+        videoKey: '肖申克的救赎',
+        nowMs: 1,
+      );
+      expect(bl.length, 1);
+      expect(bl.first.isLong, isTrue);
+      expect(bl.first.content, '镜头语言极佳\n节奏克制');
+    });
+
+    test('download retry backoff increases cleanly', () {
+      expect(DownloadManager.computeRetryDelaySeconds(0), 3);
+      expect(DownloadManager.computeRetryDelaySeconds(1), 8);
+      expect(DownloadManager.computeRetryDelaySeconds(2), 15);
+      expect(DownloadManager.computeRetryDelaySeconds(99), 15);
+    });
+  });
+
+  testWidgets('DanmakuSettingsPanel & Skeleton widgets render cleanly', (
+    tester,
+  ) async {
+    DanmakuSettings current = const DanmakuSettings();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              DanmakuSettingsPanel(
+                settings: current,
+                bundle: const DanmakuBundle(
+                  cacheKey: 'k',
+                  items: [],
+                  sourceCounts: {'B站': 1200, '爱奇艺': 800},
+                  updatedAt: 1,
+                ),
+                loading: false,
+                onChanged: (next) => current = next,
+                onRefresh: () {},
+              ),
+              const SkeletonChipWrap(),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('弹幕设置'), findsOneWidget);
+    expect(find.text('显示区域'), findsOneWidget);
+    expect(find.text('字号大小'), findsOneWidget);
+    expect(find.text('不透明度'), findsOneWidget);
+    expect(find.text('重新获取'), findsOneWidget);
+
+    await tester.tap(find.text('全屏'));
+    expect(current.areaFraction, 1.0);
   });
 }
