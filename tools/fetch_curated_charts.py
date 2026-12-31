@@ -11,6 +11,7 @@ import re
 import ssl
 import sys
 import time
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -120,7 +121,16 @@ def normalize_rexxar_item(item: dict) -> dict | None:
     if not region and isinstance(item.get("countries"), list):
         region = " ".join(str(c) for c in item["countries"])
 
-    quote = (item.get("description") or item.get("comment") or "").strip()
+    raw_desc = item.get("description")
+    raw_comment = item.get("comment")
+    if isinstance(raw_desc, str) and raw_desc.strip():
+        quote = raw_desc.strip()
+    elif isinstance(raw_comment, str) and raw_comment.strip():
+        quote = raw_comment.strip()
+    elif isinstance(raw_comment, dict):
+        quote = str(raw_comment.get("comment") or "").strip()
+    else:
+        quote = ""
     if len(quote) > 80:
         quote = quote[:80].rstrip() + "…"
 
@@ -169,6 +179,54 @@ def fetch_rexxar_collection(collection_id: str, max_items: int = 50) -> list[dic
     return items
 
 
+def fetch_rexxar_recommend(
+    tag: str,
+    sort: str = "U",
+    score_range: str | None = None,
+    max_items: int = 45,
+) -> list[dict]:
+    items = []
+    start = 0
+    while start < max_items:
+        count = min(50, max_items - start)
+        params = {
+            "refresh": 0,
+            "start": start,
+            "count": count,
+            "selected_categories": "{}",
+            "uncollect": "false",
+            "tags": tag,
+            "sort": sort,
+        }
+        if score_range:
+            params["score_range"] = score_range
+        url = (
+            "https://m.douban.com/rexxar/api/v2/movie/recommend?"
+            + urllib.parse.urlencode(params)
+        )
+        data = fetch_json(url, mobile=True)
+        if not data:
+            break
+        batch = data.get("items") or []
+        if not batch:
+            break
+        for raw in batch:
+            if not isinstance(raw, dict):
+                continue
+            item_type = raw.get("type")
+            if item_type and item_type not in ("movie", "tv"):
+                continue
+            parsed = normalize_rexxar_item(raw)
+            if parsed:
+                items.append(parsed)
+        total = data.get("total") or 0
+        start += len(batch)
+        if start >= total or len(batch) < count:
+            break
+        time.sleep(0.2)
+    return items
+
+
 def fetch_douban_subject(subject_id: str) -> dict | None:
     url = f"https://m.douban.com/rexxar/api/v2/movie/{subject_id}"
     raw = fetch_json(url, mobile=True)
@@ -206,7 +264,7 @@ def merge_dedup(lists: list[list[dict]], limit: int) -> list[dict]:
     return merged
 
 
-# 公认影史哲思电影片单（豆瓣高分 + Sight & Sound 影史公认作品，全部实时拉取豆瓣真实元数据）
+# 公认影史哲思电影片单（备用豆瓣条目 ID，优先通过豆瓣官方标签推荐实时拉取）
 PHILOSOPHY_SUBJECT_IDS = [
     "1292064",  # 楚门的世界
     "1291843",  # 黑客帝国
@@ -220,9 +278,9 @@ PHILOSOPHY_SUBJECT_IDS = [
     "1929463",  # 少年派的奇幻漂流
     "5322596",  # 超脱
     "1292217",  # 穆赫兰道
-    "1292288",  # 潜行者
-    "1292484",  # 第七封印
-    "1292209",  # 野草莓
+    "1295656",  # 潜行者
+    "1293234",  # 第七封印
+    "1293071",  # 野草莓
     "1291839",  # 银翼杀手
     "10512661", # 银翼杀手2049
     "21324900", # 降临
@@ -231,11 +289,11 @@ PHILOSOPHY_SUBJECT_IDS = [
     "1865703",  # 红辣椒
     "6722879",  # 她
     "4160540",  # 机械姬
-    "20438964", # 鸟人
+    "20438962", # 鸟人
     "27010768", # 寄生虫
-    "26842704", # 燃烧
+    "26842702", # 燃烧
     "30314848", # 瞬息全宇宙
-    "1292399",  # 飞向太空
+    "1300977",  # 飞向太空
     "2028645",  # 生命之树
     "1291581",  # 春夏秋冬又一春
 ]
@@ -305,11 +363,20 @@ def main():
         charts[key] = merged
         print(f"Chart {key:20s}: {len(merged)} items")
 
-    # 拉取影史公认哲思片单真实豆瓣条目
-    print(f"Fetching {len(PHILOSOPHY_SUBJECT_IDS)} philosophy subjects from Douban...")
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        phil_raw = [x for x in ex.map(fetch_douban_subject, PHILOSOPHY_SUBJECT_IDS) if x]
-    charts["philosophy"] = merge_dedup([phil_raw], 35)
+    # 拉取豆瓣高分哲思电影片单（与客户端实时推荐接口保持一致，失败时回退条目拉取）
+    print("Fetching philosophy movies from Douban recommend API...")
+    phil_raw = fetch_rexxar_recommend(
+        tag="哲学",
+        sort="U",
+        score_range="8,10",
+        max_items=45,
+    )
+    if len(phil_raw) < 20:
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            phil_raw.extend(
+                x for x in ex.map(fetch_douban_subject, PHILOSOPHY_SUBJECT_IDS) if x
+            )
+    charts["philosophy"] = merge_dedup([phil_raw], 45)
     print(f"Chart {'philosophy':20s}: {len(charts['philosophy'])} items")
 
     out_path = os.path.join(

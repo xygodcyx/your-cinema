@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:your_cinema/data/charts/chart_catalog.dart';
 import 'package:your_cinema/data/models/chart_models.dart';
 import 'package:your_cinema/data/models/video_models.dart';
 import 'package:your_cinema/services/douban_chart_service.dart';
@@ -13,6 +14,8 @@ import 'package:your_cinema/services/maccms_client.dart';
 class _RealHttpOverrides extends HttpOverrides {}
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('Dynamic data fetches live without stale caching', () {
     test('DoubanChartService.refreshChart fetches live data on every call and respects limit', () async {
       await HttpOverrides.runWithHttpOverrides(() async {
@@ -82,6 +85,114 @@ void main() {
         expect(second.length, 1);
         expect(first.first.title, '实时电影第1次');
         expect(second.first.title, '实时电影第2次');
+      }, _RealHttpOverrides());
+    });
+
+    test('DoubanChartService fetches recommendTag charts live, retries transient 403, and falls back to static snapshot when offline', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        var recommendCalls = 0;
+        var seenTag = '';
+        var seenScoreRange = '';
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+
+        server.listen((req) async {
+          if (req.uri.path.contains('/movie/recommend')) {
+            recommendCalls++;
+            seenTag = req.uri.queryParameters['tags'] ?? '';
+            seenScoreRange = req.uri.queryParameters['score_range'] ?? '';
+            // 首次返回 403 模拟豆瓣瞬态限流，验证自动重试成功
+            if (recommendCalls == 1) {
+              req.response
+                ..statusCode = 403
+                ..write('rate limited');
+              await req.response.close();
+              return;
+            }
+            req.response
+              ..statusCode = 200
+              ..headers.contentType = ContentType.json
+              ..write(
+                jsonEncode({
+                  'total': 2,
+                  'items': [
+                    {
+                      'type': 'ad',
+                      'title': '广告占位',
+                    },
+                    {
+                      'id': '1292064',
+                      'title': '楚门的世界',
+                      'card_subtitle': '1998 / 美国 / 剧情 科幻 / 彼得·威尔 / 金·凯瑞',
+                      'rating': {'value': 9.4},
+                      'pic': {'normal': 'https://img.example/truman.jpg'},
+                      'comment': {'comment': '早安，午安，晚安。'},
+                      'type': 'movie',
+                    },
+                  ],
+                }),
+              );
+            await req.response.close();
+            return;
+          }
+          // 其余接口全部 403，验证 fetchGroupLive 回退到静态快照且不返回空分类
+          req.response
+            ..statusCode = 403
+            ..write('blocked');
+          await req.response.close();
+        });
+
+        final dio = Dio();
+        dio.interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              options.path = options.path.replaceFirst(
+                'https://m.douban.com',
+                'http://127.0.0.1:${server.port}',
+              );
+              handler.next(options);
+            },
+          ),
+        );
+
+        final svc = DoubanChartService(dio: dio);
+        final philDef = ChartCatalog.byKey('philosophy')!;
+        final philLive = await svc.refreshChart(philDef, limit: 10);
+
+        expect(recommendCalls, 2);
+        expect(seenTag, '哲学');
+        expect(seenScoreRange, '8,10');
+        expect(philLive.length, 1);
+        expect(philLive.first.title, '楚门的世界');
+        expect(philLive.first.quote, '早安，午安，晚安。');
+
+        // 模拟全部网络请求被拦截：fetchGroupLive 仍应为全部内置分类提供非空静态兜底
+        final blockedDio = Dio();
+        blockedDio.interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              handler.reject(
+                DioException(
+                  requestOptions: options,
+                  type: DioExceptionType.connectionError,
+                ),
+              );
+            },
+          ),
+        );
+        final offlineSvc = DoubanChartService(dio: blockedDio);
+        final stylesMap = await offlineSvc.fetchGroupLive(
+          ChartGroup.styles,
+          limit: 15,
+        );
+        for (final def in ChartCatalog.byGroup(ChartGroup.styles)) {
+          final list = stylesMap[def.key] ?? const [];
+          expect(
+            list,
+            isNotEmpty,
+            reason: 'Offline fallback must populate ${def.key} (${def.title})',
+          );
+        }
       }, _RealHttpOverrides());
     });
 

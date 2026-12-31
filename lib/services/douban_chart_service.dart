@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
 
@@ -8,9 +9,8 @@ import '../data/charts/chart_catalog.dart';
 import '../data/models/chart_models.dart';
 
 /// 豆瓣权威榜单实时拉取服务：
-/// - 默认每次直接从豆瓣 Rexxar 官方接口实时拉取最新榜单，不写入 SQLite 动态缓存；
-/// - 应用内置静态快照 `assets/data/curated_charts.json` 仅用于无在线榜单接口的主题片单（如哲思）、
-///   离线兜底与本地拼音词库。
+/// - 默认每次直接从豆瓣 Rexxar 官方接口实时拉取最新榜单（涵盖 subject_collection 榜单与 movie/recommend 标签推荐），不写入 SQLite 动态缓存；
+/// - 应用内置静态快照 `assets/data/curated_charts.json` 用于离线/限流兜底与本地拼音词库。
 class DoubanChartService {
   DoubanChartService({
     Dio? dio,
@@ -37,24 +37,39 @@ class DoubanChartService {
   Map<String, List<ChartEntry>>? _staticAssetCharts;
   Future<Map<String, List<ChartEntry>>>? _loadingStatic;
 
-  Future<Map<String, List<ChartEntry>>> _loadStaticAssetMap() async {
+  Future<Map<String, List<ChartEntry>>> _loadStaticAssetMap() {
     final existing = _staticAssetCharts;
-    if (existing != null) return existing;
-    _loadingStatic ??= () async {
+    if (existing != null) return Future.value(existing);
+    return _loadingStatic ??= _loadStaticAssetMapInternal();
+  }
+
+  Future<Map<String, List<ChartEntry>>> _loadStaticAssetMapInternal() async {
+    try {
+      final rawJson = await rootBundle.loadString(
+        'assets/data/curated_charts.json',
+      );
+      Map<String, List<ChartEntry>> parsed;
       try {
-        final rawJson = await rootBundle.loadString(
-          'assets/data/curated_charts.json',
-        );
-        final parsed = await Isolate.run(() => _parseSeedJson(rawJson));
-        _staticAssetCharts = parsed;
-        return parsed;
+        // 通过静态方法启动 Isolate，避免实例闭包捕获 `this`（含 Dio / Future）导致发送失败
+        parsed = await _parseSeedJsonInIsolate(rawJson);
       } catch (_) {
-        return const <String, List<ChartEntry>>{};
-      } finally {
-        _loadingStatic = null;
+        parsed = _parseSeedJson(rawJson);
       }
-    }();
-    return _loadingStatic!;
+      if (parsed.isNotEmpty) {
+        _staticAssetCharts = parsed;
+      }
+      return parsed;
+    } catch (_) {
+      return const <String, List<ChartEntry>>{};
+    } finally {
+      _loadingStatic = null;
+    }
+  }
+
+  static Future<Map<String, List<ChartEntry>>> _parseSeedJsonInIsolate(
+    String rawJson,
+  ) {
+    return Isolate.run(() => _parseSeedJson(rawJson));
   }
 
   static Map<String, List<ChartEntry>> _parseSeedJson(String rawJson) {
@@ -97,7 +112,7 @@ class DoubanChartService {
     return out;
   }
 
-  /// 实时获取榜单数据（不读写 SQLite 动态缓存；仅无官方接口或离线失败时回退内置静态快照）
+  /// 实时获取榜单数据（不读写 SQLite 动态缓存；仅无官方接口或离线/限流失败时回退内置静态快照）
   Future<List<ChartEntry>> loadChart(
     String chartKey, {
     int? limit,
@@ -105,7 +120,7 @@ class DoubanChartService {
     void Function(List<ChartEntry> partial)? onPartial,
   }) async {
     final def = ChartCatalog.byKey(chartKey);
-    if (def == null || def.rexxarIds.isEmpty) {
+    if (def == null || !def.supportsLiveFetch) {
       return loadStaticChart(chartKey, limit: limit);
     }
     return refreshChart(
@@ -116,14 +131,87 @@ class DoubanChartService {
     );
   }
 
-  /// 从豆瓣 Rexxar 官方榜单接口实时拉取最新条目
+  static bool _isRetryableError(Object error) {
+    if (error is! DioException) return false;
+    if (error.type == DioExceptionType.cancel) return false;
+    // 断网 / DNS 不可达时快速失败，立即回退内置静态快照，避免长耗时等待
+    if (error.type == DioExceptionType.connectionError) return false;
+    final status = error.response?.statusCode;
+    if (status != null) {
+      return status == 403 || status == 429 || status >= 500;
+    }
+    return error.type == DioExceptionType.connectionTimeout ||
+        error.type == DioExceptionType.receiveTimeout ||
+        error.type == DioExceptionType.sendTimeout;
+  }
+
+  static bool _isConnectionUnreachable(Object error) {
+    return error is DioException &&
+        error.type == DioExceptionType.connectionError;
+  }
+
+  static Future<void> _delayCancelable(
+    Duration duration,
+    CancelToken? cancelToken,
+  ) async {
+    if (cancelToken == null) {
+      await Future<void>.delayed(duration);
+      return;
+    }
+    if (cancelToken.isCancelled) return;
+    final completer = Completer<void>();
+    final timer = Timer(duration, () {
+      if (!completer.isCompleted) completer.complete();
+    });
+    cancelToken.whenCancel.then((_) {
+      timer.cancel();
+      if (!completer.isCompleted) completer.complete();
+    });
+    await completer.future;
+  }
+
+  Future<({Response<dynamic>? response, bool unreachable})> _getWithRetry(
+    String url, {
+    required Map<String, dynamic> queryParameters,
+    CancelToken? cancelToken,
+    int maxRetries = 1,
+  }) async {
+    const backoff = Duration(milliseconds: 350);
+    for (var attempt = 0; attempt <= maxRetries; attempt++) {
+      if (cancelToken?.isCancelled ?? false) {
+        return (response: null, unreachable: false);
+      }
+      try {
+        final resp = await _dio.get<dynamic>(
+          url,
+          queryParameters: queryParameters,
+          cancelToken: cancelToken,
+        );
+        return (response: resp, unreachable: false);
+      } catch (e) {
+        if (cancelToken?.isCancelled ?? false) {
+          return (response: null, unreachable: false);
+        }
+        if (_isConnectionUnreachable(e)) {
+          return (response: null, unreachable: true);
+        }
+        if (attempt >= maxRetries || !_isRetryableError(e)) {
+          return (response: null, unreachable: false);
+        }
+        await _delayCancelable(backoff, cancelToken);
+      }
+    }
+    return (response: null, unreachable: false);
+  }
+
+  /// 从豆瓣 Rexxar 官方榜单/标签推荐接口实时拉取最新条目
   Future<List<ChartEntry>> refreshChart(
     ChartDefinition def, {
     int? limit,
     CancelToken? cancelToken,
     void Function(List<ChartEntry> partial)? onPartial,
   }) async {
-    if (def.rexxarIds.isEmpty) {
+    if (!def.supportsLiveFetch) {
       return loadStaticChart(def.key, limit: limit);
     }
 
@@ -132,8 +220,44 @@ class DoubanChartService {
     final seenTitles = <String>{};
     final collected = <ChartEntry>[];
     final maxPerCollection = limit ?? (def.key == 'douban_top250' ? 250 : 40);
+    var hostUnreachable = false;
+
+    void appendBatch(List<dynamic> rawItems) {
+      var addedThisPage = 0;
+      for (final raw in rawItems) {
+        if (raw is! Map<String, dynamic>) continue;
+        final itemType = raw['type'];
+        if (itemType != null && itemType != 'movie' && itemType != 'tv') {
+          continue;
+        }
+        final entry = parseRexxarItem(
+          chartKey: def.key,
+          raw: raw,
+          rank: collected.length + 1,
+          updatedAt: now,
+        );
+        if (entry == null) continue;
+        if ((entry.doubanId.isNotEmpty && seenIds.contains(entry.doubanId)) ||
+            seenTitles.contains(entry.title)) {
+          continue;
+        }
+        if (entry.doubanId.isNotEmpty) seenIds.add(entry.doubanId);
+        seenTitles.add(entry.title);
+        collected.add(entry);
+        addedThisPage++;
+        if (limit != null && collected.length >= limit) break;
+      }
+
+      if (addedThisPage > 0 && !(cancelToken?.isCancelled ?? false)) {
+        final snap = limit != null && collected.length > limit
+            ? collected.take(limit).toList()
+            : List<ChartEntry>.unmodifiable(collected);
+        onPartial?.call(snap);
+      }
+    }
 
     for (final cid in def.rexxarIds) {
+      if (hostUnreachable) break;
       if (cancelToken?.isCancelled ?? false) break;
       if (limit != null && collected.length >= limit) break;
 
@@ -146,53 +270,73 @@ class DoubanChartService {
             ? (limit - collected.length + 4)
             : (maxPerCollection - start);
         final count = remaining.clamp(1, 50);
-        try {
-          final resp = await _dio.get<dynamic>(
-            'https://m.douban.com/rexxar/api/v2/subject_collection/$cid/items',
-            queryParameters: {'start': start, 'count': count},
-            cancelToken: cancelToken,
-          );
-          final data = resp.data;
-          if (data is! Map<String, dynamic>) break;
-          final rawItems =
-              (data['subject_collection_items'] as List<dynamic>?) ?? const [];
-          if (rawItems.isEmpty) break;
-
-          var addedThisPage = 0;
-          for (final raw in rawItems) {
-            if (raw is! Map<String, dynamic>) continue;
-            final entry = parseRexxarItem(
-              chartKey: def.key,
-              raw: raw,
-              rank: collected.length + 1,
-              updatedAt: now,
-            );
-            if (entry == null) continue;
-            if ((entry.doubanId.isNotEmpty &&
-                    seenIds.contains(entry.doubanId)) ||
-                seenTitles.contains(entry.title)) {
-              continue;
-            }
-            if (entry.doubanId.isNotEmpty) seenIds.add(entry.doubanId);
-            seenTitles.add(entry.title);
-            collected.add(entry);
-            addedThisPage++;
-            if (limit != null && collected.length >= limit) break;
-          }
-
-          if (addedThisPage > 0 && !(cancelToken?.isCancelled ?? false)) {
-            final snap = limit != null && collected.length > limit
-                ? collected.take(limit).toList()
-                : List<ChartEntry>.unmodifiable(collected);
-            onPartial?.call(snap);
-          }
-
-          final total = (data['total'] as num?)?.toInt() ?? 0;
-          start += rawItems.length;
-          if (start >= total || rawItems.length < count) break;
-        } catch (_) {
+        final fetched = await _getWithRetry(
+          'https://m.douban.com/rexxar/api/v2/subject_collection/$cid/items',
+          queryParameters: {'start': start, 'count': count},
+          cancelToken: cancelToken,
+        );
+        if (fetched.unreachable) {
+          hostUnreachable = true;
           break;
         }
+        final data = fetched.response?.data;
+        if (data is! Map<String, dynamic>) break;
+        final rawItems =
+            (data['subject_collection_items'] as List<dynamic>?) ?? const [];
+        if (rawItems.isEmpty) break;
+
+        appendBatch(rawItems);
+
+        final total = (data['total'] as num?)?.toInt() ?? 0;
+        start += rawItems.length;
+        if (start >= total || rawItems.length < count) break;
+      }
+    }
+
+    final tag = def.recommendTag?.trim() ?? '';
+    if (!hostUnreachable &&
+        tag.isNotEmpty &&
+        !(cancelToken?.isCancelled ?? false) &&
+        (limit == null || collected.length < limit)) {
+      var start = 0;
+      while (start < maxPerCollection) {
+        if (cancelToken?.isCancelled ?? false) break;
+        if (limit != null && collected.length >= limit) break;
+
+        final remaining = limit != null
+            ? (limit - collected.length + 4)
+            : (maxPerCollection - start);
+        final count = remaining.clamp(1, 50);
+        final fetched = await _getWithRetry(
+          'https://m.douban.com/rexxar/api/v2/movie/recommend',
+          queryParameters: {
+            'refresh': 0,
+            'start': start,
+            'count': count,
+            'selected_categories': '{}',
+            'uncollect': 'false',
+            'tags': tag,
+            'sort': def.recommendSort,
+            if (def.recommendScoreRange != null &&
+                def.recommendScoreRange!.trim().isNotEmpty)
+              'score_range': def.recommendScoreRange!.trim(),
+          },
+          cancelToken: cancelToken,
+        );
+        if (fetched.unreachable) {
+          hostUnreachable = true;
+          break;
+        }
+        final data = fetched.response?.data;
+        if (data is! Map<String, dynamic>) break;
+        final rawItems = (data['items'] as List<dynamic>?) ?? const [];
+        if (rawItems.isEmpty) break;
+
+        appendBatch(rawItems);
+
+        final total = (data['total'] as num?)?.toInt() ?? 0;
+        start += rawItems.length;
+        if (start >= total || rawItems.length < count) break;
       }
     }
 
@@ -211,7 +355,7 @@ class DoubanChartService {
   Future<Map<String, List<ChartEntry>>> fetchGroupLive(
     ChartGroup group, {
     int? limit,
-    int concurrency = 4,
+    int concurrency = 3,
     CancelToken? cancelToken,
     void Function(String chartKey, List<ChartEntry> entries)? onChartLoaded,
     void Function(int done, int total)? onProgress,
@@ -230,16 +374,26 @@ class DoubanChartService {
         if (idx >= targets.length) break;
         final def = targets[idx];
         try {
-          final entries = await refreshChart(
+          var entries = await refreshChart(
             def,
             limit: limit,
             cancelToken: cancelToken,
           );
+          if (entries.isEmpty && !(cancelToken?.isCancelled ?? false)) {
+            entries = await loadStaticChart(def.key, limit: limit);
+          }
           if (!(cancelToken?.isCancelled ?? false)) {
             result[def.key] = entries;
             onChartLoaded?.call(def.key, entries);
           }
         } catch (_) {
+          if (!(cancelToken?.isCancelled ?? false)) {
+            final fallback = await loadStaticChart(def.key, limit: limit);
+            if (!(cancelToken?.isCancelled ?? false)) {
+              result[def.key] = fallback;
+              onChartLoaded?.call(def.key, fallback);
+            }
+          }
         } finally {
           if (!(cancelToken?.isCancelled ?? false)) {
             done++;
@@ -296,7 +450,16 @@ class DoubanChartService {
       releaseDate = raw['release_date'] as String;
     }
 
-    var quote = (raw['description'] ?? raw['comment'] ?? '').toString().trim();
+    var quote = '';
+    final desc = raw['description'];
+    final comment = raw['comment'];
+    if (desc is String && desc.trim().isNotEmpty) {
+      quote = desc.trim();
+    } else if (comment is String && comment.trim().isNotEmpty) {
+      quote = comment.trim();
+    } else if (comment is Map) {
+      quote = (comment['comment'] ?? '').toString().trim();
+    }
     if (quote.length > 80) {
       quote = '${quote.substring(0, 80).trimRight()}…';
     }

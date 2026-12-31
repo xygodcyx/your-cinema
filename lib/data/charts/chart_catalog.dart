@@ -123,7 +123,9 @@ class ChartCatalog {
       key: 'philosophy',
       title: '哲思',
       group: ChartGroup.styles,
-      sourceLabel: '影史公认哲思片单',
+      sourceLabel: '豆瓣高分哲思电影',
+      recommendTag: '哲学',
+      recommendScoreRange: '8,10',
     ),
     ChartDefinition(
       key: 'indie_niche',

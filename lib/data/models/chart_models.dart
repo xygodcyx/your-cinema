@@ -14,6 +14,9 @@ class ChartDefinition {
     required this.group,
     required this.sourceLabel,
     this.rexxarIds = const [],
+    this.recommendTag,
+    this.recommendSort = 'U',
+    this.recommendScoreRange,
     this.doubanChartType,
   });
 
@@ -22,7 +25,13 @@ class ChartDefinition {
   final ChartGroup group;
   final String sourceLabel;
   final List<String> rexxarIds;
+  final String? recommendTag;
+  final String recommendSort;
+  final String? recommendScoreRange;
   final int? doubanChartType;
+
+  bool get supportsLiveFetch =>
+      rexxarIds.isNotEmpty || (recommendTag?.trim().isNotEmpty ?? false);
 }
 
 class ChartEntry {

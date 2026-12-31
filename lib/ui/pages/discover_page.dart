@@ -31,7 +31,7 @@ class DiscoverPage extends StatefulWidget {
 class _DiscoverGroupState {
   final Map<String, List<ChartEntry>> railEntries = {};
   CancelToken? token;
-  bool loading = false;
+  bool fetching = false;
   bool refreshing = false;
   bool completed = false;
   int loadDone = 0;
@@ -136,16 +136,16 @@ class _DiscoverPageState extends State<DiscoverPage>
     for (final entry in _groups.entries) {
       if (entry.key == group) continue;
       final other = entry.value;
-      if (other.loading && !other.completed) {
+      if (other.fetching && !other.completed) {
         other.token?.cancel();
-        other.loading = false;
+        other.fetching = false;
         other.refreshing = false;
         other.loadDone = 0;
         other.loadTotal = 0;
       }
     }
     final state = _groups[group]!;
-    if (state.completed || state.loading) return;
+    if (state.completed || state.fetching) return;
     _loadGroup(group);
   }
 
@@ -162,11 +162,8 @@ class _DiscoverPageState extends State<DiscoverPage>
     final defs = ChartCatalog.byGroup(group);
     if (mounted) {
       setState(() {
-        if (!isRefresh) {
-          state.loading = state.railEntries.isEmpty;
-        } else {
-          state.refreshing = true;
-        }
+        state.fetching = true;
+        state.refreshing = isRefresh;
         state.loadDone = 0;
         state.loadTotal = defs.length;
       });
@@ -179,8 +176,9 @@ class _DiscoverPageState extends State<DiscoverPage>
       onChartLoaded: (key, entries) {
         if (!mounted || token.isCancelled) return;
         setState(() {
-          state.railEntries[key] = entries;
-          if (state.loading) state.loading = false;
+          if (entries.isNotEmpty || !state.railEntries.containsKey(key)) {
+            state.railEntries[key] = entries;
+          }
         });
       },
       onProgress: (done, total) {
@@ -194,7 +192,7 @@ class _DiscoverPageState extends State<DiscoverPage>
 
     if (!mounted || token.isCancelled) return;
     setState(() {
-      state.loading = false;
+      state.fetching = false;
       state.refreshing = false;
       state.completed = true;
       state.loadDone = 0;
@@ -202,11 +200,24 @@ class _DiscoverPageState extends State<DiscoverPage>
     });
   }
 
+  Future<void> _reloadSingleRail(ChartGroup group, ChartDefinition def) async {
+    final state = _groups[group]!;
+    final svc = context.read<DoubanChartService>();
+    final entries = await svc.refreshChart(def, limit: 15);
+    if (!mounted || entries.isEmpty) return;
+    setState(() {
+      state.railEntries[def.key] = entries;
+    });
+  }
+
   Future<void> _selectStyle(String? key) async {
     _styleToken?.cancel();
+    final preloaded = key != null
+        ? (_groups[ChartGroup.styles]!.railEntries[key] ?? const <ChartEntry>[])
+        : const <ChartEntry>[];
     setState(() {
       _selectedStyleKey = key;
-      _styleEntries = const [];
+      _styleEntries = preloaded;
       _loadingStyle = key != null;
       _refreshingStyle = false;
     });
@@ -228,7 +239,10 @@ class _DiscoverPageState extends State<DiscoverPage>
     );
     if (!mounted || token.isCancelled || _selectedStyleKey != key) return;
     setState(() {
-      _styleEntries = all;
+      if (all.isNotEmpty) {
+        _styleEntries = all;
+        _groups[ChartGroup.styles]!.railEntries[key] = all.take(15).toList();
+      }
       _loadingStyle = false;
     });
   }
@@ -259,11 +273,13 @@ class _DiscoverPageState extends State<DiscoverPage>
       );
       if (!mounted || token.isCancelled) return;
       setState(() {
-        if (_selectedStyleKey == key) {
-          _styleEntries = fresh;
+        if (fresh.isNotEmpty) {
+          if (_selectedStyleKey == key) {
+            _styleEntries = fresh;
+          }
+          _groups[ChartGroup.styles]!.railEntries[def.key] =
+              fresh.take(15).toList();
         }
-        _groups[ChartGroup.styles]!.railEntries[def.key] =
-            fresh.take(15).toList();
         _refreshingStyle = false;
       });
       return;
@@ -493,7 +509,7 @@ class _DiscoverPageState extends State<DiscoverPage>
                 : null,
           )
         else if (!showStyleGrid &&
-            (state.loading ||
+            (state.fetching ||
                 (state.loadTotal > 0 && state.loadDone < state.loadTotal)))
           LoadingProgressBar(
             label: '加载榜单',
@@ -526,6 +542,8 @@ class _DiscoverPageState extends State<DiscoverPage>
                             child: _ChartRailSection(
                               definition: def,
                               entries: state.railEntries[def.key] ?? const [],
+                              isLoading: state.fetching,
+                              onRetry: () => _reloadSingleRail(group, def),
                               onOpenAll: () => _openChart(def),
                               onTapEntry: _openDetail,
                             ),
@@ -545,11 +563,29 @@ class _DiscoverPageState extends State<DiscoverPage>
       return const SkeletonPosterGrid(count: 9);
     }
     if (entries.isEmpty) {
-      return Center(
-        child: Text(
-          '暂无影片',
-          style: TextStyle(color: cs.onSurfaceVariant),
-        ),
+      return CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '暂无影片',
+                    style: TextStyle(color: cs.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton(
+                    onPressed: _refreshCurrentGroup,
+                    child: const Text('重试'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       );
     }
 
@@ -663,12 +699,16 @@ class _ChartRailSection extends StatelessWidget {
   const _ChartRailSection({
     required this.definition,
     required this.entries,
+    required this.isLoading,
+    required this.onRetry,
     required this.onOpenAll,
     required this.onTapEntry,
   });
 
   final ChartDefinition definition;
   final List<ChartEntry> entries;
+  final bool isLoading;
+  final VoidCallback onRetry;
   final VoidCallback onOpenAll;
   final ValueChanged<ChartEntry> onTapEntry;
 
@@ -736,7 +776,14 @@ class _ChartRailSection extends StatelessWidget {
             child: SizedBox(
               height: railH,
               child: entries.isEmpty
-                  ? const SkeletonPosterRow()
+                  ? (isLoading
+                      ? const SkeletonPosterRow()
+                      : Center(
+                          child: TextButton(
+                            onPressed: onRetry,
+                            child: const Text('重试'),
+                          ),
+                        ))
                   : ListView.separated(
                       padding: EdgeInsets.symmetric(horizontal: hPad),
                       scrollDirection: Axis.horizontal,

@@ -134,7 +134,9 @@ class _ChartDetailPageState extends State<ChartDetailPage> {
 
     if (!mounted || token.isCancelled) return;
     setState(() {
-      st.entries = data;
+      if (data.isNotEmpty || !isRefresh) {
+        st.entries = data;
+      }
       st.loading = false;
       st.refreshing = false;
       st.loaded = true;
@@ -522,7 +524,7 @@ class _ChartDetailPageState extends State<ChartDetailPage> {
             ),
           ),
           actions: [
-            if (_currentDef.rexxarIds.isNotEmpty)
+            if (_currentDef.supportsLiveFetch)
               IconButton(
                 tooltip: '刷新',
                 onPressed: currentState.refreshing ? null : _refreshCurrent,
