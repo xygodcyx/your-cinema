@@ -244,10 +244,31 @@ class _MockInnerTabPageState extends State<_MockInnerTabPage>
         if (i == 0 && widget.includeHorizontalRailInFirstTab) {
           return Column(
             children: [
-              Expanded(child: Center(child: Text(label))),
-              SizedBox(
-                height: 160,
-                child: HorizontalEdgeHandoff(
+              Expanded(
+                child: ColoredBox(
+                  key: const ValueKey('non_horizontal_area'),
+                  color: Colors.white,
+                  child: Center(child: Text(label)),
+                ),
+              ),
+              HorizontalSwipeExclusion(
+                child: SizedBox(
+                  height: 44,
+                  child: ListView.builder(
+                    key: const ValueKey('short_rail'),
+                    scrollDirection: Axis.horizontal,
+                    physics: const ClampingScrollPhysics(),
+                    itemCount: 2,
+                    itemBuilder: (_, j) => SizedBox(
+                      width: 80,
+                      child: Center(child: Text('短项$j')),
+                    ),
+                  ),
+                ),
+              ),
+              HorizontalSwipeExclusion(
+                child: SizedBox(
+                  height: 160,
                   child: ListView.builder(
                     key: const ValueKey('test_rail'),
                     scrollDirection: Axis.horizontal,
@@ -414,7 +435,7 @@ void main() {
       expect(find.text('当前:片库-下载'), findsOneWidget);
     });
 
-    testWidgets('横向海报轨未到底先滚海报，滚到底部后继续滑动顺势切 Tab', (
+    testWidgets('在横向列表区域滑动（含左右边界与短列表）绝不触发切 Tab，非横向区域滑动正常切换', (
       tester,
     ) async {
       await tester.binding.setSurfaceSize(const Size(400, 800));
@@ -429,9 +450,11 @@ void main() {
       await tester.pumpAndSettle();
 
       final rail = find.byKey(const ValueKey('test_rail'));
+      final shortRail = find.byKey(const ValueKey('short_rail'));
+      final nonHorizontal = find.byKey(const ValueKey('non_horizontal_area'));
       expect(find.text('当前:发现-榜单'), findsOneWidget);
 
-      // 在海报轨上左拖 180px：仅滚动海报，不误切到「海外」
+      // 1. 在可滚海报轨上左拖：仅滚动海报，不切 Tab
       await tester.drag(rail, const Offset(-180, 0));
       await tester.pumpAndSettle();
       expect(find.text('当前:发现-榜单'), findsOneWidget);
@@ -441,10 +464,26 @@ void main() {
       );
       expect(railScrollable.position.pixels, greaterThan(100));
 
-      // 先滚到海报轨最右端，再继续向右翻，应顺势切到「海外」
+      // 2. 滚到海报轨最右端后继续强力左滑，仍不触发切 Tab
       railScrollable.position.jumpTo(railScrollable.position.maxScrollExtent);
       await tester.pump();
       await _swipeRightward(tester, rail);
+      expect(find.text('当前:发现-榜单'), findsOneWidget);
+
+      // 3. 滚回最左端后继续右滑，也不触发切 Tab
+      railScrollable.position.jumpTo(0);
+      await tester.pump();
+      await _swipeLeftward(tester, rail);
+      expect(find.text('当前:发现-榜单'), findsOneWidget);
+
+      // 4. 在内容未溢出的短横向列表（maxScrollExtent == 0）上左右滑动，同样绝不误触切 Tab
+      await _swipeRightward(tester, shortRail);
+      expect(find.text('当前:发现-榜单'), findsOneWidget);
+      await _swipeLeftward(tester, shortRail);
+      expect(find.text('当前:发现-榜单'), findsOneWidget);
+
+      // 5. 在非横向列表区域滑动，正常切换到「海外」
+      await _swipeRightward(tester, nonHorizontal);
       expect(find.text('当前:发现-海外'), findsOneWidget);
     });
   });
@@ -498,6 +537,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('情侣必看 12'), findsOneWidget);
 
+      // 在顶部的横向风格片单条上左右滑，只滚动标签条，不误触切 Tab 或跳片库
+      await _swipeRightward(tester, find.text('情侣必看').first);
+      expect(find.text('情侣必看 12'), findsOneWidget);
+      expect(find.text('模拟片库主页'), findsNothing);
+
       // 点击「列表模式」进入页面2，确认已加载数据直接承接渲染无闪烁，且可左滑返回页面1
       await tester.tap(find.text('列表模式'));
       await tester.pumpAndSettle();
@@ -549,6 +593,13 @@ void main() {
 
       await tester.tap(find.text('打开榜单详情'));
       await tester.pumpAndSettle();
+      expect(find.text('${firstDef.title} (12)'), findsOneWidget);
+
+      // 在顶部横向分类条上左右滑动，只滚分类条，不触发切分类或返回
+      final pillBar = find.byType(HorizontalSwipeExclusion).first;
+      await _swipeRightward(tester, pillBar);
+      expect(find.text('${firstDef.title} (12)'), findsOneWidget);
+      await _swipeLeftward(tester, pillBar);
       expect(find.text('${firstDef.title} (12)'), findsOneWidget);
 
       // 向右滑切换分类：情侣必看 -> 亲子必看 -> 个人成长
@@ -610,9 +661,34 @@ void main() {
                   onPressed: () {
                     Navigator.of(ctx).push(
                       SmoothPageRoute<void>(
-                        builder: (_) => const SwipeBackWrapper(
+                        builder: (_) => SwipeBackWrapper(
                           child: Scaffold(
-                            body: Center(child: Text('二级详情内容')),
+                            body: Column(
+                              children: [
+                                HorizontalSwipeExclusion(
+                                  child: SizedBox(
+                                    height: 44,
+                                    child: ListView(
+                                      key: const ValueKey('detail_chips'),
+                                      scrollDirection: Axis.horizontal,
+                                      children: const [
+                                        SizedBox(
+                                          width: 100,
+                                          child: Center(child: Text('线路1')),
+                                        ),
+                                        SizedBox(
+                                          width: 100,
+                                          child: Center(child: Text('线路2')),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                const Expanded(
+                                  child: Center(child: Text('二级详情内容')),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -629,6 +705,10 @@ void main() {
 
       await tester.tap(find.text('进入二级页'));
       await tester.pumpAndSettle();
+      expect(find.text('二级详情内容'), findsOneWidget);
+
+      // 在横向线路条上向右滑动：绝不误触右滑返回
+      await _swipeLeftward(tester, find.byKey(const ValueKey('detail_chips')));
       expect(find.text('二级详情内容'), findsOneWidget);
 
       // 小幅慢拖后松手：回弹保留在二级页

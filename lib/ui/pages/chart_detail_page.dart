@@ -481,10 +481,13 @@ class _ChartDetailPageState extends State<ChartDetailPage> {
     return RawGestureDetector(
       behavior: HitTestBehavior.translucent,
       gestures: <Type, GestureRecognizerFactory>{
-        HorizontalDragGestureRecognizer: GestureRecognizerFactoryWithHandlers<
-            HorizontalDragGestureRecognizer>(
-          () => HorizontalDragGestureRecognizer(supportedDevices: dragDevices),
-          (HorizontalDragGestureRecognizer instance) {
+        GuardedHorizontalDragGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<
+                GuardedHorizontalDragGestureRecognizer>(
+          () => GuardedHorizontalDragGestureRecognizer(
+            supportedDevices: dragDevices,
+          ),
+          (GuardedHorizontalDragGestureRecognizer instance) {
             instance
               ..supportedDevices = dragDevices
               ..onStart = _handleDragStart
@@ -537,11 +540,12 @@ class _ChartDetailPageState extends State<ChartDetailPage> {
           maxWidth: 1080,
           child: Column(
             children: [
-              // 页内同组分类条，随左右滑动自动滚动居中选中项
+              // 页内同组分类条，随左右滑动自动滚动居中选中项（横向列表区禁止触发切页）
               RepaintBoundary(
-                child: SizedBox(
-                  height: 36,
-                  child: ListView.separated(
+                child: HorizontalSwipeExclusion(
+                  child: SizedBox(
+                    height: 36,
+                    child: ListView.separated(
                     controller: _pillScrollCtrl,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
@@ -598,6 +602,7 @@ class _ChartDetailPageState extends State<ChartDetailPage> {
                     },
                   ),
                 ),
+              ),
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),

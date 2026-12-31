@@ -452,29 +452,31 @@ class _DiscoverPageState extends State<DiscoverPage>
       children: [
         // 风格片单筛选标签位于「片单」子页内部，左右切页时随页平滑滑入，无高度跳变
         if (isStyles)
-          SizedBox(
-            height: 38,
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-              scrollDirection: Axis.horizontal,
-              physics: const ClampingScrollPhysics(),
-              itemCount: defs.length + 1,
-              separatorBuilder: (_, _) => const SizedBox(width: 6),
-              itemBuilder: (_, i) {
-                if (i == 0) {
+          HorizontalSwipeExclusion(
+            child: SizedBox(
+              height: 38,
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+                scrollDirection: Axis.horizontal,
+                physics: const ClampingScrollPhysics(),
+                itemCount: defs.length + 1,
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
+                itemBuilder: (_, i) {
+                  if (i == 0) {
+                    return _CompactTagPill(
+                      label: '全部',
+                      selected: _selectedStyleKey == null,
+                      onTap: () => _selectStyle(null),
+                    );
+                  }
+                  final def = defs[i - 1];
                   return _CompactTagPill(
-                    label: '全部',
-                    selected: _selectedStyleKey == null,
-                    onTap: () => _selectStyle(null),
+                    label: def.title,
+                    selected: _selectedStyleKey == def.key,
+                    onTap: () => _selectStyle(def.key),
                   );
-                }
-                final def = defs[i - 1];
-                return _CompactTagPill(
-                  label: def.title,
-                  selected: _selectedStyleKey == def.key,
-                  onTap: () => _selectStyle(def.key),
-                );
-              },
+                },
+              ),
             ),
           ),
         if (showStyleGrid && _refreshingStyle)
@@ -728,12 +730,12 @@ class _ChartRailSection extends StatelessWidget {
               ],
             ),
           ),
-          SizedBox(
-            height: railH,
-            child: entries.isEmpty
-                ? const SkeletonPosterRow()
-                : HorizontalEdgeHandoff(
-                    child: ListView.separated(
+          HorizontalSwipeExclusion(
+            child: SizedBox(
+              height: railH,
+              child: entries.isEmpty
+                  ? const SkeletonPosterRow()
+                  : ListView.separated(
                       padding: EdgeInsets.symmetric(horizontal: hPad),
                       scrollDirection: Axis.horizontal,
                       physics: const ClampingScrollPhysics(),
@@ -749,7 +751,7 @@ class _ChartRailSection extends StatelessWidget {
                         ),
                       ),
                     ),
-                  ),
+            ),
           ),
         ],
       ),

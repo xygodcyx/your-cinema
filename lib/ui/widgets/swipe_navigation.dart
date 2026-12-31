@@ -752,6 +752,94 @@ class TabSwipeScope extends InheritedWidget {
       oldWidget.coordinator != coordinator;
 }
 
+/// 记录落在横向列表禁区内的触控指针 ID，供外层横滑切 Tab / 右滑返回识别器在
+/// `addAllowedPointer` 阶段直接忽略，彻底杜绝与横向列表的手势竞技场冲突。
+class _SwipeExclusionRegistry {
+  static final Set<int> _blockedPointers = <int>{};
+
+  static void block(int pointer) {
+    if (_blockedPointers.length > 64) {
+      _blockedPointers.clear();
+    }
+    _blockedPointers.add(pointer);
+  }
+
+  static void unblock(int pointer) {
+    _blockedPointers.remove(pointer);
+  }
+
+  static bool isBlocked(int pointer) => _blockedPointers.contains(pointer);
+}
+
+/// 带横向列表禁区守卫的水平拖拽识别器：
+/// 当手指落点位于任意 [HorizontalSwipeExclusion] 内部（含短列表、骨架占位或已滚到边界）时，
+/// 在 `PointerDownEvent` 阶段即主动放弃竞争，不参与手势竞技场，绝不误触切 Tab 或返回。
+class GuardedHorizontalDragGestureRecognizer
+    extends HorizontalDragGestureRecognizer {
+  GuardedHorizontalDragGestureRecognizer({
+    super.debugOwner,
+    super.supportedDevices,
+  });
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    if (_SwipeExclusionRegistry.isBlocked(event.pointer)) {
+      return;
+    }
+    super.addAllowedPointer(event);
+  }
+}
+
+/// 横向列表滑动禁区：包裹横向 `ListView` / `SingleChildScrollView` 后，
+/// 落在该区域内的横向手势仅驱动当前横向列表本身，永不触发外层 [TabSwipeHost]、
+/// [ChartDetailPage] 或 [SwipeBackWrapper] 的切页与返回（纵向滚动与点击不受影响）。
+class HorizontalSwipeExclusion extends StatefulWidget {
+  const HorizontalSwipeExclusion({
+    super.key,
+    required this.child,
+  });
+
+  final Widget child;
+
+  @override
+  State<HorizontalSwipeExclusion> createState() =>
+      _HorizontalSwipeExclusionState();
+}
+
+class _HorizontalSwipeExclusionState extends State<HorizontalSwipeExclusion> {
+  final Set<int> _activePointers = <int>{};
+
+  void _onPointerDown(PointerDownEvent event) {
+    _activePointers.add(event.pointer);
+    _SwipeExclusionRegistry.block(event.pointer);
+  }
+
+  void _releasePointer(int pointer) {
+    _activePointers.remove(pointer);
+    _SwipeExclusionRegistry.unblock(pointer);
+  }
+
+  @override
+  void dispose() {
+    for (final p in _activePointers) {
+      _SwipeExclusionRegistry.unblock(p);
+    }
+    _activePointers.clear();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _onPointerDown,
+      onPointerUp: (e) => _releasePointer(e.pointer),
+      onPointerCancel: (e) => _releasePointer(e.pointer),
+      child: widget.child,
+    );
+  }
+}
+
 /// 包裹 `HomeShell` 外层 `PageView` 的统一手势宿主
 class TabSwipeHost extends StatelessWidget {
   const TabSwipeHost({
@@ -771,12 +859,13 @@ class TabSwipeHost extends StatelessWidget {
       child: RawGestureDetector(
         behavior: HitTestBehavior.translucent,
         gestures: <Type, GestureRecognizerFactory>{
-          HorizontalDragGestureRecognizer: GestureRecognizerFactoryWithHandlers<
-              HorizontalDragGestureRecognizer>(
-            () => HorizontalDragGestureRecognizer(
+          GuardedHorizontalDragGestureRecognizer:
+              GestureRecognizerFactoryWithHandlers<
+                  GuardedHorizontalDragGestureRecognizer>(
+            () => GuardedHorizontalDragGestureRecognizer(
               supportedDevices: dragDevices,
             ),
-            (HorizontalDragGestureRecognizer instance) {
+            (GuardedHorizontalDragGestureRecognizer instance) {
               instance
                 ..supportedDevices = dragDevices
                 ..onStart = coordinator.handleDragStart
@@ -796,40 +885,8 @@ class TabSwipeHost extends StatelessWidget {
 // 通用子页右滑返回容器（VideoDetailPage / SearchPage 等）
 // ============================================================================
 
-class _SwipeBackCallbacks {
-  const _SwipeBackCallbacks({
-    required this.onStart,
-    required this.onUpdate,
-    required this.onEnd,
-    required this.onCancel,
-  });
-
-  final void Function(DragStartDetails) onStart;
-  final void Function(DragUpdateDetails) onUpdate;
-  final void Function(DragEndDetails) onEnd;
-  final VoidCallback onCancel;
-}
-
-class _SwipeBackScope extends InheritedWidget {
-  const _SwipeBackScope({
-    required this.callbacks,
-    required super.child,
-  });
-
-  final _SwipeBackCallbacks callbacks;
-
-  static _SwipeBackCallbacks? maybeOf(BuildContext context) {
-    return context
-        .dependOnInheritedWidgetOfExactType<_SwipeBackScope>()
-        ?.callbacks;
-  }
-
-  @override
-  bool updateShouldNotify(_SwipeBackScope oldWidget) => false;
-}
-
-/// 包裹二级页面（详情页、搜索页），支持在页面任意位置向右滑（向左翻返回上一页）跟手返回。
-/// 内部若有横向滚动芯片/轨道，用 [HorizontalEdgeHandoff] 包裹后会在左边界自动衔接返回。
+/// 包裹二级页面（详情页、搜索页），支持在非横向列表区域向右滑（向左翻返回上一页）跟手返回。
+/// 内部横向滚动芯片/轨道使用 [HorizontalSwipeExclusion] 包裹以避免手势冲突。
 class SwipeBackWrapper extends StatefulWidget {
   const SwipeBackWrapper({
     super.key,
@@ -889,155 +946,24 @@ class _SwipeBackWrapperState extends State<SwipeBackWrapper> {
   Widget build(BuildContext context) {
     if (!widget.enabled) return widget.child;
     final dragDevices = ScrollConfiguration.of(context).dragDevices;
-    final callbacks = _SwipeBackCallbacks(
-      onStart: _onStart,
-      onUpdate: _onUpdate,
-      onEnd: _onEnd,
-      onCancel: _onCancel,
-    );
-    return _SwipeBackScope(
-      callbacks: callbacks,
-      child: RawGestureDetector(
-        behavior: HitTestBehavior.translucent,
-        gestures: <Type, GestureRecognizerFactory>{
-          HorizontalDragGestureRecognizer: GestureRecognizerFactoryWithHandlers<
-              HorizontalDragGestureRecognizer>(
-            () => HorizontalDragGestureRecognizer(
-              supportedDevices: dragDevices,
-            ),
-            (HorizontalDragGestureRecognizer instance) {
-              instance
-                ..supportedDevices = dragDevices
-                ..onStart = _onStart
-                ..onUpdate = _onUpdate
-                ..onEnd = _onEnd
-                ..onCancel = _onCancel;
-            },
+    return RawGestureDetector(
+      behavior: HitTestBehavior.translucent,
+      gestures: <Type, GestureRecognizerFactory>{
+        GuardedHorizontalDragGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<
+                GuardedHorizontalDragGestureRecognizer>(
+          () => GuardedHorizontalDragGestureRecognizer(
+            supportedDevices: dragDevices,
           ),
-        },
-        child: widget.child,
-      ),
-    );
-  }
-}
-
-// ============================================================================
-// 横向滚动子列表边界交接（海报轨道 / 芯片条到达左右边界时无缝交接给 Tab 切换或返回）
-// ============================================================================
-
-/// 包裹子级横向 `ListView` / `SingleChildScrollView`（建议配合 `ClampingScrollPhysics`）：
-/// - 未到边界时正常横向滚动列表；
-/// - 到达左/右边界并继续由手指拖拽（忽略惯性撞边）时，无缝将拖拽交接给外层 [TabSwipeScope]
-///   或 [SwipeBackWrapper]；
-/// - 若交接途中反向拖回列表内部，立即将外层切页回弹复原，避免双层同时滚动。
-class HorizontalEdgeHandoff extends StatefulWidget {
-  const HorizontalEdgeHandoff({
-    super.key,
-    required this.child,
-    this.allowLeftEdge = true,
-    this.allowRightEdge = true,
-  });
-
-  final Widget child;
-  final bool allowLeftEdge;
-  final bool allowRightEdge;
-
-  @override
-  State<HorizontalEdgeHandoff> createState() => _HorizontalEdgeHandoffState();
-}
-
-class _HorizontalEdgeHandoffState extends State<HorizontalEdgeHandoff> {
-  bool _handedOffToTab = false;
-  bool _handedOffToBack = false;
-  double _edgeOverscrollSign = 0;
-
-  void _releaseHandoff(DragEndDetails? endDetails) {
-    final details = endDetails ?? DragEndDetails(primaryVelocity: 0);
-    if (_handedOffToTab) {
-      _handedOffToTab = false;
-      _edgeOverscrollSign = 0;
-      TabSwipeScope.maybeOf(context)?.handleDragEnd(details);
-    }
-    if (_handedOffToBack) {
-      _handedOffToBack = false;
-      _edgeOverscrollSign = 0;
-      _SwipeBackScope.maybeOf(context)?.onEnd(details);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return NotificationListener<ScrollNotification>(
-      onNotification: (notification) {
-        if (notification.depth != 0 ||
-            notification.metrics.axis != Axis.horizontal) {
-          return false;
-        }
-
-        if (notification is OverscrollNotification) {
-          final drag = notification.dragDetails;
-          if (drag == null) return false; // 忽略松手后惯性撞边
-          final overscroll = notification.overscroll;
-          if (overscroll == 0) return false;
-          if (overscroll < 0 && !widget.allowLeftEdge) return false;
-          if (overscroll > 0 && !widget.allowRightEdge) return false;
-
-          final delta = drag.primaryDelta ?? -overscroll;
-          final tabCoord = TabSwipeScope.maybeOf(context);
-          if (tabCoord != null) {
-            if (!_handedOffToTab) {
-              if (!tabCoord.canDragInDirection(delta)) return false;
-              tabCoord.handleDragStart(
-                DragStartDetails(
-                  globalPosition: drag.globalPosition,
-                  localPosition: drag.localPosition,
-                  sourceTimeStamp: drag.sourceTimeStamp,
-                ),
-              );
-              _handedOffToTab = true;
-              _edgeOverscrollSign = overscroll.sign;
-            }
-            tabCoord.handleDragUpdate(drag);
-            return false;
-          }
-
-          if (overscroll < 0) {
-            final backCb = _SwipeBackScope.maybeOf(context);
-            if (backCb != null) {
-              if (!_handedOffToBack) {
-                backCb.onStart(
-                  DragStartDetails(
-                    globalPosition: drag.globalPosition,
-                    localPosition: drag.localPosition,
-                    sourceTimeStamp: drag.sourceTimeStamp,
-                  ),
-                );
-                _handedOffToBack = true;
-                _edgeOverscrollSign = overscroll.sign;
-              }
-              backCb.onUpdate(drag);
-            }
-          }
-          return false;
-        }
-
-        if (notification is ScrollUpdateNotification &&
-            (_handedOffToTab || _handedOffToBack)) {
-          final scrollDelta = notification.scrollDelta ?? 0;
-          if (scrollDelta != 0 && scrollDelta.sign != _edgeOverscrollSign) {
-            // 用户未松手但反方向拖回了子列表内部：回弹复原外层
-            _releaseHandoff(DragEndDetails(primaryVelocity: 0));
-          }
-          return false;
-        }
-
-        if (notification is ScrollEndNotification &&
-            (_handedOffToTab || _handedOffToBack)) {
-          _releaseHandoff(notification.dragDetails);
-          return false;
-        }
-
-        return false;
+          (GuardedHorizontalDragGestureRecognizer instance) {
+            instance
+              ..supportedDevices = dragDevices
+              ..onStart = _onStart
+              ..onUpdate = _onUpdate
+              ..onEnd = _onEnd
+              ..onCancel = _onCancel;
+          },
+        ),
       },
       child: widget.child,
     );

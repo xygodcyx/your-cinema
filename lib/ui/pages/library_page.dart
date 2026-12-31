@@ -1177,9 +1177,9 @@ class _LibraryPageState extends State<LibraryPage>
     return Column(
       children: [
         if (accounts.isNotEmpty)
-          SizedBox(
-            height: 36,
-            child: HorizontalEdgeHandoff(
+          HorizontalSwipeExclusion(
+            child: SizedBox(
+              height: 36,
               child: ListView.separated(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
                 scrollDirection: Axis.horizontal,

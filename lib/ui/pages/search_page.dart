@@ -481,10 +481,9 @@ class _SearchPageState extends State<SearchPage> {
               detail: _speedTotal > 0 ? '$_speedDone/$_speedTotal' : null,
             ),
           if (res != null && res.sourceStatuses.isNotEmpty)
-            SizedBox(
-              height: 40,
-              child: HorizontalEdgeHandoff(
-                allowRightEdge: false,
+            HorizontalSwipeExclusion(
+              child: SizedBox(
+                height: 40,
                 child: ListView.separated(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,

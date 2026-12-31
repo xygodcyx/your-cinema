@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'swipe_navigation.dart';
+
 /// 克制的 Material 3 骨架屏动画容器（柔和明暗呼吸，无刺眼反光扫光条）
 class SkeletonScope extends StatefulWidget {
   const SkeletonScope({super.key, required this.child});
@@ -311,24 +313,26 @@ class SkeletonPosterRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SkeletonScope(
-      child: ListView.separated(
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        scrollDirection: Axis.horizontal,
-        physics: const NeverScrollableScrollPhysics(),
-        itemCount: itemCount,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (_, _) => const SizedBox(
-          width: 96,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SkeletonBox(width: 96, height: 136, borderRadius: 7),
-              SizedBox(height: 6),
-              SkeletonBox(width: 78, height: 11, borderRadius: 4),
-              SizedBox(height: 4),
-              SkeletonBox(width: 44, height: 9, borderRadius: 4),
-            ],
+    return HorizontalSwipeExclusion(
+      child: SkeletonScope(
+        child: ListView.separated(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          scrollDirection: Axis.horizontal,
+          physics: const NeverScrollableScrollPhysics(),
+          itemCount: itemCount,
+          separatorBuilder: (_, _) => const SizedBox(width: 8),
+          itemBuilder: (_, _) => const SizedBox(
+            width: 96,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SkeletonBox(width: 96, height: 136, borderRadius: 7),
+                SizedBox(height: 6),
+                SkeletonBox(width: 78, height: 11, borderRadius: 4),
+                SizedBox(height: 4),
+                SkeletonBox(width: 44, height: 9, borderRadius: 4),
+              ],
+            ),
           ),
         ),
       ),
@@ -363,25 +367,27 @@ class SkeletonDiscoverRails extends StatelessWidget {
                   ],
                 ),
               ),
-              SizedBox(
-                height: 194,
-                child: ListView.separated(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  scrollDirection: Axis.horizontal,
-                  physics: const NeverScrollableScrollPhysics(),
-                  itemCount: 4,
-                  separatorBuilder: (_, _) => const SizedBox(width: 10),
-                  itemBuilder: (_, _) => const SizedBox(
-                    width: 104,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SkeletonBox(width: 104, height: 146, borderRadius: 8),
-                        SizedBox(height: 7),
-                        SkeletonBox(width: 82, height: 12, borderRadius: 4),
-                        SizedBox(height: 4),
-                        SkeletonBox(width: 54, height: 10, borderRadius: 4),
-                      ],
+              HorizontalSwipeExclusion(
+                child: SizedBox(
+                  height: 194,
+                  child: ListView.separated(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    scrollDirection: Axis.horizontal,
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemCount: 4,
+                    separatorBuilder: (_, _) => const SizedBox(width: 10),
+                    itemBuilder: (_, _) => const SizedBox(
+                      width: 104,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SkeletonBox(width: 104, height: 146, borderRadius: 8),
+                          SizedBox(height: 7),
+                          SkeletonBox(width: 82, height: 12, borderRadius: 4),
+                          SizedBox(height: 4),
+                          SkeletonBox(width: 54, height: 10, borderRadius: 4),
+                        ],
+                      ),
                     ),
                   ),
                 ),

@@ -938,8 +938,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
               duration: const Duration(milliseconds: 200),
               curve: Curves.easeOutCubic,
               alignment: Alignment.centerLeft,
-              child: HorizontalEdgeHandoff(
-                allowRightEdge: false,
+              child: HorizontalSwipeExclusion(
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   physics: const ClampingScrollPhysics(),
