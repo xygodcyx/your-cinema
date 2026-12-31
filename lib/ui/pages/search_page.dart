@@ -190,11 +190,13 @@ class _SearchPageState extends State<SearchPage> {
 
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: 48,
         title: const Text('搜索'),
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: FilterChip(
+              visualDensity: VisualDensity.compact,
               label: const Text('仅片库'),
               selected: _localOnly,
               onSelected: (v) {
@@ -210,7 +212,7 @@ class _SearchPageState extends State<SearchPage> {
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
             child: Row(
               children: [
                 Expanded(
@@ -313,9 +315,9 @@ class _SearchPageState extends State<SearchPage> {
                         ),
                       )
                     : ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                        padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
                         itemCount: hits.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 10),
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
                         itemBuilder: (_, idx) {
                           final hit = hits[idx];
                           final v = hit.video;

@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:your_cinema/core/theme/app_theme.dart';
+import 'package:your_cinema/ui/widgets/about_disclaimer_sheet.dart';
 import 'package:your_cinema/ui/widgets/video_meta_card.dart';
 
 void main() {
@@ -38,5 +39,20 @@ void main() {
 
     await tester.tap(find.text('肖申克的救赎'));
     expect(tapped, isTrue);
+  });
+
+  testWidgets('AboutDisclaimerSheet displays MIT open-source notice and disclaimer', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: const Scaffold(body: AboutDisclaimerSheet()),
+      ),
+    );
+
+    expect(find.text('MIT 开源'), findsOneWidget);
+    expect(find.text('免责声明'), findsOneWidget);
+    expect(find.text(AboutDisclaimerSheet.repoUrl), findsOneWidget);
   });
 }

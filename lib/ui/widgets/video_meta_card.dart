@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'poster_image.dart';
 
-/// 通用影片元数据列表卡片（用于搜索结果、完整榜单、本地片库）
+/// 紧凑高信息密度的影片元数据卡片
 class VideoMetaCard extends StatelessWidget {
   const VideoMetaCard({
     super.key,
@@ -46,6 +46,7 @@ class VideoMetaCard extends StatelessWidget {
       if (dateText.isNotEmpty) dateText,
       if (region.isNotEmpty) region,
       if (genres.isNotEmpty) genres,
+      if (remarks.isNotEmpty) remarks,
     ];
 
     return Card(
@@ -53,7 +54,7 @@ class VideoMetaCard extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(10),
+          padding: const EdgeInsets.all(8),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -61,18 +62,18 @@ class VideoMetaCard extends StatelessWidget {
                 children: [
                   PosterImage(
                     url: coverUrl,
-                    width: 80,
-                    height: 114,
-                    borderRadius: 8,
+                    width: 68,
+                    height: 98,
+                    borderRadius: 6,
                   ),
                   if (rank != null)
                     Positioned(
-                      left: 4,
-                      top: 4,
+                      left: 3,
+                      top: 3,
                       child: Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 2,
+                          horizontal: 4,
+                          vertical: 1,
                         ),
                         decoration: BoxDecoration(
                           color: rank! <= 3
@@ -84,7 +85,7 @@ class VideoMetaCard extends StatelessWidget {
                           '#$rank',
                           style: TextStyle(
                             color: rank! <= 3 ? cs.onPrimary : Colors.white,
-                            fontSize: 10,
+                            fontSize: 9.5,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
@@ -92,18 +93,18 @@ class VideoMetaCard extends StatelessWidget {
                     ),
                 ],
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
                         Expanded(
                           child: Text(
                             title,
-                            maxLines: 2,
+                            maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: tt.titleSmall?.copyWith(
                               fontWeight: FontWeight.w700,
@@ -114,18 +115,18 @@ class VideoMetaCard extends StatelessWidget {
                           const SizedBox(width: 6),
                           Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
+                              horizontal: 5,
+                              vertical: 1,
                             ),
                             decoration: BoxDecoration(
                               color: cs.primaryContainer,
-                              borderRadius: BorderRadius.circular(6),
+                              borderRadius: BorderRadius.circular(5),
                             ),
                             child: Text(
                               score,
                               style: TextStyle(
                                 color: cs.onPrimaryContainer,
-                                fontSize: 11,
+                                fontSize: 10.5,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
@@ -134,75 +135,61 @@ class VideoMetaCard extends StatelessWidget {
                         ?trailing,
                       ],
                     ),
-                    if (metaParts.isNotEmpty || remarks.isNotEmpty) ...[
-                      const SizedBox(height: 4),
+                    if (metaParts.isNotEmpty) ...[
+                      const SizedBox(height: 3),
                       Text(
-                        [
-                          ...metaParts,
-                          if (remarks.isNotEmpty) remarks,
-                        ].join(' · '),
+                        metaParts.join(' · '),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: tt.bodySmall?.copyWith(
                           color: cs.onSurfaceVariant,
+                          fontSize: 11.5,
                         ),
                       ),
                     ],
                     if (director.isNotEmpty) ...[
-                      const SizedBox(height: 3),
+                      const SizedBox(height: 2),
                       Text(
                         '导演：$director',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: tt.bodySmall?.copyWith(
                           color: cs.onSurfaceVariant,
+                          fontSize: 11.5,
                         ),
                       ),
                     ],
                     if (actors.isNotEmpty) ...[
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 1),
                       Text(
                         '主演：$actors',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: tt.bodySmall?.copyWith(
                           color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                    if (quote.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        quote,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: tt.bodySmall?.copyWith(
-                          color: cs.onSurface.withValues(alpha: 0.78),
+                          fontSize: 11.5,
                         ),
                       ),
                     ],
                     if (sourceBadges.isNotEmpty) ...[
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 5),
                       Wrap(
-                        spacing: 5,
+                        spacing: 4,
                         runSpacing: 4,
-                        children: sourceBadges.take(5).map((label) {
+                        children: sourceBadges.take(4).map((label) {
                           return Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
+                              horizontal: 5,
+                              vertical: 1.5,
                             ),
                             decoration: BoxDecoration(
                               color: cs.surfaceContainerHigh,
-                              borderRadius: BorderRadius.circular(5),
-                              border: Border.all(
-                                color: cs.outlineVariant.withValues(alpha: 0.7),
-                              ),
+                              borderRadius: BorderRadius.circular(4),
                             ),
                             child: Text(
                               label,
                               style: TextStyle(
-                                fontSize: 10.5,
+                                fontSize: 10,
                                 color: cs.onSurfaceVariant,
                                 fontWeight: FontWeight.w500,
                               ),

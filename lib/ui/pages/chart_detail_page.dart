@@ -71,7 +71,8 @@ class _ChartDetailPageState extends State<ChartDetailPage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.definition.title),
+        toolbarHeight: 48,
+        title: Text('${widget.definition.title} (${items.length})'),
         actions: [
           if (widget.definition.rexxarIds.isNotEmpty)
             IconButton(
@@ -79,51 +80,25 @@ class _ChartDetailPageState extends State<ChartDetailPage> {
               onPressed: _refreshing ? null : _refresh,
               icon: _refreshing
                   ? const SizedBox(
-                      width: 18,
-                      height: 18,
+                      width: 16,
+                      height: 16,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : const Icon(Icons.refresh_rounded),
+                  : const Icon(Icons.refresh_rounded, size: 22),
             ),
         ],
       ),
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    onChanged: (v) => setState(() => _filter = v),
-                    decoration: const InputDecoration(
-                      hintText: '筛选片名 / 导演 / 主演',
-                      prefixIcon: Icon(Icons.search_rounded, size: 20),
-                      isDense: true,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  '${items.length} 部',
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                        color: cs.onSurfaceVariant,
-                      ),
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: Row(
-              children: [
-                Text(
-                  widget.definition.sourceLabel,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: cs.onSurfaceVariant,
-                      ),
-                ),
-              ],
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+            child: TextField(
+              onChanged: (v) => setState(() => _filter = v),
+              decoration: const InputDecoration(
+                hintText: '筛选片名 / 导演 / 主演',
+                prefixIcon: Icon(Icons.search_rounded, size: 18),
+                isDense: true,
+              ),
             ),
           ),
           Expanded(
@@ -139,9 +114,9 @@ class _ChartDetailPageState extends State<ChartDetailPage> {
                     : RefreshIndicator(
                         onRefresh: _refresh,
                         child: ListView.separated(
-                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                          padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
                           itemCount: items.length,
-                          separatorBuilder: (_, _) => const SizedBox(height: 10),
+                          separatorBuilder: (_, _) => const SizedBox(height: 8),
                           itemBuilder: (_, idx) {
                             final item = items[idx];
                             return VideoMetaCard(
@@ -154,7 +129,6 @@ class _ChartDetailPageState extends State<ChartDetailPage> {
                               genres: item.genres,
                               director: item.director,
                               actors: item.actors,
-                              quote: item.quote,
                               onTap: () {
                                 Navigator.of(context).push(
                                   MaterialPageRoute<void>(

@@ -10,6 +10,7 @@ import '../../data/models/media_models.dart';
 import '../../data/models/source_models.dart';
 import '../../services/crawler_service.dart';
 import '../../services/maccms_client.dart';
+import '../widgets/about_disclaimer_sheet.dart';
 
 class SourcesPage extends StatefulWidget {
   const SourcesPage({super.key, this.isActive = true});
@@ -326,6 +327,7 @@ class _SourcesPageState extends State<SourcesPage> {
 
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: 48,
         title: const Text('源站'),
         actions: [
           TextButton(
@@ -344,7 +346,7 @@ class _SourcesPageState extends State<SourcesPage> {
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
         children: [
           if (crawlState.running || crawlState.statusText.isNotEmpty) ...[
             Card(
@@ -557,6 +559,21 @@ class _SourcesPageState extends State<SourcesPage> {
                 child: const Text('清空片库'),
               ),
             ],
+          ),
+          const Divider(height: 28),
+          Card(
+            clipBehavior: Clip.antiAlias,
+            child: ListTile(
+              dense: true,
+              leading: const Icon(Icons.gavel_outlined, size: 20),
+              title: const Text(
+                '开源说明与免责声明',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text('MIT · github.com/xygodcyx/your-cinema'),
+              trailing: const Icon(Icons.chevron_right_rounded, size: 18),
+              onTap: () => AboutDisclaimerSheet.show(context),
+            ),
           ),
         ],
       ),

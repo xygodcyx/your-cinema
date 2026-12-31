@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -8,6 +10,7 @@ import 'services/crawler_service.dart';
 import 'services/dlna_cast_service.dart';
 import 'services/douban_chart_service.dart';
 import 'services/download_manager.dart';
+import 'services/platforms/platform_sync_service.dart';
 import 'services/search_engine.dart';
 import 'ui/pages/home_shell.dart';
 
@@ -20,23 +23,27 @@ class YourCinemaApp extends StatefulWidget {
   State<YourCinemaApp> createState() => _YourCinemaAppState();
 }
 
-class _YourCinemaAppState extends State<YourCinemaApp> {
+class _YourCinemaAppState extends State<YourCinemaApp>
+    with WidgetsBindingObserver {
   late final ThemeController _themeController;
   late final DoubanChartService _chartService;
   late final MultiSourceSearchEngine _searchEngine;
   late final SourceCrawlerService _crawlerService;
   late final DlnaCastService _castService;
   late final DownloadManager _downloadManager;
+  late final PlatformSyncService _platformSyncService;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _themeController = ThemeController();
     _chartService = DoubanChartService();
     _searchEngine = MultiSourceSearchEngine();
     _crawlerService = SourceCrawlerService();
     _castService = DlnaCastService();
     _downloadManager = DownloadManager();
+    _platformSyncService = PlatformSyncService(searchEngine: _searchEngine);
 
     if (widget.bootstrap) {
       _initAsync();
@@ -47,14 +54,24 @@ class _YourCinemaAppState extends State<YourCinemaApp> {
     await _themeController.init();
     await AppDatabase.instance.ensureDefaultSourcesSeeded();
     await _downloadManager.init();
+    await _platformSyncService.init();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && widget.bootstrap) {
+      unawaited(_platformSyncService.triggerAutoSyncIfDue());
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _themeController.dispose();
     _crawlerService.dispose();
     _castService.dispose();
     _downloadManager.dispose();
+    _platformSyncService.dispose();
     super.dispose();
   }
 
@@ -68,6 +85,7 @@ class _YourCinemaAppState extends State<YourCinemaApp> {
         ChangeNotifierProvider.value(value: _crawlerService),
         ChangeNotifierProvider.value(value: _castService),
         ChangeNotifierProvider.value(value: _downloadManager),
+        ChangeNotifierProvider.value(value: _platformSyncService),
       ],
       child: Consumer<ThemeController>(
         builder: (_, themeCtrl, _) => MaterialApp(

@@ -22,7 +22,9 @@ class DiscoverPage extends StatefulWidget {
 
 class _DiscoverPageState extends State<DiscoverPage> {
   ChartGroup _selectedGroup = ChartGroup.core;
+  String? _selectedStyleKey; // null = 全部横排，选定风格时原地切换三列海报网格
   final Map<String, List<ChartEntry>> _railCache = {};
+  final Map<String, List<ChartEntry>> _fullStyleCache = {};
   bool _initializing = true;
   bool _refreshing = false;
 
@@ -49,12 +51,34 @@ class _DiscoverPageState extends State<DiscoverPage> {
     });
   }
 
+  Future<void> _selectStyle(String? key) async {
+    setState(() => _selectedStyleKey = key);
+    if (key == null || _fullStyleCache.containsKey(key)) return;
+    final svc = context.read<DoubanChartService>();
+    final all = await svc.loadChart(key);
+    if (!mounted) return;
+    setState(() => _fullStyleCache[key] = all);
+  }
+
   Future<void> _refreshCurrentGroup() async {
     if (_refreshing) return;
     setState(() => _refreshing = true);
     final svc = context.read<DoubanChartService>();
-    await svc.refreshGroup(_selectedGroup);
-    await _loadCurrentGroup();
+    if (_selectedGroup == ChartGroup.styles && _selectedStyleKey != null) {
+      final def = ChartCatalog.byKey(_selectedStyleKey!);
+      if (def != null) {
+        final fresh = await svc.refreshChart(def);
+        if (mounted) {
+          setState(() {
+            _fullStyleCache[def.key] = fresh;
+            _railCache[def.key] = fresh.take(15).toList();
+          });
+        }
+      }
+    } else {
+      await svc.refreshGroup(_selectedGroup);
+      await _loadCurrentGroup();
+    }
     if (!mounted) return;
     setState(() => _refreshing = false);
   }
@@ -67,6 +91,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
     );
   }
 
+  void _openDetail(ChartEntry entry) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => VideoDetailPage.fromChart(entry: entry),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final defs = ChartCatalog.byGroup(_selectedGroup);
@@ -74,34 +106,39 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: 48,
         title: const Text('发现'),
         actions: [
           IconButton(
             tooltip: '搜索',
             onPressed: widget.onJumpSearch,
-            icon: const Icon(Icons.search_rounded),
+            icon: const Icon(Icons.search_rounded, size: 22),
           ),
           IconButton(
-            tooltip: '刷新榜单',
+            tooltip: '刷新',
             onPressed: _refreshing ? null : _refreshCurrentGroup,
             icon: _refreshing
                 ? const SizedBox(
-                    width: 18,
-                    height: 18,
+                    width: 16,
+                    height: 16,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : const Icon(Icons.refresh_rounded),
+                : const Icon(Icons.refresh_rounded, size: 22),
           ),
         ],
       ),
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+            padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
             child: SizedBox(
               width: double.infinity,
               child: SegmentedButton<ChartGroup>(
                 showSelectedIcon: false,
+                style: const ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
                 segments: ChartGroup.values
                     .map(
                       (g) => ButtonSegment<ChartGroup>(
@@ -114,64 +151,161 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 onSelectionChanged: (set) {
                   final next = set.first;
                   if (next == _selectedGroup) return;
-                  setState(() => _selectedGroup = next);
+                  setState(() {
+                    _selectedGroup = next;
+                    _selectedStyleKey = null;
+                  });
                   _loadCurrentGroup();
                 },
               ),
             ),
           ),
+          // 风格片单使用单行紧凑横向标签条，避免大面积占屏
+          if (_selectedGroup == ChartGroup.styles)
+            SizedBox(
+              height: 38,
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+                scrollDirection: Axis.horizontal,
+                itemCount: defs.length + 1,
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
+                itemBuilder: (_, i) {
+                  if (i == 0) {
+                    return _CompactTagPill(
+                      label: '全部',
+                      selected: _selectedStyleKey == null,
+                      onTap: () => _selectStyle(null),
+                    );
+                  }
+                  final def = defs[i - 1];
+                  return _CompactTagPill(
+                    label: def.title,
+                    selected: _selectedStyleKey == def.key,
+                    onTap: () => _selectStyle(def.key),
+                  );
+                },
+              ),
+            ),
           Expanded(
             child: _initializing
                 ? const Center(child: CircularProgressIndicator())
                 : RefreshIndicator(
                     onRefresh: _refreshCurrentGroup,
-                    child: ListView.builder(
-                      padding: const EdgeInsets.only(bottom: 24),
-                      itemCount: defs.length +
-                          (_selectedGroup == ChartGroup.styles ? 1 : 0),
-                      itemBuilder: (context, index) {
-                        if (_selectedGroup == ChartGroup.styles && index == 0) {
-                          return Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 2, 16, 14),
-                            child: Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: defs
-                                  .map(
-                                    (def) => ActionChip(
-                                      label: Text(def.title),
-                                      onPressed: () => _openChart(def),
-                                    ),
-                                  )
-                                  .toList(),
-                            ),
-                          );
-                        }
-
-                        final def = defs[
-                            _selectedGroup == ChartGroup.styles
-                                ? index - 1
-                                : index];
-                        final entries = _railCache[def.key] ?? const [];
-                        return _ChartRailSection(
-                          definition: def,
-                          entries: entries,
-                          onOpenAll: () => _openChart(def),
-                          onTapEntry: (entry) {
-                            Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) =>
-                                    VideoDetailPage.fromChart(entry: entry),
-                              ),
-                            );
-                          },
-                          mutedColor: cs.onSurfaceVariant,
-                        );
-                      },
-                    ),
+                    child: (_selectedGroup == ChartGroup.styles &&
+                            _selectedStyleKey != null)
+                        ? _buildStyleGrid(_selectedStyleKey!, cs)
+                        : ListView.builder(
+                            padding: const EdgeInsets.only(top: 4, bottom: 20),
+                            itemCount: defs.length,
+                            itemBuilder: (_, index) {
+                              final def = defs[index];
+                              return _ChartRailSection(
+                                definition: def,
+                                entries: _railCache[def.key] ?? const [],
+                                onOpenAll: () => _openChart(def),
+                                onTapEntry: _openDetail,
+                              );
+                            },
+                          ),
                   ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildStyleGrid(String styleKey, ColorScheme cs) {
+    final entries =
+        _fullStyleCache[styleKey] ?? _railCache[styleKey] ?? const [];
+    final def = ChartCatalog.byKey(styleKey);
+    if (entries.isEmpty) {
+      return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+    }
+
+    return CustomScrollView(
+      slivers: [
+        if (def != null)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+              child: Row(
+                children: [
+                  Text(
+                    '${def.title} · ${entries.length}',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          color: cs.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                  const Spacer(),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    onPressed: () => _openChart(def),
+                    child: const Text('列表模式'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
+          sliver: SliverGrid(
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 3,
+              mainAxisSpacing: 10,
+              crossAxisSpacing: 8,
+              childAspectRatio: 0.56,
+            ),
+            delegate: SliverChildBuilderDelegate(
+              (_, i) => _CompactPosterTile(
+                entry: entries[i],
+                onTap: () => _openDetail(entries[i]),
+              ),
+              childCount: entries.length,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _CompactTagPill extends StatelessWidget {
+  const _CompactTagPill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: selected ? cs.primary : cs.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+          child: Center(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                color: selected ? cs.onPrimary : cs.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -183,168 +317,190 @@ class _ChartRailSection extends StatelessWidget {
     required this.entries,
     required this.onOpenAll,
     required this.onTapEntry,
-    required this.mutedColor,
   });
 
   final ChartDefinition definition;
   final List<ChartEntry> entries;
   final VoidCallback onOpenAll;
   final ValueChanged<ChartEntry> onTapEntry;
-  final Color mutedColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final tt = Theme.of(context).textTheme;
+    final cs = Theme.of(context).colorScheme;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 4, 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    definition.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: tt.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 15,
+                    ),
+                  ),
+                ),
+                InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: onOpenAll,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '全部',
+                          style: tt.labelMedium?.copyWith(
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 16,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(
+            height: 176,
+            child: entries.isEmpty
+                ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                : ListView.separated(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    scrollDirection: Axis.horizontal,
+                    itemCount: entries.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 8),
+                    itemBuilder: (_, i) => SizedBox(
+                      width: 96,
+                      child: _CompactPosterTile(
+                        entry: entries[i],
+                        posterHeight: 136,
+                        onTap: () => onTapEntry(entries[i]),
+                      ),
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CompactPosterTile extends StatelessWidget {
+  const _CompactPosterTile({
+    required this.entry,
+    required this.onTap,
+    this.posterHeight,
+  });
+
+  final ChartEntry entry;
+  final VoidCallback onTap;
+  final double? posterHeight;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 18),
+    final poster = Stack(
+      fit: posterHeight == null ? StackFit.expand : StackFit.loose,
+      children: [
+        PosterImage(
+          url: entry.coverUrl,
+          width: double.infinity,
+          height: posterHeight,
+          borderRadius: 7,
+        ),
+        Positioned(
+          left: 4,
+          top: 4,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+            decoration: BoxDecoration(
+              color: entry.rank <= 3
+                  ? cs.primary
+                  : Colors.black.withValues(alpha: 0.7),
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Text(
+              '#${entry.rank}',
+              style: TextStyle(
+                color: entry.rank <= 3 ? cs.onPrimary : Colors.white,
+                fontSize: 9.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ),
+        if (entry.score.isNotEmpty)
+          Positioned(
+            right: 4,
+            bottom: 4,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.74),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Text(
+                entry.score,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(7),
+      onTap: onTap,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          definition.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: tt.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        definition.sourceLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: tt.labelSmall?.copyWith(color: mutedColor),
-                      ),
-                    ],
-                  ),
-                ),
-                TextButton(
-                  onPressed: onOpenAll,
-                  child: const Text('全部'),
-                ),
-              ],
+          if (posterHeight != null)
+            SizedBox(height: posterHeight, child: poster)
+          else
+            Expanded(child: poster),
+          const SizedBox(height: 4),
+          Text(
+            entry.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: tt.bodySmall?.copyWith(
+              fontWeight: FontWeight.w600,
+              fontSize: 12,
             ),
           ),
-          SizedBox(
-            height: 214,
-            child: entries.isEmpty
-                ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-                : ListView.separated(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    scrollDirection: Axis.horizontal,
-                    itemCount: entries.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 10),
-                    itemBuilder: (_, i) {
-                      final e = entries[i];
-                      return SizedBox(
-                        width: 108,
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(8),
-                          onTap: () => onTapEntry(e),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Stack(
-                                children: [
-                                  PosterImage(
-                                    url: e.coverUrl,
-                                    width: 108,
-                                    height: 152,
-                                    borderRadius: 8,
-                                  ),
-                                  Positioned(
-                                    left: 5,
-                                    top: 5,
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 5,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: e.rank <= 3
-                                            ? cs.primary
-                                            : Colors.black
-                                                .withValues(alpha: 0.72),
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: Text(
-                                        '#${e.rank}',
-                                        style: TextStyle(
-                                          color: e.rank <= 3
-                                              ? cs.onPrimary
-                                              : Colors.white,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  if (e.score.isNotEmpty)
-                                    Positioned(
-                                      right: 5,
-                                      bottom: 5,
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 5,
-                                          vertical: 2,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: Colors.black
-                                              .withValues(alpha: 0.75),
-                                          borderRadius:
-                                              BorderRadius.circular(4),
-                                        ),
-                                        child: Text(
-                                          e.score,
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                e.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: tt.bodySmall?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                [
-                                  if (e.year.isNotEmpty) e.year,
-                                  if (e.director.isNotEmpty) e.director,
-                                ].join(' · '),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: tt.labelSmall?.copyWith(
-                                  color: mutedColor,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-          ),
+          if (entry.year.isNotEmpty)
+            Text(
+              entry.year,
+              maxLines: 1,
+              style: tt.labelSmall?.copyWith(
+                color: cs.onSurfaceVariant,
+                fontSize: 10.5,
+              ),
+            ),
         ],
       ),
     );

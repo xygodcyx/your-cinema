@@ -33,7 +33,7 @@ class AppTheme {
         backgroundColor: scheme.surfaceContainerLow,
         indicatorColor: scheme.primaryContainer,
         elevation: 0,
-        height: 66,
+        height: 58,
         labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
       ),
       cardTheme: CardThemeData(
@@ -97,7 +97,7 @@ class AppTheme {
         backgroundColor: scheme.surfaceContainerLow,
         indicatorColor: scheme.primaryContainer,
         elevation: 0,
-        height: 66,
+        height: 58,
         labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
       ),
       cardTheme: CardThemeData(
