@@ -131,6 +131,7 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _autoSkipAds = true;
   int _danmakuOffsetSec = 0;
   int _danmakuEpisodeOffset = 0;
+  int _danmakuSeekSerial = 0;
   HlsCleanResult? _hlsCleanResult;
   final HlsAdCleaner _hlsAdCleaner = HlsAdCleaner();
   CancelToken? _hlsCleanToken;
@@ -607,6 +608,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _autoNextTriggered = false;
       _sliderDragMs = null;
       _seekPreviewPos = null;
+      _danmakuSeekSerial++;
       if (precomputedCleanResult == null) {
         _hlsCleanResult = null;
       }
@@ -907,6 +909,7 @@ class _PlayerPageState extends State<PlayerPage> {
     final dur = c.value.duration;
     final targetMs = (c.value.position.inMilliseconds + seconds * 1000)
         .clamp(0, dur.inMilliseconds > 0 ? dur.inMilliseconds : 0);
+    _danmakuSeekSerial++;
     c.seekTo(Duration(milliseconds: targetMs));
     _showToastHud(
       seconds >= 0 ? Icons.forward_10_rounded : Icons.replay_10_rounded,
@@ -1003,6 +1006,7 @@ class _PlayerPageState extends State<PlayerPage> {
   void _handleHorizontalDragEnd() {
     final target = _seekPreviewPos;
     if (target == null) return;
+    _danmakuSeekSerial++;
     _controller?.seekTo(target);
     setState(() => _seekPreviewPos = null);
     _scheduleHudHide(ms: 450);
@@ -1477,6 +1481,7 @@ class _PlayerPageState extends State<PlayerPage> {
                                   : _speed,
                               settings: _danmakuSettings,
                               isFullscreen: _isFullscreen,
+                              seekSerial: _danmakuSeekSerial,
                             );
                           },
                         ),
@@ -2141,17 +2146,21 @@ class _PlayerPageState extends State<PlayerPage> {
                 horizontal: _isFullscreen ? 14 : 6,
                 vertical: _isFullscreen ? 8 : 2,
               ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              child: Stack(
+                alignment: Alignment.center,
                 children: [
                   // 顶部栏：滑入滑出
-                  AnimatedSlide(
-                    offset: visible ? Offset.zero : const Offset(0, -0.35),
-                    duration: animDur,
-                    curve: animCurve,
-                    child: SizedBox(
-                      height: 38,
-                      child: Row(
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: AnimatedSlide(
+                      offset: visible ? Offset.zero : const Offset(0, -0.35),
+                      duration: animDur,
+                      curve: animCurve,
+                      child: SizedBox(
+                        height: 38,
+                        child: Row(
                         children: [
                           IconButton(
                             visualDensity: VisualDensity.compact,
@@ -2195,9 +2204,10 @@ class _PlayerPageState extends State<PlayerPage> {
                         ],
                       ),
                     ),
+                    ),
                   ),
 
-                  // 中部播放控制或快捷调节条：轻微缩放淡入淡出
+                  // 中部播放控制或快捷调节条：精确居中于视频区域
                   AnimatedScale(
                     scale: visible ? 1.0 : 0.94,
                     duration: const Duration(milliseconds: 200),
@@ -2209,8 +2219,13 @@ class _PlayerPageState extends State<PlayerPage> {
                             : Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  if (_hasPreviousEpisode) ...[
-                                    IconButton(
+                                  // 上一集/下一集固定占位，保证中心播放按钮始终位于视频正中
+                                  Visibility(
+                                    visible: _hasPreviousEpisode,
+                                    maintainSize: true,
+                                    maintainAnimation: true,
+                                    maintainState: true,
+                                    child: IconButton(
                                       visualDensity: VisualDensity.compact,
                                       tooltip: '上一集',
                                       color: Colors.white,
@@ -2224,8 +2239,8 @@ class _PlayerPageState extends State<PlayerPage> {
                                         ),
                                       ),
                                     ),
-                                    const SizedBox(width: 6),
-                                  ],
+                                  ),
+                                  const SizedBox(width: 6),
                                   IconButton(
                                     visualDensity: VisualDensity.compact,
                                     tooltip: '快退 10 秒',
@@ -2283,9 +2298,13 @@ class _PlayerPageState extends State<PlayerPage> {
                                     onPressed: () => _seekRelative(10),
                                     icon: const Icon(Icons.forward_10_rounded),
                                   ),
-                                  if (_hasNextEpisode) ...[
-                                    const SizedBox(width: 6),
-                                    IconButton(
+                                  const SizedBox(width: 6),
+                                  Visibility(
+                                    visible: _hasNextEpisode,
+                                    maintainSize: true,
+                                    maintainAnimation: true,
+                                    maintainState: true,
+                                    child: IconButton(
                                       visualDensity: VisualDensity.compact,
                                       tooltip: '下一集',
                                       color: Colors.white,
@@ -2295,17 +2314,21 @@ class _PlayerPageState extends State<PlayerPage> {
                                       icon:
                                           const Icon(Icons.skip_next_rounded),
                                     ),
-                                  ],
+                                  ),
                                 ],
                               )),
                   ),
 
                   // 底部进度条 + 快捷功能栏：滑入滑出
-                  AnimatedSlide(
-                    offset: visible ? Offset.zero : const Offset(0, 0.35),
-                    duration: animDur,
-                    curve: animCurve,
-                    child: Column(
+                  Positioned(
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
+                    child: AnimatedSlide(
+                      offset: visible ? Offset.zero : const Offset(0, 0.35),
+                      duration: animDur,
+                      curve: animCurve,
+                      child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         SizedBox(
@@ -2334,6 +2357,7 @@ class _PlayerPageState extends State<PlayerPage> {
                                     onChanged: (v) =>
                                         setState(() => _sliderDragMs = v),
                                     onChangeEnd: (v) {
+                                      _danmakuSeekSerial++;
                                       _controller?.seekTo(
                                         Duration(milliseconds: v.round()),
                                       );
@@ -2432,6 +2456,7 @@ class _PlayerPageState extends State<PlayerPage> {
                           ),
                         ),
                       ],
+                    ),
                     ),
                   ),
                 ],

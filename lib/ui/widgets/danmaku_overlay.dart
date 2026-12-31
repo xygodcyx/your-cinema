@@ -69,6 +69,7 @@ class DanmakuOverlay extends StatefulWidget {
     required this.settings,
     this.isFullscreen = false,
     this.allowSpawn = true,
+    this.seekSerial = 0,
   });
 
   final List<DanmakuItem> items;
@@ -78,6 +79,7 @@ class DanmakuOverlay extends StatefulWidget {
   final DanmakuSettings settings;
   final bool isFullscreen;
   final bool allowSpawn;
+  final int seekSerial;
 
   @override
   State<DanmakuOverlay> createState() => _DanmakuOverlayState();
@@ -90,6 +92,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
 
   Duration _lastTick = Duration.zero;
   int _lastPositionMs = -1;
+  double _estimatedPositionMs = 0;
   int _cursor = 0;
   Size _viewport = Size.zero;
 
@@ -101,6 +104,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
   @override
   void initState() {
     super.initState();
+    _estimatedPositionMs = widget.positionMs.toDouble();
     _ticker = createTicker(_onTick);
     _syncTickerState();
   }
@@ -109,10 +113,13 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
   void didUpdateWidget(covariant DanmakuOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
 
-    if (!identical(oldWidget.items, widget.items)) {
+    final itemsChanged = !identical(oldWidget.items, widget.items);
+    final seekReset = oldWidget.seekSerial != widget.seekSerial;
+    if (itemsChanged || seekReset) {
       _clearActive();
       _cursor = _lowerBound(widget.items, widget.positionMs);
       _lastPositionMs = widget.positionMs;
+      _estimatedPositionMs = widget.positionMs.toDouble();
     }
 
     if (oldWidget.settings.fontScale != widget.settings.fontScale ||
@@ -127,22 +134,34 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
 
     if (widget.settings.enabled && widget.items.isNotEmpty) {
       final pos = widget.positionMs;
-      if (!widget.allowSpawn) {
-        _cursor = _lowerBound(widget.items, pos);
-        _lastPositionMs = pos;
-      } else if (_lastPositionMs < 0) {
-        _cursor = _lowerBound(widget.items, pos);
-        _lastPositionMs = pos;
-      } else {
-        final jump = pos - _lastPositionMs;
-        if (jump < -600 || jump > 2200) {
-          // 检测到拖动进度、快进快退或手动时间校准，清空旧轨道并二分重定位
-          _clearActive();
+      if (!itemsChanged && !seekReset) {
+        if (!widget.allowSpawn) {
           _cursor = _lowerBound(widget.items, pos);
           _lastPositionMs = pos;
-        } else if (jump > 0 && widget.isPlaying && _viewport.width > 0) {
-          _spawnUpTo(pos);
+          _estimatedPositionMs = pos.toDouble();
+        } else if (_lastPositionMs < 0) {
+          _cursor = _lowerBound(widget.items, pos);
           _lastPositionMs = pos;
+          _estimatedPositionMs = pos.toDouble();
+        } else {
+          final jump = pos - _lastPositionMs;
+          if (jump < -800) {
+            // 仅明显的回退才视为重新定位并清空轨道；向前推进（如缓冲恢复）保持当前弹幕连续
+            _clearActive();
+            _cursor = _lowerBound(widget.items, pos);
+            _lastPositionMs = pos;
+            _estimatedPositionMs = pos.toDouble();
+          } else if (jump > 0) {
+            _lastPositionMs = pos;
+            _estimatedPositionMs = pos.toDouble();
+            if (widget.isPlaying && widget.allowSpawn && _viewport.width > 0) {
+              _spawnUpTo(pos);
+            } else {
+              _cursor = _lowerBound(widget.items, pos);
+            }
+          } else if (!widget.isPlaying) {
+            _estimatedPositionMs = pos.toDouble();
+          }
         }
       }
     }
@@ -176,13 +195,23 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
       return;
     }
     final dtSec =
-        ((elapsed - _lastTick).inMicroseconds / 1000000.0).clamp(0.0, 0.05);
+        ((elapsed - _lastTick).inMicroseconds / 1000000.0).clamp(0.0, 0.12);
     _lastTick = elapsed;
 
     if (!widget.isPlaying || !widget.settings.enabled) return;
 
     final speedFactor = widget.playbackSpeed.clamp(0.5, 3.0);
     var changed = false;
+    final beforeActive = _active.length;
+
+    if (widget.allowSpawn &&
+        widget.items.isNotEmpty &&
+        _viewport.width > 0 &&
+        _viewport.height > 0) {
+      // 用帧间插值推进时间轴，逐帧生成新弹幕，避免仅在视频 100ms 更新回调时成批冒出新弹幕
+      _estimatedPositionMs += dtSec * 1000 * speedFactor;
+      _spawnUpTo(_estimatedPositionMs.round());
+    }
 
     for (var i = _active.length - 1; i >= 0; i--) {
       final a = _active[i];
@@ -204,7 +233,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
       changed = true;
     }
 
-    if (changed && mounted) {
+    if ((changed || _active.length != beforeActive) && mounted) {
       setState(() {});
     }
   }
@@ -214,12 +243,13 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
     final items = widget.items;
     final maxActive = widget.isFullscreen ? 72 : 34;
 
-    // 单帧最多生成 6 条，保证极端高密度片段丝滑不卡顿
+    // 单帧最多生成 6 条，达到上限时保留游标留待下一帧继续，避免密集弹幕被整批丢弃造成空窗
     var spawnedThisFrame = 0;
     while (_cursor < items.length && items[_cursor].timeMs <= currentMs) {
-      final d = items[_cursor++];
+      if (_active.length >= maxActive || spawnedThisFrame >= 6) break;
+      final d = items[_cursor];
+      _cursor++;
       if (currentMs - d.timeMs > 1800) continue;
-      if (_active.length >= maxActive || spawnedThisFrame >= 6) continue;
       if (_trySpawn(d)) {
         spawnedThisFrame++;
       }
