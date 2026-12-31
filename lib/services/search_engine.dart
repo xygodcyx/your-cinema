@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
 
@@ -46,7 +47,9 @@ class SearchHit {
   final int relevanceScore;
   final int popularityScore;
 
-  int get combinedRankScore => relevanceScore + popularityScore;
+  /// 关键词相关度（主权重）+ 热度（次主权重）基础分
+  int get combinedRankScore =>
+      (relevanceScore * 1.2).round() + popularityScore;
 
   VideoSourceLine? get fastestLine =>
       video.sources.isNotEmpty ? video.sources.first : null;
@@ -55,6 +58,35 @@ class SearchHit {
 
   int get bestSpeedSortScore =>
       fastestLine != null ? fastestLine!.speedSortScore : -999999;
+
+  /// 测速次要加权分（有界 -35..+45）：
+  /// 仅在测速后生效，采用饱和曲线微调相近候选顺序，避免快但不相关/冷门结果反超精准高热影片。
+  int get speedWeightBonus {
+    if (!hasSpeedTested) return 0;
+    final best = fastestLine;
+    if (best == null || best.isFailedSpeed) return -35;
+    if (!best.hasSpeedResult) return 0;
+    final kbps = (best.speedKbps ?? 0).clamp(0, 4096);
+    final latMs = (best.speedLatencyMs ?? 4000).clamp(0, 4000);
+    final bwBonus = (math.sqrt(kbps / 4096.0) * 30).round();
+    final latBonus = ((1.0 - latMs / 4000.0) * 15).round();
+    return bwBonus + latBonus;
+  }
+
+  /// 综合加权排序分：相关度（主） + 热度（次主） + 测速流畅度（次要）
+  int get weightedRankScore => combinedRankScore + speedWeightBonus;
+
+  static int compareWeighted(SearchHit a, SearchHit b) {
+    final cmp = b.weightedRankScore.compareTo(a.weightedRankScore);
+    if (cmp != 0) return cmp;
+    final relCmp = b.relevanceScore.compareTo(a.relevanceScore);
+    if (relCmp != 0) return relCmp;
+    final popCmp = b.popularityScore.compareTo(a.popularityScore);
+    if (popCmp != 0) return popCmp;
+    final spdCmp = b.bestSpeedSortScore.compareTo(a.bestSpeedSortScore);
+    if (spdCmp != 0) return spdCmp;
+    return b.sourceNames.length.compareTo(a.sourceNames.length);
+  }
 
   SearchHit copyWith({
     VideoItem? video,
@@ -186,12 +218,13 @@ class MultiSourceSearchEngine {
             ? v.normalizedKey
             : TextNormalizer.canonicalTitleKey(v.title);
         if (v.sources.isEmpty && !v.inLibrary) continue;
+        final rel = computeRelevance(normQuery, v);
         mergedByKey[key] = _MutableHit(
           video: v,
           sourceNames: v.uniqueSourceNames.toSet(),
           sourceLatencies: {},
           isInLibrary: libraryKeys.contains(key),
-          relevance: _computeRelevance(normQuery, v),
+          relevance: rel > 0 ? rel : 35,
           popularity: _localIndex.popularityFor(
             v.title,
             year: v.year,
@@ -291,11 +324,7 @@ class MultiSourceSearchEngine {
       void emit({required bool isSearching}) {
         if (controller.isClosed) return;
         final list = mergedByKey.values.map((m) => m.toImmutable()).toList()
-          ..sort((a, b) {
-            final cmp = b.combinedRankScore.compareTo(a.combinedRankScore);
-            if (cmp != 0) return cmp;
-            return b.sourceNames.length.compareTo(a.sourceNames.length);
-          });
+          ..sort(SearchHit.compareWeighted);
         controller.add(
           SearchProgressEvent(
             keyword: keyword,
@@ -335,20 +364,23 @@ class MultiSourceSearchEngine {
                 cancelToken: token,
               );
               bestLatency ??= pageRes.latencyMs;
-              totalHitsForSrc += pageRes.records.length;
 
               for (final rec in pageRes.records) {
+                var bestRel = 0;
+                for (final mn in matchNorms) {
+                  final r = computeRelevance(mn, rec.video);
+                  if (r > bestRel) bestRel = r;
+                }
+                // 过滤源站忽略搜索词时返回的无关默认列表
+                if (bestRel <= 0) continue;
+                totalHitsForSrc++;
+
                 final key = rec.video.normalizedKey;
                 final pop = _localIndex.popularityFor(
                   rec.video.title,
                   year: rec.video.year,
                   score: rec.video.score,
                 );
-                var bestRel = 0;
-                for (final mn in matchNorms) {
-                  final r = _computeRelevance(mn, rec.video);
-                  if (r > bestRel) bestRel = r;
-                }
 
                 final existing = mergedByKey[key];
                 if (existing == null) {
@@ -434,17 +466,9 @@ class MultiSourceSearchEngine {
 
     List<SearchHit> sortedSnapshot() {
       final copy = List<SearchHit>.from(updated);
-      copy.sort((a, b) {
-        final aTested = a.hasSpeedTested ? 1 : 0;
-        final bTested = b.hasSpeedTested ? 1 : 0;
-        if (aTested != bTested) return bTested.compareTo(aTested);
-        final aValid = a.bestSpeedSortScore > -50000 ? 1 : 0;
-        final bValid = b.bestSpeedSortScore > -50000 ? 1 : 0;
-        if (aValid != bValid) return bValid.compareTo(aValid);
-        final spd = b.bestSpeedSortScore.compareTo(a.bestSpeedSortScore);
-        if (spd != 0) return spd;
-        return b.combinedRankScore.compareTo(a.combinedRankScore);
-      });
+      // 每部影片内部线路已按实测速度从快到慢排列；
+      // 搜索结果列表仍以「关键词相关度 + 热度」为主权重，速度作为次要加权微调。
+      copy.sort(SearchHit.compareWeighted);
       return copy;
     }
 
@@ -586,22 +610,110 @@ class MultiSourceSearchEngine {
     return enriched;
   }
 
-  static int _computeRelevance(String normQuery, VideoItem v) {
+  static int computeRelevance(String normQuery, VideoItem v) {
+    if (normQuery.isEmpty) return 0;
     final normTitle = TextNormalizer.normalize(v.title);
     final normSub = TextNormalizer.normalize(v.subtitle);
     final normDirector = TextNormalizer.normalize(v.director);
     final normActors = TextNormalizer.normalize(v.actors);
+    final normType = TextNormalizer.normalize(v.typeName);
+    final normTags = TextNormalizer.normalize(v.tags);
+    final normSummary = TextNormalizer.normalize(v.summary);
 
-    if (normTitle == normQuery) return 220;
+    if (normTitle == normQuery) return 240;
     if (normTitle.startsWith(normQuery)) {
-      return 165 - (normTitle.length - normQuery.length).clamp(0, 24);
+      return 180 - (normTitle.length - normQuery.length).clamp(0, 24);
     }
-    if (normTitle.contains(normQuery)) return 120;
+    final titleIdx = normTitle.indexOf(normQuery);
+    if (titleIdx >= 0) {
+      return 135 - (titleIdx * 3).clamp(0, 20);
+    }
+    if (normTitle.length >= 2 && normQuery.contains(normTitle)) {
+      return 105;
+    }
     if (normSub.contains(normQuery)) return 95;
     if (normDirector.contains(normQuery) || normActors.contains(normQuery)) {
-      return 80;
+      return 85;
     }
-    return 45;
+
+    // 去掉末尾数字后的系列前缀匹配（如搜 "沙丘3" 匹配 "沙丘" / "沙丘2"）
+    final baseQuery = normQuery.replaceFirst(RegExp(r'\d+$'), '');
+    if (baseQuery.length >= 2 && baseQuery != normQuery) {
+      if (normTitle == baseQuery) return 105;
+      if (normTitle.startsWith(baseQuery)) return 95;
+      if (normTitle.contains(baseQuery)) return 80;
+    }
+
+    // 拼音 / 首字母 / 同音词匹配
+    final isPureAscii = RegExp(r'^[a-z0-9]+$').hasMatch(normQuery);
+    final hasCjk = RegExp(r'[\u4E00-\u9FA5]').hasMatch(normQuery);
+    if (normTitle.isNotEmpty && normQuery.length >= 2) {
+      if (isPureAscii) {
+        final py = LocalSearchIndex.computePinyinFields(
+          v.title,
+          subtitle: v.subtitle,
+        );
+        final mainPy = py.fullPinyin.split('|').first;
+        final mainIni = py.initials.split('|').first;
+        if (mainPy == normQuery) return 180;
+        if (mainIni == normQuery) return 170;
+        if (mainPy.startsWith(normQuery)) return 135;
+        if (mainIni.startsWith(normQuery)) return 125;
+        if (normQuery.length >= 3 &&
+            (py.fullPinyin.contains(normQuery) ||
+                py.initials.contains(normQuery))) {
+          return 90;
+        }
+      } else if (hasCjk) {
+        final qPy = LocalSearchIndex.computePinyinFields(normQuery).fullPinyin;
+        final tPy = LocalSearchIndex.computePinyinFields(v.title)
+            .fullPinyin
+            .split('|')
+            .first;
+        if (qPy.length >= 4 && tPy.isNotEmpty) {
+          if (tPy == qPy) return 150;
+          if (tPy.startsWith(qPy)) return 110;
+          if (qPy.length >= 6 && tPy.contains(qPy)) return 85;
+        }
+      }
+    }
+
+    // 跳字子序列匹配（如 "流浪球" -> "流浪地球2"）
+    if (normQuery.length >= 2 && _isSubsequence(normQuery, normTitle)) {
+      return 70;
+    }
+
+    // 双字词元重叠（如 "沙丘第三部" -> "沙丘2"）
+    if (normQuery.length >= 3 && normTitle.length >= 2) {
+      var matchedBigrams = 0;
+      for (var i = 0; i < normQuery.length - 1; i++) {
+        final bg = normQuery.substring(i, i + 2);
+        if (normTitle.contains(bg)) matchedBigrams++;
+      }
+      if (matchedBigrams > 0) {
+        return (45 + matchedBigrams * 8).clamp(45, 75);
+      }
+    }
+
+    if (normType.contains(normQuery) || normTags.contains(normQuery)) {
+      return 50;
+    }
+    if (normSummary.contains(normQuery)) {
+      return 35;
+    }
+
+    return 0;
+  }
+
+  static bool _isSubsequence(String needle, String haystack) {
+    if (needle.isEmpty || haystack.isEmpty || needle.length > haystack.length) {
+      return false;
+    }
+    var ni = 0;
+    for (var hi = 0; hi < haystack.length && ni < needle.length; hi++) {
+      if (haystack[hi] == needle[ni]) ni++;
+    }
+    return ni == needle.length;
   }
 }
 
@@ -621,6 +733,7 @@ class _MutableHit {
   bool isInLibrary;
   int relevance;
   int popularity;
+  int _extraSourceBonus = 0;
 
   void mergeRemote(
     VideoItem incoming,
@@ -630,7 +743,7 @@ class _MutableHit {
     int incomingRel,
     int incomingPop,
   ) {
-    sourceNames.add(sourceName);
+    final isNewSource = sourceNames.add(sourceName);
     sourceLatencies[sourceName] = latencyMs;
     final existingKeys = video.sources
         .map((s) => '${s.sourceName}|${s.playFrom}')
@@ -659,8 +772,11 @@ class _MutableHit {
     );
     if (incomingRel > relevance) relevance = incomingRel;
     if (incomingPop > popularity) popularity = incomingPop;
-    // 多源覆盖率轻微加权，热门影片通常覆盖源更多
-    popularity += 4;
+    // 多源覆盖率有界加权（最多 +24）
+    if (isNewSource && _extraSourceBonus < 24) {
+      _extraSourceBonus += 4;
+      popularity += 4;
+    }
   }
 
   SearchHit toImmutable() => SearchHit(
