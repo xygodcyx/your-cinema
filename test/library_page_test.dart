@@ -1,9 +1,11 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:your_cinema/services/download_manager.dart';
 import 'package:your_cinema/ui/pages/library_page.dart';
+import 'package:your_cinema/ui/widgets/app_snack_bar.dart';
 
 void main() {
   group('LibraryFilter 片库全分类统一筛选', () {
@@ -108,6 +110,46 @@ void main() {
       expect(scan.existingBytes, 20);
       expect(scan.pendingIndices, [5, 6, 7, 8, 9]);
       expect(scan.completedCount / urls.length, closeTo(0.5, 0.001));
+    });
+  });
+
+  group('AppSnackBar 新提示立即覆盖旧提示', () {
+    testWidgets('连续弹出两条提示时，新提示立即替换旧提示不排队等待', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => Column(
+                children: [
+                  TextButton(
+                    onPressed: () => AppSnackBar.show(ctx, '旧提示'),
+                    child: const Text('触发旧'),
+                  ),
+                  TextButton(
+                    onPressed: () => AppSnackBar.show(
+                      ctx,
+                      '新提示',
+                      actionLabel: '去查看',
+                      onAction: () {},
+                    ),
+                    child: const Text('触发新'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('触发旧'));
+      await tester.pumpAndSettle();
+      expect(find.text('旧提示'), findsOneWidget);
+
+      await tester.tap(find.text('触发新'));
+      await tester.pumpAndSettle();
+      expect(find.text('旧提示'), findsNothing);
+      expect(find.text('新提示'), findsOneWidget);
+      expect(find.text('去查看'), findsOneWidget);
     });
   });
 }

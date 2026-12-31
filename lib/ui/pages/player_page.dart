@@ -18,6 +18,7 @@ import '../../services/community_comment_service.dart';
 import '../../services/danmaku_service.dart';
 import '../../services/download_manager.dart';
 import '../../services/hls_ad_cleaner.dart';
+import '../widgets/app_snack_bar.dart';
 import '../widgets/cast_sheet.dart';
 import '../widgets/community_reviews_section.dart';
 import '../widgets/danmaku_overlay.dart';
@@ -977,28 +978,22 @@ class _PlayerPageState extends State<PlayerPage> {
     );
     if (!mounted) return;
     if (res.isBlocked) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('已使用「${res.blockedBySource}」下载，请先删除旧下载后再切换片源'),
-        ),
+      AppSnackBar.show(
+        context,
+        '已使用「${res.blockedBySource}」下载，请先删除旧下载后再切换片源',
       );
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          DownloadManager.formatEnqueuedMessage(
-            videoTitle: widget.title,
-            episodeTitle: _currentEpisodeTitle,
-            addedCount: res.alreadyExists ? 0 : 1,
-            alreadyExists: res.alreadyExists,
-          ),
-        ),
-        action: SnackBarAction(
-          label: '去查看',
-          onPressed: () => HomeShell.jumpToLibrary(LibrarySection.downloads),
-        ),
+    AppSnackBar.show(
+      context,
+      DownloadManager.formatEnqueuedMessage(
+        videoTitle: widget.title,
+        episodeTitle: _currentEpisodeTitle,
+        addedCount: res.alreadyExists ? 0 : 1,
+        alreadyExists: res.alreadyExists,
       ),
+      actionLabel: '去查看',
+      onAction: () => HomeShell.jumpToLibrary(LibrarySection.downloads),
     );
   }
 

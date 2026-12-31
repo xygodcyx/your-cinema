@@ -13,6 +13,7 @@ import '../../services/local_search_index.dart';
 import '../../services/platforms/platform_sync_service.dart';
 import '../../services/series_auto_download_service.dart';
 import '../../services/stream_speed_tester.dart';
+import '../widgets/app_snack_bar.dart';
 import '../widgets/cast_sheet.dart';
 import '../widgets/loading_progress_bar.dart';
 import '../widgets/poster_image.dart';
@@ -296,12 +297,9 @@ class _LibraryPageState extends State<LibraryPage> {
   Future<void> _checkFollowingUpdates(SeriesAutoDownloadService svc) async {
     final found = await svc.checkAllNow(reason: 'manual');
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          found > 0 ? '发现 $found 集更新，已开始自动下载' : '暂无新集更新',
-        ),
-      ),
+    AppSnackBar.show(
+      context,
+      found > 0 ? '发现 $found 集更新，已开始自动下载' : '暂无新集更新',
     );
   }
 
@@ -1217,12 +1215,9 @@ class _LibraryPageState extends State<LibraryPage> {
     final parts = <String>[];
     if (res.danmakuCount > 0) parts.add('${res.danmakuCount} 条弹幕');
     if (res.commentCount > 0) parts.add('${res.commentCount} 条短评');
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          parts.isEmpty ? '未找到可补充的弹幕与短评' : '已补全 ${parts.join('  ')}',
-        ),
-      ),
+    AppSnackBar.show(
+      context,
+      parts.isEmpty ? '未找到可补充的弹幕与短评' : '已补全 ${parts.join('  ')}',
     );
   }
 

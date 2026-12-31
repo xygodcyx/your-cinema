@@ -11,6 +11,7 @@ import '../../data/models/source_models.dart';
 import '../../services/crawler_service.dart';
 import '../../services/maccms_client.dart';
 import '../widgets/about_disclaimer_sheet.dart';
+import '../widgets/app_snack_bar.dart';
 import '../widgets/loading_progress_bar.dart';
 
 class SourcesPage extends StatefulWidget {
@@ -232,14 +233,10 @@ class _SourcesPageState extends State<SourcesPage> {
       }
       await _load();
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已导入 $added 个片源')),
-      );
+      AppSnackBar.show(context, '已导入 $added 个片源');
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('内容格式无效')),
-      );
+      AppSnackBar.show(context, '内容格式无效');
     }
   }
 
@@ -248,9 +245,7 @@ class _SourcesPageState extends State<SourcesPage> {
         .convert(_sources.map((s) => s.toExportJson()).toList());
     await Clipboard.setData(ClipboardData(text: jsonText));
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已复制备份内容')),
-    );
+    AppSnackBar.show(context, '已复制备份内容');
   }
 
   Future<void> _openCrawlSheet({CollectSource? singleSource}) async {
@@ -554,9 +549,7 @@ class _SourcesPageState extends State<SourcesPage> {
                       await AppDatabase.instance.clearVideosCache();
                       await _load();
                       if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('已清空本地缓存')),
-                      );
+                      AppSnackBar.show(context, '已清空本地缓存');
                     },
                     child: const Text('清空'),
                   ),

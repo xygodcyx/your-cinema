@@ -9,6 +9,7 @@ import '../../services/background_chart_collector.dart';
 import '../../services/guess_you_like_service.dart';
 import '../../services/hot_search_service.dart';
 import '../../services/search_engine.dart';
+import '../widgets/app_snack_bar.dart';
 import '../widgets/loading_progress_bar.dart';
 import '../widgets/skeleton.dart';
 import '../widgets/video_meta_card.dart';
@@ -292,14 +293,11 @@ class _SearchPageState extends State<SearchPage> {
         );
       });
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('已加入片库 ${saved.title}'),
-        action: SnackBarAction(
-          label: '去查看',
-          onPressed: () => HomeShell.jumpToLibrary(LibrarySection.saved),
-        ),
-      ),
+    AppSnackBar.show(
+      context,
+      '已加入片库 ${saved.title}',
+      actionLabel: '去查看',
+      onAction: () => HomeShell.jumpToLibrary(LibrarySection.saved),
     );
   }
 
@@ -343,9 +341,7 @@ class _SearchPageState extends State<SearchPage> {
       if (mounted) setState(() => _guessItems = guesses);
     }
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已删除「$kw」')),
-    );
+    AppSnackBar.show(context, '已删除「$kw」');
   }
 
   Future<void> _confirmClearHistory() async {

@@ -13,6 +13,7 @@ import '../../services/download_manager.dart';
 import '../../services/search_engine.dart';
 import '../../services/series_auto_download_service.dart';
 import '../../services/stream_speed_tester.dart';
+import '../widgets/app_snack_bar.dart';
 import '../widgets/cast_sheet.dart';
 import '../widgets/community_reviews_section.dart';
 import '../widgets/episode_picker_section.dart';
@@ -374,9 +375,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
         _isInLibrary = false;
         _video = _video!.copyWith(inLibrary: false);
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已移出片库')),
-      );
+      AppSnackBar.show(context, '已移出片库');
       return;
     }
 
@@ -405,14 +404,11 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       _video = saved;
       _isInLibrary = true;
     });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('已加入片库 ${saved.title}'),
-        action: SnackBarAction(
-          label: '去查看',
-          onPressed: () => HomeShell.jumpToLibrary(LibrarySection.saved),
-        ),
-      ),
+    AppSnackBar.show(
+      context,
+      '已加入片库 ${saved.title}',
+      actionLabel: '去查看',
+      onAction: () => HomeShell.jumpToLibrary(LibrarySection.saved),
     );
   }
 
@@ -538,28 +534,22 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     }
     if (!mounted) return;
     if (blockedBy != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('已使用「$blockedBy」下载，请先删除旧下载后再切换片源'),
-        ),
+      AppSnackBar.show(
+        context,
+        '已使用「$blockedBy」下载，请先删除旧下载后再切换片源',
       );
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          DownloadManager.formatEnqueuedMessage(
-            videoTitle: _title,
-            episodeTitle: eps.first.title,
-            addedCount: added,
-            alreadyExists: added == 0,
-          ),
-        ),
-        action: SnackBarAction(
-          label: '去查看',
-          onPressed: () => HomeShell.jumpToLibrary(LibrarySection.downloads),
-        ),
+    AppSnackBar.show(
+      context,
+      DownloadManager.formatEnqueuedMessage(
+        videoTitle: _title,
+        episodeTitle: eps.first.title,
+        addedCount: added,
+        alreadyExists: added == 0,
       ),
+      actionLabel: '去查看',
+      onAction: () => HomeShell.jumpToLibrary(LibrarySection.downloads),
     );
   }
 
@@ -585,9 +575,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     if (!enable) {
       await svc.unsubscribe(groupKey);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已关闭自动下载最新集')),
-        );
+        AppSnackBar.show(context, '已关闭自动下载最新集');
       }
       return true;
     }
@@ -626,21 +614,17 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     final res = await svc.subscribe(video: baseVideo, sourceLine: activeLine);
     if (!mounted) return false;
     if (res.blockedBySource != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('已使用「${res.blockedBySource}」下载，请先切回该片源或删除旧下载'),
-        ),
+      AppSnackBar.show(
+        context,
+        '已使用「${res.blockedBySource}」下载，请先切回该片源或删除旧下载',
       );
       return false;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('已加入追片 $_title'),
-        action: SnackBarAction(
-          label: '去查看',
-          onPressed: () => HomeShell.jumpToLibrary(LibrarySection.following),
-        ),
-      ),
+    AppSnackBar.show(
+      context,
+      '已加入追片 $_title',
+      actionLabel: '去查看',
+      onAction: () => HomeShell.jumpToLibrary(LibrarySection.following),
     );
     return true;
   }

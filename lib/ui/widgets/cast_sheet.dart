@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../../services/dlna_cast_service.dart';
 import '../../services/local_media_server.dart';
+import 'app_snack_bar.dart';
 import 'loading_progress_bar.dart';
 
 class CastSheet extends StatefulWidget {
@@ -269,9 +270,7 @@ class _CastSheetState extends State<CastSheet> {
                   onPressed: () async {
                     await Clipboard.setData(ClipboardData(text: _lanUrl!));
                     if (!context.mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('已复制播放链接')),
-                    );
+                    AppSnackBar.show(context, '已复制播放链接');
                   },
                   child: const Text('复制地址'),
                 ),

@@ -1,6 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'app_snack_bar.dart';
+
 class AboutDisclaimerSheet extends StatelessWidget {
   const AboutDisclaimerSheet({super.key});
 
@@ -62,9 +64,7 @@ class AboutDisclaimerSheet extends StatelessWidget {
             onTap: () async {
               await Clipboard.setData(const ClipboardData(text: repoUrl));
               if (!context.mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('已复制仓库地址')),
-              );
+              AppSnackBar.show(context, '已复制仓库地址');
             },
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
