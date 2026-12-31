@@ -518,6 +518,7 @@ class SeriesAutoDownloadService extends ChangeNotifier {
       cancelToken: cancelToken,
       autoSave: false,
       autoSpeedTest: true,
+      stopOnExpectedSpeed: true,
     );
 
     if (matched == null || matched.sources.isEmpty) {

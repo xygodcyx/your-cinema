@@ -46,11 +46,21 @@ class StreamProbeResult {
     required this.testedAt,
   });
 
+  /// 预期流畅起播速度阈值：满足该带宽与首包延迟即判定为达标快源
+  static const int expectedMinSpeedKbps = 800;
+  static const int expectedMaxTtfbMs = 1500;
+
   final bool reachable;
   final int ttfbMs;
   final int speedKbps;
   final StreamSpeedGrade grade;
   final int testedAt;
+
+  bool meetsExpectedSpeed({
+    int minSpeedKbps = expectedMinSpeedKbps,
+    int maxTtfbMs = expectedMaxTtfbMs,
+  }) =>
+      reachable && speedKbps >= minSpeedKbps && ttfbMs <= maxTtfbMs;
 
   /// 综合流畅度得分（越高越快、越不易卡顿）
   int get rankScore => computeRankScore(
@@ -318,49 +328,85 @@ class StreamSpeedTester {
     );
   }
 
-  /// 对一组播放线路并发测速，返回按流畅度（最快、最不易卡顿）排序后的线路列表
+  /// 探测单条播放线路并附带实测速度信息
+  Future<VideoSourceLine> probeLine(
+    VideoSourceLine line, {
+    CancelToken? cancelToken,
+  }) async {
+    final eps = line.episodes;
+    if (eps.isEmpty) {
+      return line.copyWithSpeed(
+        speedLatencyMs: 9999,
+        speedKbps: 0,
+        speedGrade: StreamSpeedGrade.failed.name,
+        speedTestedAt: DateTime.now().millisecondsSinceEpoch,
+      );
+    }
+    final probe = await probeUrl(eps.first.url, cancelToken: cancelToken);
+    return line.copyWithSpeed(
+      speedLatencyMs: probe.ttfbMs,
+      speedKbps: probe.speedKbps,
+      speedGrade: probe.grade.name,
+      speedTestedAt: probe.testedAt,
+    );
+  }
+
+  /// 判断单条线路实测速度是否已达到预期流畅阈值
+  static bool lineMeetsExpectedSpeed(
+    VideoSourceLine line, {
+    int minSpeedKbps = StreamProbeResult.expectedMinSpeedKbps,
+    int maxTtfbMs = StreamProbeResult.expectedMaxTtfbMs,
+  }) {
+    if (!line.hasSpeedResult || line.isFailedSpeed) return false;
+    final kbps = line.speedKbps ?? 0;
+    final latency = line.speedLatencyMs ?? 9999;
+    return kbps >= minSpeedKbps && latency <= maxTtfbMs;
+  }
+
+  /// 对一组播放线路并发测速，返回按流畅度（最快、最不易卡顿）排序后的线路列表；
+  /// 开启 `stopOnExpectedSpeed` 时，一旦命中达到预期速度的线路立即停止剩余探测并提前返回。
   Future<List<VideoSourceLine>> testAndSortLines(
     List<VideoSourceLine> lines, {
     int concurrency = 5,
     CancelToken? cancelToken,
+    bool stopOnExpectedSpeed = false,
+    int expectedSpeedKbps = StreamProbeResult.expectedMinSpeedKbps,
+    int expectedMaxTtfbMs = StreamProbeResult.expectedMaxTtfbMs,
     void Function(List<VideoSourceLine> partialSorted)? onProgress,
     void Function(int done, int total)? onStep,
   }) async {
     if (lines.isEmpty) return const [];
 
     final updated = List<VideoSourceLine>.from(lines);
+    final innerToken = CancelToken();
+    cancelToken?.whenCancel.then((_) {
+      if (!innerToken.isCancelled) innerToken.cancel('parent');
+    });
+
     var nextIdx = 0;
     var doneCount = 0;
     onStep?.call(0, updated.length);
 
     Future<void> worker() async {
-      while (!(cancelToken?.isCancelled ?? false)) {
+      while (!innerToken.isCancelled) {
         final idx = nextIdx++;
         if (idx >= updated.length) break;
         final line = updated[idx];
-        final eps = line.episodes;
-        if (eps.isEmpty) {
-          updated[idx] = line.copyWithSpeed(
-            speedLatencyMs: 9999,
-            speedKbps: 0,
-            speedGrade: StreamSpeedGrade.failed.name,
-            speedTestedAt: DateTime.now().millisecondsSinceEpoch,
-          );
-          doneCount++;
-          onStep?.call(doneCount, updated.length);
-          continue;
-        }
-        final probe = await probeUrl(eps.first.url, cancelToken: cancelToken);
+        final tested = await probeLine(line, cancelToken: innerToken);
         if (cancelToken?.isCancelled ?? false) break;
-        updated[idx] = line.copyWithSpeed(
-          speedLatencyMs: probe.ttfbMs,
-          speedKbps: probe.speedKbps,
-          speedGrade: probe.grade.name,
-          speedTestedAt: probe.testedAt,
-        );
+        updated[idx] = tested;
         doneCount++;
         onStep?.call(doneCount, updated.length);
         onProgress?.call(sortLinesBySpeed(updated));
+        if (stopOnExpectedSpeed &&
+            lineMeetsExpectedSpeed(
+              tested,
+              minSpeedKbps: expectedSpeedKbps,
+              maxTtfbMs: expectedMaxTtfbMs,
+            )) {
+          if (!innerToken.isCancelled) innerToken.cancel('expected_speed_met');
+          break;
+        }
       }
     }
 
@@ -370,9 +416,17 @@ class StreamSpeedTester {
   }
 
   static List<VideoSourceLine> sortLinesBySpeed(List<VideoSourceLine> lines) {
-    final copy = List<VideoSourceLine>.from(lines);
-    copy.sort((a, b) => b.speedSortScore.compareTo(a.speedSortScore));
-    return copy;
+    final indexed = [
+      for (var i = 0; i < lines.length; i++) (index: i, line: lines[i]),
+    ];
+    indexed.sort((a, b) {
+      final scoreCmp =
+          b.line.speedSortScore.compareTo(a.line.speedSortScore);
+      if (scoreCmp != 0) return scoreCmp;
+      // 同分值保持先返回的优先顺序（最先响应的通常更快）
+      return a.index.compareTo(b.index);
+    });
+    return [for (final item in indexed) item.line];
   }
 
   /// 续播线路选择：

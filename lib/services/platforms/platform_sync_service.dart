@@ -345,6 +345,7 @@ class PlatformSyncService extends ChangeNotifier {
       cancelToken: token,
       autoSave: true,
       autoSpeedTest: true,
+      stopOnExpectedSpeed: true,
       extraSearchTerms: [
         if (item.originalTitle.isNotEmpty) item.originalTitle,
       ],

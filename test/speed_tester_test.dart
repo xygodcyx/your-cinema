@@ -6,6 +6,8 @@ import 'package:your_cinema/data/models/media_models.dart';
 import 'package:your_cinema/data/models/video_models.dart';
 import 'package:your_cinema/services/stream_speed_tester.dart';
 
+class _RealHttpOverrides extends HttpOverrides {}
+
 void main() {
   group('StreamSpeedTester & fastest-first sorting', () {
     test('sortLinesBySpeed puts fast lines ahead of slow and failed lines', () {
@@ -178,6 +180,98 @@ void main() {
       );
       expect(fallback!.sourceIndex, 1);
       expect(fallback.episodeUrl, 'https://slow.example/1.m3u8');
+    });
+
+    test('stopOnExpectedSpeed returns immediately once a fast stream meets threshold', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+
+        final payload = List<int>.filled(64 * 1024, 0x47);
+        server.listen((req) async {
+          if (req.uri.path == '/fast.mp4') {
+            req.response
+              ..statusCode = 200
+              ..headers.set('content-type', 'video/mp4')
+              ..add(payload);
+            await req.response.close();
+          } else if (req.uri.path == '/slow.mp4') {
+            await Future<void>.delayed(const Duration(seconds: 3));
+            try {
+              req.response
+                ..statusCode = 200
+                ..headers.set('content-type', 'video/mp4')
+                ..add(payload);
+              await req.response.close();
+            } catch (_) {}
+          } else {
+            req.response.statusCode = 404;
+            await req.response.close();
+          }
+        });
+
+        final base = 'http://127.0.0.1:${server.port}';
+        final lines = [
+          VideoSourceLine(
+            videoId: 1,
+            sourceName: '极速源',
+            playFrom: 'mp4',
+            playUrlRaw: '正片\$$base/fast.mp4',
+            updatedAt: 1,
+          ),
+          VideoSourceLine(
+            videoId: 1,
+            sourceName: '超慢源',
+            playFrom: 'mp4',
+            playUrlRaw: '正片\$$base/slow.mp4',
+            updatedAt: 1,
+          ),
+        ];
+
+        final sw = Stopwatch()..start();
+        final sorted = await StreamSpeedTester().testAndSortLines(
+          lines,
+          concurrency: 2,
+          stopOnExpectedSpeed: true,
+        );
+        sw.stop();
+
+        expect(sorted.first.sourceName, '极速源');
+        expect(StreamSpeedTester.lineMeetsExpectedSpeed(sorted.first), isTrue);
+        // 命中达标快源后立即取消慢源探测，不应等待 3 秒慢源
+        expect(sw.elapsedMilliseconds, lessThan(2000));
+      }, _RealHttpOverrides());
+    });
+
+    test('sortLinesBySpeed preserves arrival order among untested lines', () {
+      const lines = [
+        VideoSourceLine(
+          videoId: 1,
+          sourceName: '最先返回源',
+          playFrom: 'm3u8',
+          playUrlRaw: r'正片$https://a.example/1.m3u8',
+          updatedAt: 1,
+        ),
+        VideoSourceLine(
+          videoId: 1,
+          sourceName: '其次返回源',
+          playFrom: 'm3u8',
+          playUrlRaw: r'正片$https://b.example/1.m3u8',
+          updatedAt: 1,
+        ),
+        VideoSourceLine(
+          videoId: 1,
+          sourceName: '最后返回源',
+          playFrom: 'm3u8',
+          playUrlRaw: r'正片$https://c.example/1.m3u8',
+          updatedAt: 1,
+        ),
+      ];
+      final sorted = StreamSpeedTester.sortLinesBySpeed(lines);
+      expect(
+        sorted.map((e) => e.sourceName).toList(),
+        ['最先返回源', '其次返回源', '最后返回源'],
+      );
     });
   });
 }

@@ -368,6 +368,7 @@ class MultiSourceSearchEngine {
               );
               bestLatency ??= pageRes.latencyMs;
 
+              var hitThisQuery = 0;
               for (final rec in pageRes.records) {
                 var bestRel = 0;
                 for (final mn in matchNorms) {
@@ -377,6 +378,7 @@ class MultiSourceSearchEngine {
                 // 过滤源站忽略搜索词时返回的无关默认列表
                 if (bestRel <= 0) continue;
                 totalHitsForSrc++;
+                hitThisQuery++;
 
                 final key = rec.video.normalizedKey;
                 final pop = _localIndex.popularityFor(
@@ -405,6 +407,10 @@ class MultiSourceSearchEngine {
                     pop,
                   );
                 }
+              }
+              if (hitThisQuery > 0 && remoteQueries.length > 1) {
+                // 首词已有命中时立刻增量推送，不等该源第二词结束
+                emit(isSearching: true);
               }
             }
 
@@ -730,8 +736,15 @@ class MultiSourceSearchEngine {
     CancelToken? cancelToken,
     bool autoSave = false,
     bool autoSpeedTest = true,
+    bool probeInlineForFastSource = true,
+    bool stopOnExpectedSpeed = false,
+    int expectedSpeedKbps = StreamProbeResult.expectedMinSpeedKbps,
+    int expectedMaxTtfbMs = StreamProbeResult.expectedMaxTtfbMs,
+    int minSourcesBeforeEarlyStop = 1,
+    Duration earlyStopGrace = const Duration(milliseconds: 650),
     List<String> extraSearchTerms = const [],
     void Function(int doneSources, int totalSources)? onProgress,
+    void Function(VideoItem partial)? onPartial,
   }) async {
     final existing = await _db.findVideoByTitleOrDouban(
       title: entry.title,
@@ -749,13 +762,20 @@ class MultiSourceSearchEngine {
         final tested = await _speedTester.testAndSortLines(
           existing.sources,
           cancelToken: cancelToken,
+          stopOnExpectedSpeed: stopOnExpectedSpeed,
+          expectedSpeedKbps: expectedSpeedKbps,
+          expectedMaxTtfbMs: expectedMaxTtfbMs,
         );
         if (existing.id != null) {
           await _db.updateVideoSourcesSpeed(existing.id!, tested);
         }
-        return _mergeChartIdentity(entry, existing, tested);
+        final res = _mergeChartIdentity(entry, existing, tested);
+        onPartial?.call(res);
+        return res;
       }
-      return _mergeChartIdentity(entry, existing, existing.sources);
+      final res = _mergeChartIdentity(entry, existing, existing.sources);
+      onPartial?.call(res);
+      return res;
     }
 
     final queryCandidates = <String>[entry.title, ...extraSearchTerms];
@@ -769,23 +789,115 @@ class MultiSourceSearchEngine {
       }
     }
 
+    final searchToken = CancelToken();
+    final probeToken = CancelToken();
+    cancelToken?.whenCancel.then((_) {
+      if (!searchToken.isCancelled) searchToken.cancel('parent');
+      if (!probeToken.isCancelled) probeToken.cancel('parent');
+    });
+
     VideoItem? bestMatch;
     var bestScore = -1;
+    // LinkedHashMap 保持先返回先展示顺序，实测达标快源自动排在最前
+    final lineByKey = <String, VideoSourceLine>{};
+    final probedKeys = <String>{};
+    final activeProbes = <Future<void>>[];
+    var expectedFastFound = false;
+    var activeProbeCount = 0;
+    const maxInlineProbes = 6;
+    const maxConcurrentInlineProbes = 4;
+    Timer? earlyStopTimer;
 
-    for (final q in queryCandidates.where((s) => s.trim().isNotEmpty).toSet()) {
-      if (cancelToken?.isCancelled ?? false) break;
-      await for (final event
-          in search(q, cancelToken: cancelToken, recordHistory: false)) {
-        final remoteStatuses = event.sourceStatuses
-            .where((s) => s.sourceName != '本地')
-            .toList();
-        if (remoteStatuses.isNotEmpty) {
-          final done = remoteStatuses
-              .where((s) => s.state != SourceQueryState.searching)
-              .length;
-          onProgress?.call(done, remoteStatuses.length);
+    void cancelSearchEarly() {
+      earlyStopTimer?.cancel();
+      earlyStopTimer = null;
+      if (!searchToken.isCancelled) searchToken.cancel('expected_speed_met');
+    }
+
+    void maybeScheduleEarlyStop() {
+      if (!stopOnExpectedSpeed || !expectedFastFound) return;
+      if (lineByKey.length >= minSourcesBeforeEarlyStop) {
+        cancelSearchEarly();
+        return;
+      }
+      earlyStopTimer ??= Timer(earlyStopGrace, cancelSearchEarly);
+    }
+
+    List<VideoSourceLine> buildOrderedLines() =>
+        StreamSpeedTester.sortLinesBySpeed(lineByKey.values.toList());
+
+    void emitPartial() {
+      final currentMatch = bestMatch;
+      if (currentMatch == null ||
+          lineByKey.isEmpty ||
+          (cancelToken?.isCancelled ?? false)) {
+        return;
+      }
+      onPartial?.call(
+        _mergeChartIdentity(entry, currentMatch, buildOrderedLines()),
+      );
+    }
+
+    void scheduleInlineProbe(String key, VideoSourceLine line) {
+      if (!(probeInlineForFastSource || autoSpeedTest)) return;
+      if (expectedFastFound || probeToken.isCancelled) return;
+      if (!autoSpeedTest && probedKeys.length >= maxInlineProbes) return;
+      if (activeProbeCount >= maxConcurrentInlineProbes) return;
+      if (!probedKeys.add(key)) return;
+
+      activeProbeCount++;
+      final fut = () async {
+        try {
+          final tested = await _speedTester.probeLine(
+            line,
+            cancelToken: probeToken,
+          );
+          if (cancelToken?.isCancelled ?? false) return;
+          if (!lineByKey.containsKey(key)) return;
+          lineByKey[key] = tested;
+
+          if (StreamSpeedTester.lineMeetsExpectedSpeed(
+            tested,
+            minSpeedKbps: expectedSpeedKbps,
+            maxTtfbMs: expectedMaxTtfbMs,
+          )) {
+            expectedFastFound = true;
+            if (!probeToken.isCancelled) {
+              probeToken.cancel('expected_speed_met');
+            }
+            maybeScheduleEarlyStop();
+          }
+          emitPartial();
+        } catch (_) {
+        } finally {
+          activeProbeCount--;
         }
-        if (!event.isSearching) {
+      }();
+      activeProbes.add(fut);
+    }
+
+    try {
+      for (final q
+          in queryCandidates.where((s) => s.trim().isNotEmpty).toSet()) {
+        if ((cancelToken?.isCancelled ?? false) || searchToken.isCancelled) {
+          break;
+        }
+        await for (final event in search(
+          q,
+          cancelToken: searchToken,
+          recordHistory: false,
+        )) {
+          final remoteStatuses = event.sourceStatuses
+              .where((s) => s.sourceName != '本地')
+              .toList();
+          if (remoteStatuses.isNotEmpty) {
+            final done = remoteStatuses
+                .where((s) => s.state != SourceQueryState.searching)
+                .length;
+            onProgress?.call(done, remoteStatuses.length);
+          }
+
+          var changed = false;
           for (final hit in event.hits) {
             final v = hit.video;
             if (v.sources.isEmpty) continue;
@@ -795,27 +907,77 @@ class MultiSourceSearchEngine {
               extraAliases: extraSearchTerms,
             );
             if (pts < 0) continue;
-            if (pts > bestScore) {
+
+            if (pts > bestScore || bestMatch == null) {
               bestScore = pts;
               bestMatch = v;
+              changed = true;
+            }
+            for (final line in v.sources) {
+              final key = '${line.sourceName}|${line.playFrom}';
+              if (!lineByKey.containsKey(key)) {
+                lineByKey[key] = line;
+                changed = true;
+                scheduleInlineProbe(key, line);
+              }
             }
           }
+
+          if (changed) {
+            emitPartial();
+            maybeScheduleEarlyStop();
+          }
+          if (searchToken.isCancelled) break;
+        }
+        if (bestMatch != null &&
+            lineByKey.isNotEmpty &&
+            (bestScore >= 160 || expectedFastFound)) {
+          break;
         }
       }
-      if (bestMatch != null && bestScore >= 160) break;
+    } finally {
+      earlyStopTimer?.cancel();
     }
 
-    if (bestMatch == null) return null;
+    if (cancelToken?.isCancelled ?? false) return null;
+    if (bestMatch == null || lineByKey.isEmpty) return null;
 
-    var finalLines = bestMatch.sources;
-    if (autoSpeedTest && finalLines.isNotEmpty) {
-      finalLines = await _speedTester.testAndSortLines(
-        finalLines,
-        cancelToken: cancelToken,
-      );
+    if (expectedFastFound) {
+      if (!probeToken.isCancelled) probeToken.cancel('expected_speed_met');
+    } else if (activeProbes.isNotEmpty) {
+      // 等待进行中的并发测速尽快收敛（不额外阻塞太久）
+      await Future.wait(activeProbes)
+          .timeout(
+            autoSpeedTest
+                ? const Duration(seconds: 6)
+                : const Duration(milliseconds: 1200),
+            onTimeout: () {
+              if (!probeToken.isCancelled) probeToken.cancel('timeout');
+              return const [];
+            },
+          );
+    }
+
+    var finalLines = buildOrderedLines();
+    if (autoSpeedTest && !expectedFastFound && finalLines.isNotEmpty) {
+      final untested = finalLines.where((l) => !l.hasSpeedResult).toList();
+      if (untested.isNotEmpty) {
+        final testedRest = await _speedTester.testAndSortLines(
+          untested,
+          cancelToken: cancelToken,
+          stopOnExpectedSpeed: stopOnExpectedSpeed,
+          expectedSpeedKbps: expectedSpeedKbps,
+          expectedMaxTtfbMs: expectedMaxTtfbMs,
+        );
+        for (final t in testedRest) {
+          lineByKey['${t.sourceName}|${t.playFrom}'] = t;
+        }
+        finalLines = buildOrderedLines();
+      }
     }
 
     final enriched = _mergeChartIdentity(entry, bestMatch, finalLines);
+    onPartial?.call(enriched);
 
     if (autoSave) {
       return _db.upsertVideoWithSources(enriched, finalLines, inLibrary: true);
