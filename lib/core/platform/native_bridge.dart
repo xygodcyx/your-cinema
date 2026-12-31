@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
@@ -145,7 +147,10 @@ class NativeBridge {
         final buildNum = (map['buildNumber'] ?? '').toString().trim();
         final rawAbis = map['abis'];
         final abis = rawAbis is List
-            ? rawAbis.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+            ? rawAbis
+                .map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty)
+                .toList()
             : const <String>[];
         if (rawVer.isNotEmpty) {
           return (version: rawVer, buildNumber: buildNum, abis: abis);
@@ -159,10 +164,25 @@ class NativeBridge {
     return (version: fallbackVer, buildNumber: '', abis: const <String>[]);
   }
 
+  /// 冷重启应用（用于 Shorebird 热更新补丁立即生效）
+  static Future<bool> restartApp() async {
+    try {
+      if (Platform.isAndroid || Platform.isMacOS) {
+        final ok = await _channel.invokeMethod<bool>('restartApp');
+        return ok ?? false;
+      }
+      if (Platform.isWindows) {
+        return await _restartWindowsApp();
+      }
+    } catch (_) {}
+    return false;
+  }
+
   /// 触发安装包安装/更新：
   /// - Android：通过 FileProvider 拉起系统 APK 安装器（无未知来源权限时返回 `need_permission`）；
-  /// - macOS：直接挂载 `.dmg` 或打开 `.zip`；
-  /// - Windows：若当前为可写便携目录，启动独立更新脚本静默解压覆盖并重启，否则在资源管理器定位安装包。
+  /// - macOS：通过脱离会话的后台脚本静默解压 .zip / 挂载 .dmg、原子备份覆盖当前 `.app` 并重启；
+  /// - Windows：通过 UTF-16LE `-EncodedCommand` 与就绪握手校验启动独立更新进程，
+  ///   等待文件锁释放后覆盖并重启，失败时绝不无声闪退。
   static Future<String> installUpdatePackage(String filePath) async {
     if (filePath.trim().isEmpty) return 'failed';
     try {
@@ -178,6 +198,220 @@ class NativeBridge {
       }
     } catch (_) {}
     return 'failed';
+  }
+
+  /// 将 PowerShell 脚本编码为 UTF-16LE Base64（专供 `-EncodedCommand` 使用，彻底规避中文路径 GBK 乱码）
+  @visibleForTesting
+  static String encodePowerShellCommand(String script) {
+    final units = script.codeUnits;
+    final bytes = Uint8List(units.length * 2);
+    final data = ByteData.sublistView(bytes);
+    for (var i = 0; i < units.length; i++) {
+      data.setUint16(i * 2, units[i], Endian.little);
+    }
+    return base64Encode(bytes);
+  }
+
+  @visibleForTesting
+  static String psQuote(String value) => "'${value.replaceAll("'", "''")}'";
+
+  @visibleForTesting
+  static String buildWindowsUpdateScript({
+    required int parentPid,
+    required String zipPath,
+    required String appDir,
+    required String exePath,
+    required String readyFlagPath,
+    required String logPath,
+  }) {
+    return '''
+\$ErrorActionPreference = 'Stop'
+\$parentPid = $parentPid
+\$zipPath = ${psQuote(zipPath)}
+\$appDir = ${psQuote(appDir)}
+\$exePath = ${psQuote(exePath)}
+\$readyFlag = ${psQuote(readyFlagPath)}
+\$logPath = ${psQuote(logPath)}
+
+function Write-Log([string]\$msg) {
+  try {
+    \$ts = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss.fff')
+    [System.IO.File]::AppendAllText(\$logPath, "[\$ts] \$msg`r`n", [System.Text.UTF8Encoding]::new(\$false))
+  } catch {}
+}
+
+\$stage = Join-Path \$env:TEMP ('yc_upd_' + [guid]::NewGuid().ToString('N'))
+
+try {
+  [System.IO.File]::WriteAllText(\$readyFlag, 'ready', [System.Text.UTF8Encoding]::new(\$false))
+  Write-Log "Updater started (pid=\$PID, parent=\$parentPid)"
+  Write-Log "Zip=\$zipPath, AppDir=\$appDir"
+
+  Wait-Process -Id \$parentPid -Timeout 25 -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 500
+
+  for (\$i = 0; \$i -lt 30; \$i++) {
+    try {
+      if (Test-Path -LiteralPath \$exePath) {
+        \$fs = [System.IO.File]::Open(\$exePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        \$fs.Close()
+      }
+      break
+    } catch {
+      Start-Sleep -Milliseconds 500
+    }
+  }
+
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [System.IO.Directory]::CreateDirectory(\$stage) | Out-Null
+  [System.IO.Compression.ZipFile]::ExtractToDirectory(\$zipPath, \$stage)
+
+  \$exeItem = Get-ChildItem -LiteralPath \$stage -Filter 'your_cinema.exe' -File -Recurse | Select-Object -First 1
+  if (\$null -eq \$exeItem) {
+    throw '安装包内未找到 your_cinema.exe'
+  }
+  \$srcRoot = \$exeItem.DirectoryName
+  Write-Log "Extracted source root=\$srcRoot"
+
+  \$oldAssets = Join-Path \$appDir 'data\\flutter_assets'
+  if (Test-Path -LiteralPath \$oldAssets) {
+    try {
+      Remove-Item -LiteralPath \$oldAssets -Recurse -Force -ErrorAction SilentlyContinue
+    } catch {}
+  }
+
+  \$srcRootTrim = \$srcRoot.TrimEnd('\\')
+  Get-ChildItem -LiteralPath \$srcRoot -Recurse -Force | ForEach-Object {
+    \$rel = \$_.FullName.Substring(\$srcRootTrim.Length).TrimStart('\\')
+    \$dest = Join-Path \$appDir \$rel
+    if (\$_.PSIsContainer) {
+      [System.IO.Directory]::CreateDirectory(\$dest) | Out-Null
+    } else {
+      \$destParent = [System.IO.Path]::GetDirectoryName(\$dest)
+      if (\$destParent) {
+        [System.IO.Directory]::CreateDirectory(\$destParent) | Out-Null
+      }
+      \$copied = \$false
+      for (\$r = 0; \$r -lt 15; \$r++) {
+        try {
+          [System.IO.File]::Copy(\$_.FullName, \$dest, \$true)
+          \$copied = \$true
+          break
+        } catch {
+          Start-Sleep -Milliseconds 400
+        }
+      }
+      if (-not \$copied) {
+        throw "无法覆盖文件: \$dest"
+      }
+      try { Unblock-File -LiteralPath \$dest -ErrorAction SilentlyContinue } catch {}
+    }
+  }
+
+  Write-Log 'Copy complete, relaunching...'
+  Start-Process -FilePath \$exePath -WorkingDirectory \$appDir
+  Write-Log 'Relaunch triggered successfully.'
+} catch {
+  \$errText = \$_.Exception.Message
+  Write-Log "Update failed: \$errText"
+  try {
+    if (Test-Path -LiteralPath \$exePath) {
+      Start-Process -FilePath \$exePath -WorkingDirectory \$appDir
+    }
+  } catch {}
+  try {
+    \$wshell = New-Object -ComObject WScript.Shell
+    \$wshell.Popup("自动更新失败：\$errText`n日志：\$logPath", 0, 'Your Cinema 更新失败', 16) | Out-Null
+  } catch {}
+} finally {
+  Remove-Item -LiteralPath \$stage -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath \$readyFlag -Force -ErrorAction SilentlyContinue
+}
+''';
+  }
+
+  @visibleForTesting
+  static String buildWindowsRestartScript({
+    required int parentPid,
+    required String appDir,
+    required String exePath,
+    required String readyFlagPath,
+  }) {
+    return '''
+\$ErrorActionPreference = 'SilentlyContinue'
+\$readyFlag = ${psQuote(readyFlagPath)}
+[System.IO.File]::WriteAllText(\$readyFlag, 'ready', [System.Text.UTF8Encoding]::new(\$false))
+Wait-Process -Id $parentPid -Timeout 15 -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 350
+Start-Process -FilePath ${psQuote(exePath)} -WorkingDirectory ${psQuote(appDir)}
+Remove-Item -LiteralPath \$readyFlag -Force -ErrorAction SilentlyContinue
+''';
+  }
+
+  static Future<bool> _waitForReadyFlag(
+    File flagFile, {
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      if (await flagFile.exists()) return true;
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+    }
+    return await flagFile.exists();
+  }
+
+  static Future<bool> _launchWindowsPowerShell(
+    String script,
+    File readyFlagFile,
+  ) async {
+    try {
+      if (await readyFlagFile.exists()) {
+        await readyFlagFile.delete();
+      }
+      final encoded = encodePowerShellCommand(script);
+      await Process.start(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-WindowStyle',
+          'Hidden',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-EncodedCommand',
+          encoded,
+        ],
+        mode: ProcessStartMode.detached,
+      );
+      return await _waitForReadyFlag(readyFlagFile);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> _restartWindowsApp() async {
+    try {
+      final exePath = Platform.resolvedExecutable;
+      final appDir = p.dirname(exePath);
+      final readyFlag = File(
+        p.join(Directory.systemTemp.path, 'yc_restart_ready_$pid.flag'),
+      );
+      final script = buildWindowsRestartScript(
+        parentPid: pid,
+        appDir: appDir,
+        exePath: exePath,
+        readyFlagPath: readyFlag.path,
+      );
+      final started = await _launchWindowsPowerShell(script, readyFlag);
+      if (!started) return false;
+      Future<void>.delayed(
+        const Duration(milliseconds: 150),
+        () => exit(0),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   static Future<String> _installWindowsPackage(String filePath) async {
@@ -199,44 +433,29 @@ class NativeBridge {
         }
 
         if (writable) {
-          final scriptPath = p.join(
-            p.dirname(filePath),
-            'apply_your_cinema_update.ps1',
+          final readyFlag = File(
+            p.join(p.dirname(filePath), 'yc_upd_ready_$pid.flag'),
           );
-          final escapedZip = filePath.replaceAll("'", "''");
-          final escapedDir = appDir.replaceAll("'", "''");
-          final escapedExe = exePath.replaceAll("'", "''");
-          final escapedScript = scriptPath.replaceAll("'", "''");
-          final currentPid = pid;
-          final script = '''
-Wait-Process -Id $currentPid -Timeout 15 -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 400
-\$stage = Join-Path \$env:TEMP ("yc_upd_" + [guid]::NewGuid().ToString("N"))
-Expand-Archive -Path '$escapedZip' -DestinationPath \$stage -Force
-Copy-Item -Path (Join-Path \$stage '*') -Destination '$escapedDir' -Recurse -Force
-Remove-Item -Path \$stage -Recurse -Force -ErrorAction SilentlyContinue
-Start-Process -FilePath '$escapedExe'
-Remove-Item -Path '$escapedScript' -Force -ErrorAction SilentlyContinue
-''';
-          await File(scriptPath).writeAsString(script);
-          await Process.start(
-            'powershell',
-            [
-              '-NoProfile',
-              '-WindowStyle',
-              'Hidden',
-              '-ExecutionPolicy',
-              'Bypass',
-              '-File',
-              scriptPath,
-            ],
-            mode: ProcessStartMode.detached,
+          final logPath = p.join(
+            Directory.systemTemp.path,
+            'your_cinema_update.log',
           );
-          Future<void>.delayed(
-            const Duration(milliseconds: 350),
-            () => exit(0),
+          final script = buildWindowsUpdateScript(
+            parentPid: pid,
+            zipPath: filePath,
+            appDir: appDir,
+            exePath: exePath,
+            readyFlagPath: readyFlag.path,
+            logPath: logPath,
           );
-          return 'restarting';
+          final started = await _launchWindowsPowerShell(script, readyFlag);
+          if (started) {
+            Future<void>.delayed(
+              const Duration(milliseconds: 180),
+              () => exit(0),
+            );
+            return 'restarting';
+          }
         }
       }
 

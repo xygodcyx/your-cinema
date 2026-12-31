@@ -195,6 +195,9 @@ class MainActivity : FlutterActivity() {
                         val path = call.argument<String>("path") ?: ""
                         result.success(installApkFile(path))
                     }
+                    "restartApp" -> {
+                        result.success(restartApplication())
+                    }
                     "openUrl" -> {
                         val url = call.argument<String>("url") ?: ""
                         result.success(openExternalUrl(url))
@@ -286,6 +289,25 @@ class MainActivity : FlutterActivity() {
             "started"
         } catch (_: Exception) {
             "failed"
+        }
+    }
+
+    private fun restartApplication(): Boolean {
+        return try {
+            val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+                ?: return false
+            val component = launchIntent.component ?: return false
+            val restartIntent = Intent.makeRestartActivityTask(component)
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                try {
+                    startActivity(restartIntent)
+                } finally {
+                    Runtime.getRuntime().exit(0)
+                }
+            }, 80)
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 
