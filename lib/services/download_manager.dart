@@ -1,0 +1,591 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../data/db/app_database.dart';
+import '../data/models/media_models.dart';
+
+class HlsPlaylistParseResult {
+  const HlsPlaylistParseResult({
+    required this.isMaster,
+    required this.bestVariantUrl,
+    required this.mediaLines,
+    required this.segmentUrls,
+    required this.keyUrls,
+    required this.mapUrl,
+  });
+
+  final bool isMaster;
+  final String? bestVariantUrl;
+  final List<String> mediaLines;
+  final List<String> segmentUrls;
+  final Set<String> keyUrls;
+  final String? mapUrl;
+}
+
+class HlsPlaylistParser {
+  static final RegExp _uriAttrRegex = RegExp(r'URI="([^"]+)"');
+
+  static HlsPlaylistParseResult parse(String content, Uri baseUri) {
+    final lines = const LineSplitter().convert(content);
+    var isMaster = false;
+    String? bestVariantUrl;
+    var bestBandwidth = -1;
+
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i].trim();
+      if (line.startsWith('#EXT-X-STREAM-INF')) {
+        isMaster = true;
+        final bwMatch = RegExp(r'BANDWIDTH=(\d+)').firstMatch(line);
+        final bw = int.tryParse(bwMatch?.group(1) ?? '0') ?? 0;
+        for (var j = i + 1; j < lines.length; j++) {
+          final next = lines[j].trim();
+          if (next.isEmpty || next.startsWith('#')) continue;
+          if (bw >= bestBandwidth) {
+            bestBandwidth = bw;
+            bestVariantUrl = baseUri.resolve(next).toString();
+          }
+          break;
+        }
+      }
+    }
+
+    if (isMaster) {
+      return HlsPlaylistParseResult(
+        isMaster: true,
+        bestVariantUrl: bestVariantUrl,
+        mediaLines: lines,
+        segmentUrls: const [],
+        keyUrls: const {},
+        mapUrl: null,
+      );
+    }
+
+    final segments = <String>[];
+    final keys = <String>{};
+    String? mapUrl;
+
+    for (final raw in lines) {
+      final line = raw.trim();
+      if (line.isEmpty) continue;
+      if (line.startsWith('#EXT-X-KEY')) {
+        final m = _uriAttrRegex.firstMatch(line);
+        if (m != null && m.group(1)!.isNotEmpty) {
+          keys.add(baseUri.resolve(m.group(1)!).toString());
+        }
+      } else if (line.startsWith('#EXT-X-MAP')) {
+        final m = _uriAttrRegex.firstMatch(line);
+        if (m != null && m.group(1)!.isNotEmpty) {
+          mapUrl = baseUri.resolve(m.group(1)!).toString();
+        }
+      } else if (!line.startsWith('#')) {
+        segments.add(baseUri.resolve(line).toString());
+      }
+    }
+
+    return HlsPlaylistParseResult(
+      isMaster: false,
+      bestVariantUrl: null,
+      mediaLines: lines,
+      segmentUrls: segments,
+      keyUrls: keys,
+      mapUrl: mapUrl,
+    );
+  }
+
+  /// 将远程 m3u8 重写为本地离线可播的 index.m3u8（替换切片/密钥/初始化段路径）
+  static String rewriteToLocal({
+    required List<String> lines,
+    required Uri baseUri,
+    required Map<String, String> segmentFileMap,
+    required Map<String, String> keyFileMap,
+    String? localMapFilename,
+  }) {
+    final out = StringBuffer();
+    for (final raw in lines) {
+      final line = raw.trim();
+      if (line.isEmpty) continue;
+      if (line.startsWith('#EXT-X-KEY')) {
+        final replaced = line.replaceAllMapped(_uriAttrRegex, (m) {
+          final abs = baseUri.resolve(m.group(1)!).toString();
+          final localName = keyFileMap[abs];
+          return localName != null ? 'URI="$localName"' : m.group(0)!;
+        });
+        out.writeln(replaced);
+      } else if (line.startsWith('#EXT-X-MAP') && localMapFilename != null) {
+        final replaced = line.replaceAllMapped(
+          _uriAttrRegex,
+          (_) => 'URI="$localMapFilename"',
+        );
+        out.writeln(replaced);
+      } else if (line.startsWith('#')) {
+        out.writeln(line);
+      } else {
+        final abs = baseUri.resolve(line).toString();
+        final localName = segmentFileMap[abs];
+        if (localName != null) {
+          out.writeln(localName);
+        }
+      }
+    }
+    return out.toString();
+  }
+}
+
+/// 离线下载管理器：
+/// - 支持 MP4/MKV 直链 Range 断点续传；
+/// - 支持 HLS (.m3u8) 6 线程并发切片下载 + AES-128 密钥离线化 + 本地 m3u8 重写；
+/// - 任务状态持久化到 SQLite，支持暂停、恢复、删除及离线播放 / 离线投屏。
+class DownloadManager extends ChangeNotifier {
+  DownloadManager({
+    AppDatabase? db,
+    Dio? dio,
+  })  : _db = db ?? AppDatabase.instance,
+        _dio = dio ??
+            Dio(
+              BaseOptions(
+                connectTimeout: const Duration(seconds: 10),
+                receiveTimeout: const Duration(seconds: 30),
+                headers: const {
+                  'User-Agent':
+                      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+                },
+              ),
+            );
+
+  static const int _hlsWorkers = 6;
+  static const int _maxConcurrentTasks = 2;
+
+  final AppDatabase _db;
+  final Dio _dio;
+
+  final Map<String, DownloadTask> _tasks = {};
+  final Map<String, CancelToken> _tokens = {};
+  final Set<String> _runningKeys = {};
+
+  List<DownloadTask> get tasks => _tasks.values.toList()
+    ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+
+  Future<void> init() async {
+    final stored = await _db.getDownloads();
+    for (final t in stored) {
+      if (t.status == DownloadStatus.downloading ||
+          t.status == DownloadStatus.queued) {
+        final paused = t.copyWith(status: DownloadStatus.paused);
+        _tasks[paused.taskKey] = paused;
+        unawaited(_db.upsertDownload(paused));
+      } else {
+        _tasks[t.taskKey] = t;
+      }
+    }
+    notifyListeners();
+  }
+
+  static String buildTaskKey(String url) =>
+      sha1.convert(utf8.encode(url)).toString().substring(0, 16);
+
+  Future<Directory> _getDownloadsRoot() async {
+    final base = await getApplicationDocumentsDirectory();
+    final dir = Directory(p.join(base.path, 'downloads'));
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
+  }
+
+  Future<DownloadTask> enqueue({
+    int? videoId,
+    required String videoTitle,
+    String coverUrl = '',
+    required String episodeTitle,
+    required String sourceName,
+    required String sourceUrl,
+  }) async {
+    final key = buildTaskKey(sourceUrl);
+    final existing = _tasks[key];
+    if (existing != null) {
+      if (existing.status == DownloadStatus.paused ||
+          existing.status == DownloadStatus.failed) {
+        await resume(key);
+      }
+      return _tasks[key]!;
+    }
+
+    final root = await _getDownloadsRoot();
+    final isHls = sourceUrl.toLowerCase().contains('.m3u8');
+    final localPath = isHls
+        ? p.join(root.path, key, 'index.m3u8')
+        : p.join(root.path, '$key.mp4');
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final task = DownloadTask(
+      taskKey: key,
+      videoId: videoId,
+      videoTitle: videoTitle,
+      coverUrl: coverUrl,
+      episodeTitle: episodeTitle,
+      sourceName: sourceName,
+      sourceUrl: sourceUrl,
+      mediaFormat: isHls ? 'hls' : 'mp4',
+      localPath: localPath,
+      status: DownloadStatus.queued,
+      createdAt: now,
+      updatedAt: now,
+    );
+
+    _tasks[key] = task;
+    await _db.upsertDownload(task);
+    notifyListeners();
+    _pumpQueue();
+    return task;
+  }
+
+  Future<void> pause(String taskKey) async {
+    _tokens[taskKey]?.cancel('paused');
+    _tokens.remove(taskKey);
+    _runningKeys.remove(taskKey);
+    final t = _tasks[taskKey];
+    if (t == null) return;
+    final next = t.copyWith(
+      status: DownloadStatus.paused,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    _tasks[taskKey] = next;
+    await _db.upsertDownload(next);
+    notifyListeners();
+    _pumpQueue();
+  }
+
+  Future<void> resume(String taskKey) async {
+    final t = _tasks[taskKey];
+    if (t == null || t.status == DownloadStatus.completed) return;
+    final next = t.copyWith(
+      status: DownloadStatus.queued,
+      errorMessage: '',
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    _tasks[taskKey] = next;
+    await _db.upsertDownload(next);
+    notifyListeners();
+    _pumpQueue();
+  }
+
+  Future<void> delete(String taskKey) async {
+    _tokens[taskKey]?.cancel('deleted');
+    _tokens.remove(taskKey);
+    _runningKeys.remove(taskKey);
+    final t = _tasks.remove(taskKey);
+    await _db.deleteDownload(taskKey);
+    if (t != null) {
+      try {
+        if (t.mediaFormat == 'hls') {
+          final dir = File(t.localPath).parent;
+          if (await dir.exists()) await dir.delete(recursive: true);
+        } else {
+          final f = File(t.localPath);
+          if (await f.exists()) await f.delete();
+          final part = File('${t.localPath}.part');
+          if (await part.exists()) await part.delete();
+        }
+      } catch (_) {}
+    }
+    notifyListeners();
+    _pumpQueue();
+  }
+
+  void _pumpQueue() {
+    while (_runningKeys.length < _maxConcurrentTasks) {
+      final next = _tasks.values
+          .where((t) => t.status == DownloadStatus.queued)
+          .firstOrNull;
+      if (next == null) break;
+      _runningKeys.add(next.taskKey);
+      unawaited(_runTask(next));
+    }
+  }
+
+  Future<void> _updateTask(DownloadTask next, {bool persist = false}) async {
+    _tasks[next.taskKey] = next;
+    notifyListeners();
+    if (persist) {
+      await _db.upsertDownload(next);
+    }
+  }
+
+  Future<void> _runTask(DownloadTask task) async {
+    final token = CancelToken();
+    _tokens[task.taskKey] = token;
+    await _updateTask(
+      task.copyWith(
+        status: DownloadStatus.downloading,
+        errorMessage: '',
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+      persist: true,
+    );
+
+    try {
+      if (task.mediaFormat == 'hls') {
+        await _downloadHls(task, token);
+      } else {
+        await _downloadDirectFile(task, token);
+      }
+      if (!token.isCancelled) {
+        final latest = _tasks[task.taskKey] ?? task;
+        await _updateTask(
+          latest.copyWith(
+            status: DownloadStatus.completed,
+            progress: 1.0,
+            updatedAt: DateTime.now().millisecondsSinceEpoch,
+          ),
+          persist: true,
+        );
+      }
+    } catch (e) {
+      if (!token.isCancelled) {
+        final latest = _tasks[task.taskKey] ?? task;
+        await _updateTask(
+          latest.copyWith(
+            status: DownloadStatus.failed,
+            errorMessage: '下载失败，请重试',
+            updatedAt: DateTime.now().millisecondsSinceEpoch,
+          ),
+          persist: true,
+        );
+      }
+    } finally {
+      _tokens.remove(task.taskKey);
+      _runningKeys.remove(task.taskKey);
+      _pumpQueue();
+    }
+  }
+
+  Future<void> _downloadDirectFile(DownloadTask task, CancelToken token) async {
+    final partFile = File('${task.localPath}.part');
+    await partFile.parent.create(recursive: true);
+    var existingLen = await partFile.exists() ? await partFile.length() : 0;
+
+    final resp = await _dio.get<ResponseBody>(
+      task.sourceUrl,
+      cancelToken: token,
+      options: Options(
+        responseType: ResponseType.stream,
+        headers: existingLen > 0 ? {'Range': 'bytes=$existingLen-'} : null,
+      ),
+    );
+
+    final statusCode = resp.statusCode ?? 200;
+    if (statusCode == 200 && existingLen > 0) {
+      existingLen = 0;
+    }
+
+    final contentLen =
+        int.tryParse(resp.headers.value(HttpHeaders.contentLengthHeader) ?? '') ??
+            0;
+    final totalBytes = contentLen > 0 ? existingLen + contentLen : 0;
+
+    final sink = partFile.openWrite(
+      mode: existingLen > 0 ? FileMode.append : FileMode.write,
+    );
+    var downloaded = existingLen;
+    var lastPersistMs = DateTime.now().millisecondsSinceEpoch;
+
+    try {
+      await for (final chunk in resp.data!.stream) {
+        if (token.isCancelled) break;
+        sink.add(chunk);
+        downloaded += chunk.length;
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (now - lastPersistMs >= 450) {
+          lastPersistMs = now;
+          final latest = _tasks[task.taskKey] ?? task;
+          await _updateTask(
+            latest.copyWith(
+              downloadedBytes: downloaded,
+              totalBytes: totalBytes,
+              progress: totalBytes > 0
+                  ? (downloaded / totalBytes).clamp(0.0, 0.99)
+                  : 0.0,
+              updatedAt: now,
+            ),
+            persist: true,
+          );
+        }
+      }
+    } finally {
+      await sink.flush();
+      await sink.close();
+    }
+
+    if (!token.isCancelled) {
+      final finalFile = File(task.localPath);
+      if (await finalFile.exists()) await finalFile.delete();
+      await partFile.rename(task.localPath);
+      final latest = _tasks[task.taskKey] ?? task;
+      await _updateTask(
+        latest.copyWith(
+          downloadedBytes: downloaded,
+          totalBytes: totalBytes > 0 ? totalBytes : downloaded,
+          progress: 1.0,
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+        ),
+        persist: true,
+      );
+    }
+  }
+
+  Future<void> _downloadHls(DownloadTask task, CancelToken token) async {
+    final targetDir = File(task.localPath).parent;
+    await targetDir.create(recursive: true);
+
+    var playlistUri = Uri.parse(task.sourceUrl);
+    var playlistResp = await _dio.get<String>(
+      playlistUri.toString(),
+      cancelToken: token,
+      options: Options(responseType: ResponseType.plain),
+    );
+    var parsed = HlsPlaylistParser.parse(playlistResp.data ?? '', playlistUri);
+
+    // 若为 Master Playlist，自动选择最高码率子播放列表
+    if (parsed.isMaster && parsed.bestVariantUrl != null) {
+      playlistUri = Uri.parse(parsed.bestVariantUrl!);
+      playlistResp = await _dio.get<String>(
+        playlistUri.toString(),
+        cancelToken: token,
+        options: Options(responseType: ResponseType.plain),
+      );
+      parsed = HlsPlaylistParser.parse(playlistResp.data ?? '', playlistUri);
+    }
+
+    if (parsed.segmentUrls.isEmpty) {
+      throw StateError('Empty HLS playlist');
+    }
+
+    // 1. 下载 AES-128 密钥
+    final keyMap = <String, String>{};
+    var keyIdx = 0;
+    for (final keyUrl in parsed.keyUrls) {
+      final keyName = 'key_$keyIdx.bin';
+      keyIdx++;
+      final keyFile = File(p.join(targetDir.path, keyName));
+      if (!await keyFile.exists()) {
+        final keyResp = await _dio.get<List<int>>(
+          keyUrl,
+          cancelToken: token,
+          options: Options(responseType: ResponseType.bytes),
+        );
+        await keyFile.writeAsBytes(keyResp.data ?? const []);
+      }
+      keyMap[keyUrl] = keyName;
+    }
+
+    // 2. 下载 fMP4 初始化段（如有）
+    String? localMapName;
+    if (parsed.mapUrl != null) {
+      localMapName = 'init.mp4';
+      final mapFile = File(p.join(targetDir.path, localMapName));
+      if (!await mapFile.exists()) {
+        final mapResp = await _dio.get<List<int>>(
+          parsed.mapUrl!,
+          cancelToken: token,
+          options: Options(responseType: ResponseType.bytes),
+        );
+        await mapFile.writeAsBytes(mapResp.data ?? const []);
+      }
+    }
+
+    // 3. 6 线程并发下载所有切片（已存在的切片直接跳过实现断点续传）
+    final total = parsed.segmentUrls.length;
+    final segmentFileMap = <String, String>{};
+    for (var i = 0; i < total; i++) {
+      final segName = 'seg_${i.toString().padLeft(5, '0')}.ts';
+      segmentFileMap[parsed.segmentUrls[i]] = segName;
+    }
+
+    var nextIdx = 0;
+    var completed = 0;
+    var totalBytes = 0;
+    var lastReportMs = 0;
+
+    Future<void> worker() async {
+      while (!token.isCancelled) {
+        final idx = nextIdx++;
+        if (idx >= total) break;
+        final segUrl = parsed.segmentUrls[idx];
+        final segName = segmentFileMap[segUrl]!;
+        final segFile = File(p.join(targetDir.path, segName));
+
+        if (await segFile.exists() && await segFile.length() > 0) {
+          totalBytes += await segFile.length();
+          completed++;
+        } else {
+          var ok = false;
+          for (var attempt = 0; attempt < 3 && !token.isCancelled; attempt++) {
+            try {
+              final r = await _dio.get<List<int>>(
+                segUrl,
+                cancelToken: token,
+                options: Options(responseType: ResponseType.bytes),
+              );
+              final bytes = r.data ?? const <int>[];
+              if (bytes.isNotEmpty) {
+                await segFile.writeAsBytes(bytes);
+                totalBytes += bytes.length;
+                ok = true;
+                break;
+              }
+            } catch (_) {
+              if (attempt == 2) rethrow;
+            }
+          }
+          if (ok) completed++;
+        }
+
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (now - lastReportMs >= 400 || completed == total) {
+          lastReportMs = now;
+          final latest = _tasks[task.taskKey] ?? task;
+          await _updateTask(
+            latest.copyWith(
+              completedSegments: completed,
+              totalSegments: total,
+              downloadedBytes: totalBytes,
+              progress: (completed / total).clamp(0.0, 0.99),
+              updatedAt: now,
+            ),
+            persist: true,
+          );
+        }
+      }
+    }
+
+    await Future.wait(List.generate(_hlsWorkers, (_) => worker()));
+    if (token.isCancelled) return;
+
+    // 4. 写入本地 index.m3u8
+    final localM3u8 = HlsPlaylistParser.rewriteToLocal(
+      lines: parsed.mediaLines,
+      baseUri: playlistUri,
+      segmentFileMap: segmentFileMap,
+      keyFileMap: keyMap,
+      localMapFilename: localMapName,
+    );
+    await File(task.localPath).writeAsString(localM3u8);
+  }
+
+  static String formatBytes(int bytes) {
+    if (bytes <= 0) return '0 B';
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
+}
