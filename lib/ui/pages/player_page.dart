@@ -17,7 +17,7 @@ import '../widgets/player_gesture_math.dart';
 
 enum _PlayerHudMode { none, brightness, volume, seek, toast }
 
-enum _QuickPanelMode { none, speed, brightness, volume }
+enum _QuickPanelMode { none, speed, volume }
 
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
@@ -559,9 +559,6 @@ class _PlayerPageState extends State<PlayerPage> {
     if (mode == _QuickPanelMode.volume) {
       final latest = await NativeBridge.getSystemVolume();
       if (mounted && latest != null) _systemVolume = latest;
-    } else if (mode == _QuickPanelMode.brightness) {
-      final latest = await NativeBridge.getScreenBrightness();
-      if (mounted && latest != null) _brightness = latest;
     }
     if (!mounted) return;
     setState(() => _quickPanel = mode);
@@ -796,7 +793,7 @@ class _PlayerPageState extends State<PlayerPage> {
                     if (_isLocked && _showLockHint ||
                         (!_isLocked && _showControls))
                       Positioned(
-                        left: _isFullscreen ? 20 : 10,
+                        right: _isFullscreen ? 20 : 10,
                         child: _buildLockButton(),
                       ),
                     if (_isLongPressBoosting)
@@ -1128,33 +1125,6 @@ class _PlayerPageState extends State<PlayerPage> {
             ),
           ),
         );
-      case _QuickPanelMode.brightness:
-        return _HudPill(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(_brightnessIcon(_brightness), color: Colors.white, size: 16),
-              SizedBox(
-                width: 140,
-                height: 30,
-                child: SliderTheme(
-                  data: _miniSliderTheme(context),
-                  child: Slider(
-                    value: _brightness.clamp(0.01, 1.0),
-                    min: 0.01,
-                    max: 1.0,
-                    onChanged: (v) => unawaited(_applyBrightness(v)),
-                  ),
-                ),
-              ),
-              Text(
-                '${(_brightness * 100).round()}%',
-                style: const TextStyle(color: Colors.white, fontSize: 11.5),
-              ),
-            ],
-          ),
-        );
       case _QuickPanelMode.volume:
         return _HudPill(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
@@ -1380,14 +1350,6 @@ class _PlayerPageState extends State<PlayerPage> {
                         active: _quickPanel == _QuickPanelMode.speed ||
                             _speed != 1.0,
                         onTap: () => _openQuickPanel(_QuickPanelMode.speed),
-                      ),
-                      const SizedBox(width: 6),
-                      _OverlayActionChip(
-                        icon: _brightnessIcon(_brightness),
-                        label: '亮度',
-                        active: _quickPanel == _QuickPanelMode.brightness,
-                        onTap: () =>
-                            _openQuickPanel(_QuickPanelMode.brightness),
                       ),
                       const SizedBox(width: 6),
                       _OverlayActionChip(
