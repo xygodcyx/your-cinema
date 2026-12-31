@@ -138,7 +138,7 @@ class VideoMetaCard extends StatelessWidget {
                     if (metaParts.isNotEmpty) ...[
                       const SizedBox(height: 3),
                       Text(
-                        metaParts.join(' · '),
+                        metaParts.join('  '),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: tt.bodySmall?.copyWith(

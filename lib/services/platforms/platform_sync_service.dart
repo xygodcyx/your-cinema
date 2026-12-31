@@ -199,7 +199,7 @@ class PlatformSyncService extends ChangeNotifier {
     for (var i = 0; i < batch.length; i++) {
       if (token.isCancelled) break;
       final item = batch[i];
-      _statusText = '匹配片源 (${i + 1}/${batch.length}) · ${item.title}';
+      _statusText = '匹配片源 (${i + 1}/${batch.length}) ${item.title}';
       await _db.upsertPlatformSyncItem(
         item.copyWith(
           syncStatus: PlatformSyncItemStatus.crawling,
@@ -215,7 +215,7 @@ class PlatformSyncService extends ChangeNotifier {
     await _db.upsertPlatformAccount(
       account.copyWith(
         lastSyncAt: DateTime.now().millisecondsSinceEpoch,
-        lastStatus: '共 ${entries.length} 部 · 新增就绪 $readyCount',
+        lastStatus: '共 ${entries.length} 部  新增就绪 $readyCount',
       ),
     );
   }

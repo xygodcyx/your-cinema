@@ -23,7 +23,7 @@ void main() {
             genres: '剧情 犯罪',
             director: '弗兰克·德拉邦特',
             actors: '蒂姆·罗宾斯 / 摩根·弗里曼',
-            sourceBadges: const ['360 资源 · 110ms', '红牛资源 · 150ms'],
+            sourceBadges: const ['360 资源 110ms', '红牛资源 150ms'],
             onTap: () => tapped = true,
           ),
         ),
@@ -34,8 +34,8 @@ void main() {
     expect(find.text('#1'), findsOneWidget);
     expect(find.text('9.7'), findsOneWidget);
     expect(find.text('导演：弗兰克·德拉邦特'), findsOneWidget);
-    expect(find.text('360 资源 · 110ms'), findsOneWidget);
-    expect(find.text('红牛资源 · 150ms'), findsOneWidget);
+    expect(find.text('360 资源 110ms'), findsOneWidget);
+    expect(find.text('红牛资源 150ms'), findsOneWidget);
 
     await tester.tap(find.text('肖申克的救赎'));
     expect(tapped, isTrue);

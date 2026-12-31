@@ -8,6 +8,7 @@ import '../../data/models/platform_models.dart';
 import '../../data/models/video_models.dart';
 import '../../services/download_manager.dart';
 import '../../services/platforms/platform_sync_service.dart';
+import '../../services/stream_speed_tester.dart';
 import '../widgets/cast_sheet.dart';
 import '../widgets/poster_image.dart';
 import '../widgets/video_meta_card.dart';
@@ -280,7 +281,7 @@ class _LibraryPageState extends State<LibraryPage>
                           final badges = <String>[
                             for (final line in v.sources.take(3))
                               line.hasSpeedResult
-                                  ? '${line.sourceName} · ${line.speedBadgeText}'
+                                  ? '${line.sourceName} ${line.speedBadgeText}'
                                   : line.sourceName,
                           ];
                           return VideoMetaCard(
@@ -451,7 +452,7 @@ class _LibraryPageState extends State<LibraryPage>
                             item.platform.label,
                             item.syncStatus.label,
                             if (item.fastestSummary.isNotEmpty)
-                              '最快 · ${item.fastestSummary}',
+                              item.fastestSummary,
                           ];
 
                           return VideoMetaCard(
@@ -595,17 +596,24 @@ class _LibraryPageState extends State<LibraryPage>
                         await AppDatabase.instance.getVideoById(h.videoId);
                     if (!mounted) return;
                     if (video != null && video.sources.isNotEmpty) {
-                      final sIdx = video.sources
-                          .indexWhere((s) => s.sourceName == h.sourceName);
+                      final sortedSources =
+                          StreamSpeedTester.sortLinesBySpeed(video.sources);
+                      final sortedVideo =
+                          video.copyWith(sources: sortedSources);
+                      final selection = StreamSpeedTester.pickBestResumeLine(
+                        sources: sortedSources,
+                        history: h,
+                      );
                       Navigator.of(context)
                           .push(
                         MaterialPageRoute<void>(
                           builder: (_) => PlayerPage(
-                            title: video.title,
-                            mediaUrl: h.playUrl,
-                            video: video,
-                            sourceIndex: sIdx >= 0 ? sIdx : 0,
-                            episodeIndex: h.episodeIndex,
+                            title: sortedVideo.title,
+                            mediaUrl: selection?.episodeUrl ?? h.playUrl,
+                            video: sortedVideo,
+                            sourceIndex: selection?.sourceIndex ?? 0,
+                            episodeIndex:
+                                selection?.episodeIndex ?? h.episodeIndex,
                             initialPositionMs: h.positionMs,
                           ),
                         ),
@@ -649,7 +657,7 @@ class _LibraryPageState extends State<LibraryPage>
                               ),
                               const SizedBox(height: 3),
                               Text(
-                                '${h.episodeTitle} · ${h.sourceName}',
+                                '${h.episodeTitle}  ${h.sourceName}',
                                 style: Theme.of(context)
                                     .textTheme
                                     .bodySmall
@@ -702,15 +710,15 @@ class _LibraryPageState extends State<LibraryPage>
         final isDone = t.status == DownloadStatus.completed;
         final isRunning = t.status == DownloadStatus.downloading ||
             t.status == DownloadStatus.queued;
-        final subtitleParts = <String>[
-          t.episodeTitle,
-          t.sourceName,
-          t.status.label,
-          if (t.totalSegments > 0)
-            '${t.completedSegments}/${t.totalSegments}片',
-          if (t.downloadedBytes > 0)
-            DownloadManager.formatBytes(t.downloadedBytes),
-        ];
+        final pct = (t.progress * 100).clamp(0, 100).round();
+        final statusText = switch (t.status) {
+          DownloadStatus.completed => '已完成',
+          DownloadStatus.failed => '下载失败',
+          DownloadStatus.queued => '等待中',
+          DownloadStatus.paused => '已暂停 $pct%',
+          DownloadStatus.downloading => '下载中 $pct%',
+        };
+        final subtitle = '${t.episodeTitle}  $statusText';
 
         return Card(
           child: Padding(
@@ -739,7 +747,7 @@ class _LibraryPageState extends State<LibraryPage>
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        subtitleParts.join(' · '),
+                        subtitle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context)

@@ -71,7 +71,7 @@ class PlatformAccount {
   final int createdAt;
 
   String get title =>
-      displayName.isNotEmpty ? displayName : '${platform.label} · $identifier';
+      displayName.isNotEmpty ? displayName : '${platform.label} $identifier';
 
   PlatformAccount copyWith({
     int? id,
@@ -196,18 +196,16 @@ class PlatformSyncItem {
 
   String get fastestSummary {
     if (fastestSourceName.isEmpty) return '';
-    final parts = <String>[fastestSourceName];
-    if (fastestLatencyMs != null && fastestLatencyMs! < 9999) {
-      parts.add('${fastestLatencyMs}ms');
-    }
     if (fastestSpeedKbps != null && fastestSpeedKbps! > 0) {
-      parts.add(
-        fastestSpeedKbps! >= 1024
-            ? '${(fastestSpeedKbps! / 1024).toStringAsFixed(1)}MB/s'
-            : '${fastestSpeedKbps!}KB/s',
-      );
+      final bw = fastestSpeedKbps! >= 1024
+          ? '${(fastestSpeedKbps! / 1024).toStringAsFixed(1)}MB/s'
+          : '${fastestSpeedKbps!}KB/s';
+      return '$fastestSourceName $bw';
     }
-    return parts.join(' · ');
+    if (fastestLatencyMs != null && fastestLatencyMs! < 9999) {
+      return '$fastestSourceName ${fastestLatencyMs}ms';
+    }
+    return fastestSourceName;
   }
 
   PlatformSyncItem copyWith({

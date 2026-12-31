@@ -161,7 +161,7 @@ class SourceCrawlerService extends ChangeNotifier {
           totalSaved += first.records.length;
         }
         _appendLog(
-          '${src.name} 第 1/$targetPages 页 · +${first.records.length}',
+          '${src.name} 第 1/$targetPages 页  +${first.records.length}',
           page: 1,
           totalPages: targetPages,
           savedCount: totalSaved,
@@ -203,7 +203,7 @@ class SourceCrawlerService extends ChangeNotifier {
             totalSaved += batchWrite.length;
           }
           _appendLog(
-            '${src.name} 第 ${batchPages.last}/$targetPages 页 · +${batchWrite.length}',
+            '${src.name} 第 ${batchPages.last}/$targetPages 页  +${batchWrite.length}',
             page: batchPages.last,
             totalPages: targetPages,
             savedCount: totalSaved,
@@ -228,10 +228,10 @@ class SourceCrawlerService extends ChangeNotifier {
           currentPage: _state.totalPages,
           totalPages: _state.totalPages,
           savedCount: totalSaved,
-          statusText: cancelled ? '已停止 · 共入库 $totalSaved 条' : '完成 · 共入库 $totalSaved 条',
+          statusText: cancelled ? '已停止  共入库 $totalSaved 条' : '完成  共入库 $totalSaved 条',
           logs: [
             ..._state.logs,
-            cancelled ? '已停止 · 共入库 $totalSaved 条' : '采集完成 · 共入库 $totalSaved 条',
+            cancelled ? '已停止  共入库 $totalSaved 条' : '采集完成  共入库 $totalSaved 条',
           ],
         ),
       );

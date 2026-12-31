@@ -123,7 +123,7 @@ class ChartCatalog {
       key: 'philosophy',
       title: '哲思',
       group: ChartGroup.styles,
-      sourceLabel: '影史公认哲思片单 · 豆瓣真实数据',
+      sourceLabel: '影史公认哲思片单',
     ),
     ChartDefinition(
       key: 'indie_niche',

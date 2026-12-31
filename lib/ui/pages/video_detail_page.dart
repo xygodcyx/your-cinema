@@ -229,7 +229,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       _speedTesting = false;
     });
 
-    if (_isInLibrary && _video?.id != null) {
+    if (_video?.id != null) {
       unawaited(AppDatabase.instance.updateVideoSourcesSpeed(_video!.id!, sorted));
     }
   }
@@ -275,7 +275,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       _isInLibrary = true;
     });
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已加入片库 · ${saved.title}')),
+      SnackBar(content: Text('已加入片库 ${saved.title}')),
     );
   }
 
@@ -315,17 +315,24 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   void _playDefaultOrResume() {
     if (_sources.isEmpty) return;
     if (_history != null) {
-      final matchedSourceIdx = _sources.indexWhere(
-        (s) => s.sourceName == _history!.sourceName,
+      final selection = StreamSpeedTester.pickBestResumeLine(
+        sources: _sources,
+        history: _history!,
+        fallbackSourceIndex: _selectedSourceIdx,
       );
-      _openPlayer(
-        sourceIdx: matchedSourceIdx >= 0 ? matchedSourceIdx : 0,
-        episodeIdx: _history!.episodeIndex,
-        initialPosMs: _history!.positionMs,
-      );
-    } else {
-      _openPlayer(sourceIdx: _selectedSourceIdx, episodeIdx: 0);
+      if (selection != null) {
+        if (_selectedSourceIdx != selection.sourceIndex) {
+          setState(() => _selectedSourceIdx = selection.sourceIndex);
+        }
+        _openPlayer(
+          sourceIdx: selection.sourceIndex,
+          episodeIdx: selection.episodeIndex,
+          initialPosMs: _history!.positionMs,
+        );
+        return;
+      }
     }
+    _openPlayer(sourceIdx: _selectedSourceIdx, episodeIdx: 0);
   }
 
   Future<void> _downloadEpisode(EpisodeItem ep) async {
@@ -340,7 +347,33 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已加入下载 · ${ep.title}')),
+      SnackBar(content: Text('已加入下载 ${ep.title}')),
+    );
+  }
+
+  Future<void> _downloadEpisodesBatch(List<EpisodeItem> eps) async {
+    if (eps.isEmpty) return;
+    final dm = context.read<DownloadManager>();
+    final srcName = _activeSource?.sourceName ?? '网络源';
+    for (final ep in eps) {
+      await dm.enqueue(
+        videoId: _video?.id,
+        videoTitle: _title,
+        coverUrl: _coverUrl,
+        episodeTitle: ep.title,
+        sourceName: srcName,
+        sourceUrl: ep.url,
+      );
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          eps.length == 1
+              ? '已加入下载 ${eps.first.title}'
+              : '已加入下载 ${eps.length} 集',
+        ),
+      ),
     );
   }
 
@@ -458,7 +491,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                   icon: const Icon(Icons.play_arrow_rounded),
                   label: Text(
                     _history != null
-                        ? '继续 · ${_history!.episodeTitle}'
+                        ? '继续 ${_history!.episodeTitle}'
                         : '播放',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -545,10 +578,12 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
                       child: ChoiceChip(
+                        showCheckmark: false,
+                        visualDensity: VisualDensity.compact,
                         label: Text(
                           _sources[i].hasSpeedResult
-                              ? '${_sources[i].displayLabel} · ${_sources[i].speedBadgeText}'
-                              : _sources[i].displayLabel,
+                              ? '${_sources[i].sourceName} ${_sources[i].speedBadgeText}'
+                              : _sources[i].sourceName,
                         ),
                         selected: i == _selectedSourceIdx,
                         onSelected: (_) =>
@@ -568,30 +603,20 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                 const Spacer(),
                 if (episodes.isNotEmpty)
                   TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
                     onPressed: () => _showBatchDownloadSheet(episodes),
                     icon: const Icon(
                       Icons.download_for_offline_outlined,
-                      size: 18,
+                      size: 17,
                     ),
-                    label: const Text('选集下载'),
+                    label: const Text('批量下载'),
                   ),
               ],
             ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (var i = 0; i < episodes.length; i++)
-                  ActionChip(
-                    label: Text(episodes[i].title),
-                    onPressed: () => _openPlayer(
-                      sourceIdx: _selectedSourceIdx,
-                      episodeIdx: i,
-                    ),
-                  ),
-              ],
-            ),
+            const SizedBox(height: 8),
+            _buildEpisodeGrid(episodes),
           ],
           if (_summary.isNotEmpty) ...[
             const SizedBox(height: 20),
@@ -613,49 +638,254 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     );
   }
 
-  void _showBatchDownloadSheet(List<EpisodeItem> episodes) {
-    showModalBottomSheet<void>(
-      context: context,
-      useSafeArea: true,
-      showDragHandle: true,
-      builder: (ctx) {
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                '选择下载集数',
-                style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-              ),
-              const SizedBox(height: 12),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 320),
-                child: SingleChildScrollView(
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: episodes
-                        .map(
-                          (ep) => ActionChip(
-                            avatar:
-                                const Icon(Icons.download_rounded, size: 16),
-                            label: Text(ep.title),
-                            onPressed: () {
-                              Navigator.of(ctx).pop();
-                              _downloadEpisode(ep);
-                            },
-                          ),
-                        )
-                        .toList(),
+  int _episodeGridColumns(List<EpisodeItem> episodes) {
+    final maxLen = episodes.fold<int>(
+      0,
+      (prev, e) => e.title.length > prev ? e.title.length : prev,
+    );
+    return maxLen > 6 ? 3 : 4;
+  }
+
+  Widget _buildEpisodeGrid(List<EpisodeItem> episodes) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    final cols = _episodeGridColumns(episodes);
+
+    return GridView.builder(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      itemCount: episodes.length,
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: cols,
+        mainAxisSpacing: 8,
+        crossAxisSpacing: 8,
+        mainAxisExtent: 38,
+      ),
+      itemBuilder: (_, i) {
+        final ep = episodes[i];
+        final isLastWatched = _history != null &&
+            (_history!.episodeTitle == ep.title || _history!.episodeIndex == i);
+        return Material(
+          color: isLastWatched
+              ? cs.primaryContainer
+              : cs.surfaceContainerLowest,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+            side: BorderSide(
+              color: isLastWatched
+                  ? cs.primary.withValues(alpha: 0.5)
+                  : cs.outlineVariant.withValues(alpha: 0.8),
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () => _openPlayer(
+              sourceIdx: _selectedSourceIdx,
+              episodeIdx: i,
+            ),
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Text(
+                  ep.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: tt.labelMedium?.copyWith(
+                    color:
+                        isLastWatched ? cs.onPrimaryContainer : cs.onSurface,
+                    fontWeight:
+                        isLastWatched ? FontWeight.w700 : FontWeight.w500,
                   ),
                 ),
               ),
-            ],
+            ),
           ),
+        );
+      },
+    );
+  }
+
+  void _showBatchDownloadSheet(List<EpisodeItem> episodes) {
+    final existingUrls = context
+        .read<DownloadManager>()
+        .tasks
+        .map((t) => t.sourceUrl)
+        .toSet();
+    final selectableIndices = <int>[
+      for (var i = 0; i < episodes.length; i++)
+        if (!existingUrls.contains(episodes[i].url)) i,
+    ];
+    final selected = <int>{};
+    final cols = _episodeGridColumns(episodes);
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (ctx) {
+        final cs = Theme.of(ctx).colorScheme;
+        final tt = Theme.of(ctx).textTheme;
+
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final allSelected = selectableIndices.isNotEmpty &&
+                selected.length == selectableIndices.length;
+
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        '批量下载',
+                        style: tt.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      if (selected.isNotEmpty)
+                        Text(
+                          '已选 ${selected.length}',
+                          style: tt.labelMedium?.copyWith(
+                            color: cs.primary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      const Spacer(),
+                      if (selectableIndices.isNotEmpty)
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: () {
+                            setSheetState(() {
+                              if (allSelected) {
+                                selected.clear();
+                              } else {
+                                selected
+                                  ..clear()
+                                  ..addAll(selectableIndices);
+                              }
+                            });
+                          },
+                          child: Text(allSelected ? '取消全选' : '全选'),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 340),
+                    child: GridView.builder(
+                      shrinkWrap: true,
+                      itemCount: episodes.length,
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: cols,
+                        mainAxisSpacing: 8,
+                        crossAxisSpacing: 8,
+                        mainAxisExtent: 40,
+                      ),
+                      itemBuilder: (_, i) {
+                        final ep = episodes[i];
+                        final isQueued = existingUrls.contains(ep.url);
+                        final isSelected = selected.contains(i);
+
+                        return Material(
+                          color: isQueued
+                              ? cs.surfaceContainerHigh
+                              : (isSelected
+                                  ? cs.primary
+                                  : cs.surfaceContainerLowest),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                            side: BorderSide(
+                              color: isQueued
+                                  ? Colors.transparent
+                                  : (isSelected
+                                      ? cs.primary
+                                      : cs.outlineVariant),
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            onTap: isQueued
+                                ? null
+                                : () {
+                                    setSheetState(() {
+                                      if (isSelected) {
+                                        selected.remove(i);
+                                      } else {
+                                        selected.add(i);
+                                      }
+                                    });
+                                  },
+                            child: Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                  ),
+                                  child: Text(
+                                    ep.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: tt.labelMedium?.copyWith(
+                                      color: isQueued
+                                          ? cs.onSurfaceVariant
+                                              .withValues(alpha: 0.65)
+                                          : (isSelected
+                                              ? cs.onPrimary
+                                              : cs.onSurface),
+                                      fontWeight: isSelected
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                                if (isQueued)
+                                  Positioned(
+                                    right: 4,
+                                    top: 4,
+                                    child: Icon(
+                                      Icons.check_rounded,
+                                      size: 12,
+                                      color: cs.onSurfaceVariant
+                                          .withValues(alpha: 0.7),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  FilledButton(
+                    onPressed: selected.isEmpty
+                        ? null
+                        : () {
+                            final ordered = selected.toList()..sort();
+                            final chosen = [
+                              for (final idx in ordered) episodes[idx],
+                            ];
+                            Navigator.of(ctx).pop();
+                            _downloadEpisodesBatch(chosen);
+                          },
+                    child: Text(
+                      selected.isEmpty
+                          ? '选择下载集数'
+                          : '下载所选 (${selected.length})',
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
         );
       },
     );

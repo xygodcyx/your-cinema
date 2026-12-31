@@ -258,7 +258,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
               child: Row(
                 children: [
                   Text(
-                    '${def.title} · ${entries.length}',
+                    '${def.title} ${entries.length}',
                     style: Theme.of(context).textTheme.labelMedium?.copyWith(
                           color: cs.onSurfaceVariant,
                           fontWeight: FontWeight.w600,

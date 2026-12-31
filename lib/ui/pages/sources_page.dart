@@ -254,7 +254,7 @@ class _SourcesPageState extends State<SourcesPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                singleSource == null ? '手动采集' : '采集 · ${singleSource.name}',
+                singleSource == null ? '手动采集' : '采集 ${singleSource.name}',
                 style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
@@ -507,7 +507,7 @@ class _SourcesPageState extends State<SourcesPage> {
                   subtitle: Text(
                     _stats == null
                         ? '读取中'
-                        : '影片 ${_stats!.videoCount} · 线路 ${_stats!.sourceLineCount} · 离线 ${_stats!.downloadCount}',
+                        : '影片 ${_stats!.videoCount}  线路 ${_stats!.sourceLineCount}  离线 ${_stats!.downloadCount}',
                     style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
                   ),
                   trailing: TextButton(
@@ -535,7 +535,7 @@ class _SourcesPageState extends State<SourcesPage> {
                     style: TextStyle(fontWeight: FontWeight.w600),
                   ),
                   subtitle: Text(
-                    'MIT · github.com/xygodcyx/your-cinema',
+                    'MIT  github.com/xygodcyx/your-cinema',
                     style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded, size: 18),

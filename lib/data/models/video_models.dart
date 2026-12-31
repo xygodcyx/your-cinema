@@ -209,18 +209,15 @@ class VideoSourceLine {
   String get speedBadgeText {
     if (speedGrade == 'failed') return '不可用';
     if (speedLatencyMs == null) return '';
-    final bw = speedKbps != null && speedKbps! > 0
-        ? (speedKbps! >= 1024
-            ? '${(speedKbps! / 1024).toStringAsFixed(1)}MB/s'
-            : '${speedKbps!}KB/s')
-        : '';
-    return bw.isNotEmpty ? '${speedLatencyMs}ms · $bw' : '${speedLatencyMs}ms';
+    if (speedKbps != null && speedKbps! > 0) {
+      return speedKbps! >= 1024
+          ? '${(speedKbps! / 1024).toStringAsFixed(1)}MB/s'
+          : '${speedKbps!}KB/s';
+    }
+    return '${speedLatencyMs}ms';
   }
 
-  String get displayLabel {
-    if (playFrom.isEmpty || playFrom == sourceName) return sourceName;
-    return '$sourceName · $playFrom';
-  }
+  String get displayLabel => sourceName;
 
   VideoSourceLine copyWithSpeed({
     int? videoId,

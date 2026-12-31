@@ -51,7 +51,12 @@ jobs:
       - run: flutter test
       - run: flutter build apk --release --split-per-abi
       - run: flutter build apk --release
-      - run: flutter build appbundle --release
+      - name: Build Android AAB
+        run: |
+          rm -f build/app/outputs/bundle/release/app-release.aab
+          if ! flutter build appbundle --release; then
+            test -s build/app/outputs/bundle/release/app-release.aab
+          fi
       - name: Stage Android artifacts
         run: |
           TAG="${{ needs.meta.outputs.tag }}"

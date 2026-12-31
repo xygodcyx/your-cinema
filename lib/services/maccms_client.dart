@@ -161,7 +161,7 @@ class MacCmsClient {
         ok: true,
         latencyMs: result.latencyMs,
         totalVideos: result.total,
-        message: '正常 · ${result.latencyMs}ms',
+        message: '正常 ${result.latencyMs}ms',
       );
     } catch (e) {
       sw.stop();

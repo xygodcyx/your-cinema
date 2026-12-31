@@ -663,7 +663,7 @@ class _PlayerPageState extends State<PlayerPage> {
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已加入下载 · $_currentEpisodeTitle')),
+      SnackBar(content: Text('已加入下载 $_currentEpisodeTitle')),
     );
   }
 
@@ -923,8 +923,9 @@ class _PlayerPageState extends State<PlayerPage> {
                                   const SizedBox(height: 4),
                                   Text(
                                     widget.isLocalFile
-                                        ? '离线文件 · $_currentEpisodeTitle'
-                                        : '${_activeSource?.sourceName ?? '网络源'} · $_currentEpisodeTitle',
+                                        ? '离线 $_currentEpisodeTitle'
+                                        : '${_activeSource?.sourceName ?? ''} $_currentEpisodeTitle'
+                                            .trim(),
                                     style: Theme.of(context)
                                         .textTheme
                                         .bodySmall
@@ -1349,7 +1350,7 @@ class _PlayerPageState extends State<PlayerPage> {
                           ),
                           Expanded(
                             child: Text(
-                              '${widget.title} · $_currentEpisodeTitle',
+                              '${widget.title} $_currentEpisodeTitle',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(

@@ -232,7 +232,7 @@ class _SearchPageState extends State<SearchPage> {
       });
     }
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已加入片库 · ${saved.title}')),
+      SnackBar(content: Text('已加入片库 ${saved.title}')),
     );
   }
 
@@ -417,9 +417,9 @@ class _SearchPageState extends State<SearchPage> {
                   Expanded(
                     child: Text(
                       res.resolvedQueries.isNotEmpty
-                          ? '已联想：${res.resolvedQueries.join(' / ')} · 共 ${hits.length} 条'
+                          ? '已联想 ${res.resolvedQueries.join(' / ')}  共 ${hits.length} 条'
                           : (res.isSearching
-                              ? '搜索中 · ${hits.length} 条'
+                              ? '搜索中 ${hits.length} 条'
                               : '共 ${hits.length} 条'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -514,9 +514,9 @@ class _SearchPageState extends State<SearchPage> {
         final badges = <String>[
           for (final line in v.sources.take(4))
             line.hasSpeedResult
-                ? '${line.sourceName} · ${line.speedBadgeText}'
+                ? '${line.sourceName} ${line.speedBadgeText}'
                 : (hit.sourceLatencies[line.sourceName] != null
-                    ? '${line.sourceName} · ${hit.sourceLatencies[line.sourceName]}ms'
+                    ? '${line.sourceName} ${hit.sourceLatencies[line.sourceName]}ms'
                     : line.sourceName),
         ];
         if (badges.isEmpty) badges.addAll(hit.sourceNames);
