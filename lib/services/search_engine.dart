@@ -6,6 +6,8 @@ import '../data/db/app_database.dart';
 import '../data/models/chart_models.dart';
 import '../data/models/source_models.dart';
 import '../data/models/video_models.dart';
+import 'hot_search_service.dart';
+import 'local_search_index.dart';
 import 'maccms_client.dart';
 import 'stream_speed_tester.dart';
 
@@ -34,6 +36,7 @@ class SearchHit {
     required this.sourceLatencies,
     required this.isInLibrary,
     required this.relevanceScore,
+    this.popularityScore = 0,
   });
 
   final VideoItem video;
@@ -41,6 +44,9 @@ class SearchHit {
   final Map<String, int> sourceLatencies;
   final bool isInLibrary;
   final int relevanceScore;
+  final int popularityScore;
+
+  int get combinedRankScore => relevanceScore + popularityScore;
 
   VideoSourceLine? get fastestLine =>
       video.sources.isNotEmpty ? video.sources.first : null;
@@ -56,6 +62,7 @@ class SearchHit {
     Map<String, int>? sourceLatencies,
     bool? isInLibrary,
     int? relevanceScore,
+    int? popularityScore,
   }) {
     return SearchHit(
       video: video ?? this.video,
@@ -63,6 +70,7 @@ class SearchHit {
       sourceLatencies: sourceLatencies ?? this.sourceLatencies,
       isInLibrary: isInLibrary ?? this.isInLibrary,
       relevanceScore: relevanceScore ?? this.relevanceScore,
+      popularityScore: popularityScore ?? this.popularityScore,
     );
   }
 }
@@ -73,12 +81,14 @@ class SearchProgressEvent {
     required this.hits,
     required this.sourceStatuses,
     required this.isSearching,
+    this.resolvedQueries = const [],
   });
 
   final String keyword;
   final List<SearchHit> hits;
   final List<SourceSearchStatus> sourceStatuses;
   final bool isSearching;
+  final List<String> resolvedQueries;
 }
 
 class MultiSourceSearchEngine {
@@ -86,19 +96,58 @@ class MultiSourceSearchEngine {
     AppDatabase? db,
     MacCmsClient? client,
     StreamSpeedTester? speedTester,
+    LocalSearchIndex? localIndex,
+    HotSearchService? hotSearchService,
   })  : _db = db ?? AppDatabase.instance,
         _client = client ?? MacCmsClient(),
-        _speedTester = speedTester ?? StreamSpeedTester();
+        _speedTester = speedTester ?? StreamSpeedTester(),
+        _localIndex = localIndex ?? LocalSearchIndex(db: db),
+        _hotSearchService = hotSearchService ?? HotSearchService();
 
   final AppDatabase _db;
   final MacCmsClient _client;
   final StreamSpeedTester _speedTester;
+  final LocalSearchIndex _localIndex;
+  final HotSearchService _hotSearchService;
 
   StreamSpeedTester get speedTester => _speedTester;
+  LocalSearchIndex get localIndex => _localIndex;
+  HotSearchService get hotSearchService => _hotSearchService;
 
-  /// 多线程并发极速搜索（不再自动落库，由用户手动加入片库）：
-  /// 1) 毫秒级匹配本地片库已有条目并标记 `isInLibrary = true`；
-  /// 2) 并发请求全部已启用资源站，Isolate 解析并流式推送命中结果及来源耗时。
+  /// 输入联想：结合本地 Isolate 拼音/模糊索引 + 远端实时联想（不卡顿）
+  Future<List<String>> suggest(
+    String rawQuery, {
+    CancelToken? cancelToken,
+  }) async {
+    final q = rawQuery.trim();
+    if (q.isEmpty) return const [];
+
+    final localFuture = _localIndex.search(q, limit: 8);
+    final remoteFuture = q.length >= 2
+        ? _hotSearchService.resolveRemoteKeywords(q, cancelToken: cancelToken)
+        : Future.value(const <String>[]);
+
+    final results = await Future.wait([localFuture, remoteFuture]);
+    final localMatches = results[0] as List<LocalSearchMatch>;
+    final remoteMatches = results[1] as List<String>;
+
+    final seen = <String>{};
+    final out = <String>[];
+    for (final m in localMatches) {
+      if (seen.add(m.doc.title)) out.add(m.doc.title);
+    }
+    for (final r in remoteMatches) {
+      if (seen.add(r)) out.add(r);
+    }
+    return out.take(10).toList();
+  }
+
+  /// 高级多源并发搜索：
+  /// 1) 本地 Isolate 模糊/拼音索引毫秒级命中（含手动片库与后台预采缓存）；
+  /// 2) 当输入为拼音/首字母/错字时，自动通过本地索引 + 外部联想展开为标准中文片名再请求远端源站，
+  ///    彻底解决拼音搜不到远端资源的问题；
+  /// 3) 默认按「热度优先 + 相关性」智能排序，热门大片优先靠前；
+  /// 4) 不自动写入片库，由用户手动点击加入片库。
   Stream<SearchProgressEvent> search(
     String rawKeyword, {
     CancelToken? cancelToken,
@@ -126,32 +175,110 @@ class MultiSourceSearchEngine {
       final mergedByKey = <String, _MutableHit>{};
       final normQuery = TextNormalizer.normalize(keyword);
       final libraryKeys = await _db.getLibraryNormalizedKeys();
+      final isAsciiQuery = RegExp(r'^[a-zA-Z0-9\s]+$').hasMatch(keyword);
 
-      // 阶段 1：本地片库检索
-      final localVideos = await _db.searchLocalVideos(keyword, limit: 60);
-      for (final v in localVideos) {
+      // 阶段 1：本地高性能拼音 / 模糊索引检索（Isolate 执行，不阻塞 UI）
+      final indexMatches = await _localIndex.search(keyword, limit: 30);
+      final localDirect = await _db.searchLocalVideos(keyword, limit: 30);
+
+      for (final v in localDirect) {
         final key = v.normalizedKey.isNotEmpty
             ? v.normalizedKey
             : TextNormalizer.canonicalTitleKey(v.title);
+        if (v.sources.isEmpty && !v.inLibrary) continue;
         mergedByKey[key] = _MutableHit(
           video: v,
           sourceNames: v.uniqueSourceNames.toSet(),
           sourceLatencies: {},
-          isInLibrary: true,
+          isInLibrary: libraryKeys.contains(key),
           relevance: _computeRelevance(normQuery, v),
+          popularity: _localIndex.popularityFor(
+            v.title,
+            year: v.year,
+            score: v.score,
+          ),
         );
       }
+
+      // 将本地模糊/拼音命中的已缓存片源也立即展示出来
+      for (final m in indexMatches) {
+        final vid = m.doc.videoId;
+        if (vid == null || mergedByKey.containsKey(m.doc.normalizedKey)) {
+          continue;
+        }
+        final stored = await _db.getVideoById(vid);
+        if (stored == null || (stored.sources.isEmpty && !stored.inLibrary)) {
+          continue;
+        }
+        mergedByKey[m.doc.normalizedKey] = _MutableHit(
+          video: stored,
+          sourceNames: stored.uniqueSourceNames.toSet(),
+          sourceLatencies: {},
+          isInLibrary: libraryKeys.contains(m.doc.normalizedKey),
+          relevance: m.matchScore,
+          popularity: m.doc.popularity,
+        );
+      }
+
+      // 阶段 2：拼音 / 错字自动解析为标准中文片名，供远端资源站精准爬取
+      final resolvedTerms = <String>[];
+      final resolvedSeen = <String>{};
+      void addResolved(String t) {
+        final clean = t.trim();
+        if (clean.isEmpty ||
+            TextNormalizer.normalize(clean) == normQuery ||
+            !resolvedSeen.add(clean)) {
+          return;
+        }
+        resolvedTerms.add(clean);
+      }
+
+      // 优先取本地索引的高置信拼音/错字匹配（例如 qyqx -> 千与千寻、肖神克 -> 肖申克的救赎）
+      for (final m in indexMatches.take(2)) {
+        if (m.matchKind == 'pinyin' ||
+            m.matchKind == 'initials' ||
+            m.matchKind == 'fuzzy') {
+          addResolved(m.doc.title);
+        }
+      }
+
+      final token = cancelToken ?? CancelToken();
+
+      // 若是拼音输入或本地无精确命中，并发向外部联想补齐标准中文片名
+      if (!localOnly &&
+          (isAsciiQuery ||
+              indexMatches.isEmpty ||
+              indexMatches.first.matchKind == 'fuzzy' ||
+              indexMatches.first.matchKind == 'pinyin')) {
+        final remoteResolved = await _hotSearchService.resolveRemoteKeywords(
+          keyword,
+          cancelToken: token,
+        );
+        for (final t in remoteResolved.take(2)) {
+          addResolved(t);
+        }
+      }
+
+      // 远端检索词列表：纯拼音优先用解析出的中文名，避免远端接口搜拼音返回空
+      final remoteQueries = <String>{
+        if (isAsciiQuery && resolvedTerms.isNotEmpty)
+          ...resolvedTerms.take(2)
+        else ...[
+          keyword,
+          if (resolvedTerms.isNotEmpty) resolvedTerms.first,
+        ],
+      }.toList();
 
       final sources = localOnly
           ? const <CollectSource>[]
           : await _db.getCollectSources(onlyEnabled: true);
 
       final statuses = <String, SourceSearchStatus>{
-        if (localVideos.isNotEmpty)
-          '本地片库': SourceSearchStatus(
-            sourceName: '本地片库',
+        if (mergedByKey.isNotEmpty)
+          '本地': SourceSearchStatus(
+            sourceName: '本地',
             state: SourceQueryState.done,
-            hitCount: localVideos.length,
+            hitCount: mergedByKey.length,
             latencyMs: 1,
           ),
         for (final s in sources)
@@ -165,8 +292,8 @@ class MultiSourceSearchEngine {
         if (controller.isClosed) return;
         final list = mergedByKey.values.map((m) => m.toImmutable()).toList()
           ..sort((a, b) {
-            final rel = b.relevanceScore.compareTo(a.relevanceScore);
-            if (rel != 0) return rel;
+            final cmp = b.combinedRankScore.compareTo(a.combinedRankScore);
+            if (cmp != 0) return cmp;
             return b.sourceNames.length.compareTo(a.sourceNames.length);
           });
         controller.add(
@@ -175,6 +302,7 @@ class MultiSourceSearchEngine {
             hits: list,
             sourceStatuses: statuses.values.toList(),
             isSearching: isSearching,
+            resolvedQueries: resolvedTerms.take(3).toList(),
           ),
         );
       }
@@ -186,54 +314,78 @@ class MultiSourceSearchEngine {
         return;
       }
 
-      // 阶段 2：全源并发搜索（仅内存聚合，不自动入库）
-      final token = cancelToken ?? CancelToken();
+      final matchNorms = {
+        normQuery,
+        ...remoteQueries.map(TextNormalizer.normalize).where((e) => e.isNotEmpty),
+      };
+
+      // 阶段 3：多源并发检索（使用展开后的标准中文关键词，仅内存合并，不自动入库）
       await Future.wait(
         sources.map((src) async {
           try {
-            final pageRes = await _client.fetchPage(
-              src,
-              keyword: keyword,
-              page: 1,
-              cancelToken: token,
-            );
-            if (token.isCancelled) return;
+            var totalHitsForSrc = 0;
+            int? bestLatency;
 
-            for (final rec in pageRes.records) {
-              final key = rec.video.normalizedKey;
-              final existing = mergedByKey[key];
-              if (existing == null) {
-                mergedByKey[key] = _MutableHit(
-                  video: rec.video.copyWith(sources: rec.lines),
-                  sourceNames: {src.name},
-                  sourceLatencies: {src.name: pageRes.latencyMs},
-                  isInLibrary: libraryKeys.contains(key),
-                  relevance: _computeRelevance(normQuery, rec.video),
+            for (final rq in remoteQueries) {
+              if (token.isCancelled) return;
+              final pageRes = await _client.fetchPage(
+                src,
+                keyword: rq,
+                page: 1,
+                cancelToken: token,
+              );
+              bestLatency ??= pageRes.latencyMs;
+              totalHitsForSrc += pageRes.records.length;
+
+              for (final rec in pageRes.records) {
+                final key = rec.video.normalizedKey;
+                final pop = _localIndex.popularityFor(
+                  rec.video.title,
+                  year: rec.video.year,
+                  score: rec.video.score,
                 );
-              } else {
-                existing.mergeRemote(
-                  rec.video,
-                  rec.lines,
-                  src.name,
-                  pageRes.latencyMs,
-                  normQuery,
-                );
+                var bestRel = 0;
+                for (final mn in matchNorms) {
+                  final r = _computeRelevance(mn, rec.video);
+                  if (r > bestRel) bestRel = r;
+                }
+
+                final existing = mergedByKey[key];
+                if (existing == null) {
+                  mergedByKey[key] = _MutableHit(
+                    video: rec.video.copyWith(sources: rec.lines),
+                    sourceNames: {src.name},
+                    sourceLatencies: {src.name: pageRes.latencyMs},
+                    isInLibrary: libraryKeys.contains(key),
+                    relevance: bestRel,
+                    popularity: pop,
+                  );
+                } else {
+                  existing.mergeRemote(
+                    rec.video,
+                    rec.lines,
+                    src.name,
+                    pageRes.latencyMs,
+                    bestRel,
+                    pop,
+                  );
+                }
               }
             }
 
             statuses[src.name] = SourceSearchStatus(
               sourceName: src.name,
               state: SourceQueryState.done,
-              hitCount: pageRes.records.length,
-              latencyMs: pageRes.latencyMs,
+              hitCount: totalHitsForSrc,
+              latencyMs: bestLatency,
             );
 
-            if (src.id != null) {
+            if (src.id != null && bestLatency != null) {
               unawaited(
                 _db.updateCollectSourceStatus(
                   id: src.id!,
-                  latencyMs: pageRes.latencyMs,
-                  lastStatus: '正常 · ${pageRes.latencyMs}ms',
+                  latencyMs: bestLatency,
+                  lastStatus: '$bestLatency ms',
                 ),
               );
             }
@@ -244,7 +396,7 @@ class MultiSourceSearchEngine {
             statuses[src.name] = SourceSearchStatus(
               sourceName: src.name,
               state: SourceQueryState.error,
-              error: '超时或不可用',
+              error: '不可用',
             );
             emit(isSearching: true);
           }
@@ -258,15 +410,18 @@ class MultiSourceSearchEngine {
     return controller.stream;
   }
 
-  /// 手动将影片及其全部来源线路写入本地 SQLite 片库
+  /// 手动将影片及其全部来源线路写入本地片库
   Future<VideoItem> saveVideoToLibrary(VideoItem video) async {
     final sortedLines = StreamSpeedTester.sortLinesBySpeed(video.sources);
-    return _db.upsertVideoWithSources(video, sortedLines, inLibrary: true);
+    final saved = await _db.upsertVideoWithSources(
+      video,
+      sortedLines,
+      inLibrary: true,
+    );
+    unawaited(_localIndex.ensureBuilt(force: true));
+    return saved;
   }
 
-  /// 对搜索命中的多个结果并发测速：
-  /// - 每个结果内部按最快、最不易卡顿的线路排最前；
-  /// - 外部列表也将高速流畅、高相关度的结果排到前面。
   Future<List<SearchHit>> speedTestHits(
     List<SearchHit> hits, {
     int maxHitsToTest = 20,
@@ -288,7 +443,7 @@ class MultiSourceSearchEngine {
         if (aValid != bValid) return bValid.compareTo(aValid);
         final spd = b.bestSpeedSortScore.compareTo(a.bestSpeedSortScore);
         if (spd != 0) return spd;
-        return b.relevanceScore.compareTo(a.relevanceScore);
+        return b.combinedRankScore.compareTo(a.combinedRankScore);
       });
       return copy;
     }
@@ -309,9 +464,7 @@ class MultiSourceSearchEngine {
 
         final nextVideo = hit.video.copyWith(sources: testedLines);
         if (hit.isInLibrary && nextVideo.id != null) {
-          unawaited(
-            _db.updateVideoSourcesSpeed(nextVideo.id!, testedLines),
-          );
+          unawaited(_db.updateVideoSourcesSpeed(nextVideo.id!, testedLines));
         }
         updated[idx] = hit.copyWith(
           video: nextVideo,
@@ -325,9 +478,6 @@ class MultiSourceSearchEngine {
     return sortedSnapshot();
   }
 
-  /// 为榜单或平台「想看」条目并发匹配全部资源站片源；
-  /// - `autoSpeedTest`: 自动对所有命中的线路进行真实流测速并按最快排序；
-  /// - `autoSave`: 平台「想看」自动同步时为 true（自动入库），普通浏览时为 false（手动加入片库）。
   Future<VideoItem?> resolvePlayableForChartEntry(
     ChartEntry entry, {
     CancelToken? cancelToken,
@@ -442,25 +592,16 @@ class MultiSourceSearchEngine {
     final normDirector = TextNormalizer.normalize(v.director);
     final normActors = TextNormalizer.normalize(v.actors);
 
-    var score = 0;
-    if (normTitle == normQuery) {
-      score = 200;
-    } else if (normTitle.startsWith(normQuery)) {
-      score = 150 - (normTitle.length - normQuery.length).clamp(0, 20);
-    } else if (normTitle.contains(normQuery)) {
-      score = 110;
-    } else if (normSub.contains(normQuery)) {
-      score = 90;
-    } else if (normDirector.contains(normQuery) ||
-        normActors.contains(normQuery)) {
-      score = 75;
-    } else {
-      score = 40;
+    if (normTitle == normQuery) return 220;
+    if (normTitle.startsWith(normQuery)) {
+      return 165 - (normTitle.length - normQuery.length).clamp(0, 24);
     }
-
-    final doubanScore = double.tryParse(v.score) ?? 0;
-    score += doubanScore.round();
-    return score;
+    if (normTitle.contains(normQuery)) return 120;
+    if (normSub.contains(normQuery)) return 95;
+    if (normDirector.contains(normQuery) || normActors.contains(normQuery)) {
+      return 80;
+    }
+    return 45;
   }
 }
 
@@ -471,6 +612,7 @@ class _MutableHit {
     required this.sourceLatencies,
     required this.isInLibrary,
     required this.relevance,
+    required this.popularity,
   });
 
   VideoItem video;
@@ -478,13 +620,15 @@ class _MutableHit {
   final Map<String, int> sourceLatencies;
   bool isInLibrary;
   int relevance;
+  int popularity;
 
   void mergeRemote(
     VideoItem incoming,
     List<VideoSourceLine> incomingLines,
     String sourceName,
     int latencyMs,
-    String normQuery,
+    int incomingRel,
+    int incomingPop,
   ) {
     sourceNames.add(sourceName);
     sourceLatencies[sourceName] = latencyMs;
@@ -513,8 +657,10 @@ class _MutableHit {
           : incoming.summary,
       sources: combinedLines,
     );
-    final newRel = MultiSourceSearchEngine._computeRelevance(normQuery, video);
-    if (newRel > relevance) relevance = newRel;
+    if (incomingRel > relevance) relevance = incomingRel;
+    if (incomingPop > popularity) popularity = incomingPop;
+    // 多源覆盖率轻微加权，热门影片通常覆盖源更多
+    popularity += 4;
   }
 
   SearchHit toImmutable() => SearchHit(
@@ -523,5 +669,6 @@ class _MutableHit {
         sourceLatencies: Map.unmodifiable(sourceLatencies),
         isInLibrary: isInLibrary,
         relevanceScore: relevance,
+        popularityScore: popularity,
       );
 }
