@@ -462,10 +462,13 @@ class MultiSourceSearchEngine {
     int maxHitsToTest = 20,
     CancelToken? cancelToken,
     void Function(List<SearchHit> updated)? onProgress,
+    void Function(int done, int total)? onStep,
   }) async {
     if (hits.isEmpty) return const [];
     final updated = List<SearchHit>.from(hits);
     final count = hits.length < maxHitsToTest ? hits.length : maxHitsToTest;
+    var doneCount = 0;
+    onStep?.call(0, count);
 
     List<SearchHit> sortedSnapshot() {
       final copy = List<SearchHit>.from(updated);
@@ -481,7 +484,11 @@ class MultiSourceSearchEngine {
         final idx = nextIdx++;
         if (idx >= count) break;
         final hit = updated[idx];
-        if (hit.video.sources.isEmpty) continue;
+        if (hit.video.sources.isEmpty) {
+          doneCount++;
+          onStep?.call(doneCount, count);
+          continue;
+        }
         final testedLines = await _speedTester.testAndSortLines(
           hit.video.sources,
           concurrency: 3,
@@ -497,6 +504,8 @@ class MultiSourceSearchEngine {
           video: nextVideo,
           sourceNames: nextVideo.uniqueSourceNames,
         );
+        doneCount++;
+        onStep?.call(doneCount, count);
         onProgress?.call(sortedSnapshot());
       }
     }
@@ -722,6 +731,7 @@ class MultiSourceSearchEngine {
     bool autoSave = false,
     bool autoSpeedTest = true,
     List<String> extraSearchTerms = const [],
+    void Function(int doneSources, int totalSources)? onProgress,
   }) async {
     final existing = await _db.findVideoByTitleOrDouban(
       title: entry.title,
@@ -766,6 +776,15 @@ class MultiSourceSearchEngine {
       if (cancelToken?.isCancelled ?? false) break;
       await for (final event
           in search(q, cancelToken: cancelToken, recordHistory: false)) {
+        final remoteStatuses = event.sourceStatuses
+            .where((s) => s.sourceName != '本地')
+            .toList();
+        if (remoteStatuses.isNotEmpty) {
+          final done = remoteStatuses
+              .where((s) => s.state != SourceQueryState.searching)
+              .length;
+          onProgress?.call(done, remoteStatuses.length);
+        }
         if (!event.isSearching) {
           for (final hit in event.hits) {
             final v = hit.video;

@@ -325,6 +325,39 @@ class SkeletonPosterGrid extends StatelessWidget {
   }
 }
 
+/// 发现页单行横向海报轨道骨架（与 176px 轨道高度精确对齐）
+class SkeletonPosterRow extends StatelessWidget {
+  const SkeletonPosterRow({super.key, this.itemCount = 4});
+
+  final int itemCount;
+
+  @override
+  Widget build(BuildContext context) {
+    return SkeletonScope(
+      child: ListView.separated(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        scrollDirection: Axis.horizontal,
+        physics: const NeverScrollableScrollPhysics(),
+        itemCount: itemCount,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (_, _) => const SizedBox(
+          width: 96,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SkeletonBox(width: 96, height: 136, borderRadius: 7),
+              SizedBox(height: 6),
+              SkeletonBox(width: 78, height: 11, borderRadius: 4),
+              SizedBox(height: 4),
+              SkeletonBox(width: 44, height: 9, borderRadius: 4),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// 发现页横向榜单轨道骨架
 class SkeletonDiscoverRails extends StatelessWidget {
   const SkeletonDiscoverRails({super.key, this.railCount = 3});

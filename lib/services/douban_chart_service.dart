@@ -139,10 +139,24 @@ class DoubanChartService {
     return loadChart(def.key);
   }
 
-  Future<void> refreshGroup(ChartGroup group) async {
-    final defs = ChartCatalog.byGroup(group);
+  Future<void> refreshGroup(
+    ChartGroup group, {
+    void Function(int done, int total)? onProgress,
+  }) async {
+    final targets = ChartCatalog.byGroup(group).take(4).toList();
+    if (targets.isEmpty) return;
+    var done = 0;
+    onProgress?.call(0, targets.length);
     await Future.wait(
-      defs.take(4).map((d) => refreshChart(d).catchError((_) => <ChartEntry>[])),
+      targets.map((d) async {
+        try {
+          await refreshChart(d);
+        } catch (_) {
+        } finally {
+          done++;
+          onProgress?.call(done, targets.length);
+        }
+      }),
     );
   }
 

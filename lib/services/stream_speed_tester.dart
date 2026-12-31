@@ -324,11 +324,14 @@ class StreamSpeedTester {
     int concurrency = 5,
     CancelToken? cancelToken,
     void Function(List<VideoSourceLine> partialSorted)? onProgress,
+    void Function(int done, int total)? onStep,
   }) async {
     if (lines.isEmpty) return const [];
 
     final updated = List<VideoSourceLine>.from(lines);
     var nextIdx = 0;
+    var doneCount = 0;
+    onStep?.call(0, updated.length);
 
     Future<void> worker() async {
       while (!(cancelToken?.isCancelled ?? false)) {
@@ -343,6 +346,8 @@ class StreamSpeedTester {
             speedGrade: StreamSpeedGrade.failed.name,
             speedTestedAt: DateTime.now().millisecondsSinceEpoch,
           );
+          doneCount++;
+          onStep?.call(doneCount, updated.length);
           continue;
         }
         final probe = await probeUrl(eps.first.url, cancelToken: cancelToken);
@@ -353,6 +358,8 @@ class StreamSpeedTester {
           speedGrade: probe.grade.name,
           speedTestedAt: probe.testedAt,
         );
+        doneCount++;
+        onStep?.call(doneCount, updated.length);
         onProgress?.call(sortLinesBySpeed(updated));
       }
     }

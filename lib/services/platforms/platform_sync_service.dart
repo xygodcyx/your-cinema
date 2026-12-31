@@ -39,6 +39,13 @@ class PlatformSyncService extends ChangeNotifier {
   String _statusText = '';
   String get statusText => _statusText;
 
+  int _syncDone = 0;
+  int _syncTotal = 0;
+  int get syncDone => _syncDone;
+  int get syncTotal => _syncTotal;
+  double? get syncProgress =>
+      _syncTotal > 0 ? (_syncDone / _syncTotal).clamp(0.0, 1.0) : null;
+
   int _lastAutoCheckMs = 0;
   Timer? _periodicTimer;
   CancelToken? _cancelToken;
@@ -102,6 +109,8 @@ class PlatformSyncService extends ChangeNotifier {
     if (targets.isEmpty) return;
 
     _syncing = true;
+    _syncDone = 0;
+    _syncTotal = 0;
     _cancelToken = CancelToken();
     _statusText = '同步 ${targets.length} 个平台';
     notifyListeners();
@@ -113,6 +122,8 @@ class PlatformSyncService extends ChangeNotifier {
       }
     } finally {
       _syncing = false;
+      _syncDone = 0;
+      _syncTotal = 0;
       if (_statusText.startsWith('同步') || _statusText.startsWith('正在')) {
         _statusText = '同步完成';
       }
@@ -123,6 +134,8 @@ class PlatformSyncService extends ChangeNotifier {
   Future<void> syncAccount(PlatformAccount account) async {
     if (_syncing) return;
     _syncing = true;
+    _syncDone = 0;
+    _syncTotal = 0;
     _cancelToken = CancelToken();
     _statusText = '连接 ${account.title}';
     notifyListeners();
@@ -131,6 +144,8 @@ class PlatformSyncService extends ChangeNotifier {
       await _syncSingleAccount(account, _cancelToken!);
     } finally {
       _syncing = false;
+      _syncDone = 0;
+      _syncTotal = 0;
       await reload();
     }
   }
@@ -195,11 +210,14 @@ class PlatformSyncService extends ChangeNotifier {
     // 限制单次增量自动爬取前 15 条新想看，避免冷启动一次性请求过重
     final batch = toCrawl.take(15).toList();
     var readyCount = 0;
+    _syncTotal = batch.length;
+    _syncDone = 0;
+    notifyListeners();
 
     for (var i = 0; i < batch.length; i++) {
       if (token.isCancelled) break;
       final item = batch[i];
-      _statusText = '匹配片源 (${i + 1}/${batch.length}) ${item.title}';
+      _statusText = '匹配片源 ${item.title}';
       await _db.upsertPlatformSyncItem(
         item.copyWith(
           syncStatus: PlatformSyncItemStatus.crawling,
@@ -210,6 +228,8 @@ class PlatformSyncService extends ChangeNotifier {
 
       final ok = await _crawlAndPickFastest(item, token);
       if (ok) readyCount++;
+      _syncDone = i + 1;
+      notifyListeners();
     }
 
     await _db.upsertPlatformAccount(

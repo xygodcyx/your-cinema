@@ -9,6 +9,7 @@ import '../../services/background_chart_collector.dart';
 import '../../services/guess_you_like_service.dart';
 import '../../services/hot_search_service.dart';
 import '../../services/search_engine.dart';
+import '../widgets/loading_progress_bar.dart';
 import '../widgets/skeleton.dart';
 import '../widgets/video_meta_card.dart';
 import 'video_detail_page.dart';
@@ -43,8 +44,11 @@ class _SearchPageState extends State<SearchPage> {
   GuessYouLikeService? _guessService;
 
   SearchProgressEvent? _result;
+  bool _searchPending = false;
   bool _localOnly = false;
   bool _speedTesting = false;
+  int _speedDone = 0;
+  int _speedTotal = 0;
   String? _selectedSourceFilter;
 
   @override
@@ -141,14 +145,18 @@ class _SearchPageState extends State<SearchPage> {
       setState(() {
         _suggestions = const [];
         _result = null;
+        _searchPending = false;
         _selectedSourceFilter = null;
       });
       return;
     }
 
-    if (_result != null) {
+    if (_result != null || _searchPending) {
       // 用户修改关键词时回到输入联想态
-      setState(() => _result = null);
+      setState(() {
+        _result = null;
+        _searchPending = false;
+      });
     }
 
     _suggestDebounce = Timer(const Duration(milliseconds: 140), () async {
@@ -183,6 +191,10 @@ class _SearchPageState extends State<SearchPage> {
       _suggestions = const [];
       _selectedSourceFilter = null;
       _speedTesting = false;
+      _speedDone = 0;
+      _speedTotal = 0;
+      _searchPending = true;
+      _result = null;
     });
 
     final engine = context.read<MultiSourceSearchEngine>();
@@ -190,7 +202,10 @@ class _SearchPageState extends State<SearchPage> {
         .search(kw, cancelToken: token, localOnly: _localOnly)
         .listen((event) {
       if (!mounted) return;
-      setState(() => _result = event);
+      setState(() {
+        _result = event;
+        _searchPending = false;
+      });
       if (!event.isSearching) {
         collector?.setUserBusy(false);
         unawaited(_loadHistoryAndGuess(silent: true));
@@ -205,12 +220,23 @@ class _SearchPageState extends State<SearchPage> {
     _speedToken?.cancel();
     final token = CancelToken();
     _speedToken = token;
-    setState(() => _speedTesting = true);
+    setState(() {
+      _speedTesting = true;
+      _speedDone = 0;
+      _speedTotal = current.hits.length < 20 ? current.hits.length : 20;
+    });
 
     final engine = context.read<MultiSourceSearchEngine>();
     final sorted = await engine.speedTestHits(
       current.hits,
       cancelToken: token,
+      onStep: (done, total) {
+        if (!mounted || token.isCancelled) return;
+        setState(() {
+          _speedDone = done;
+          _speedTotal = total;
+        });
+      },
       onProgress: (partial) {
         if (!mounted || token.isCancelled) return;
         setState(() {
@@ -228,6 +254,8 @@ class _SearchPageState extends State<SearchPage> {
     if (!mounted || token.isCancelled) return;
     setState(() {
       _speedTesting = false;
+      _speedDone = 0;
+      _speedTotal = 0;
       _result = SearchProgressEvent(
         keyword: current.keyword,
         hits: sorted,
@@ -275,9 +303,12 @@ class _SearchPageState extends State<SearchPage> {
     _controller.clear();
     setState(() {
       _result = null;
+      _searchPending = false;
       _suggestions = const [];
       _selectedSourceFilter = null;
       _speedTesting = false;
+      _speedDone = 0;
+      _speedTotal = 0;
     });
     _focusNode.requestFocus();
   }
@@ -403,8 +434,29 @@ class _SearchPageState extends State<SearchPage> {
       ),
       body: Column(
         children: [
-          if ((res != null && res.isSearching) || _speedTesting)
-            const LinearProgressIndicator(minHeight: 2),
+          if (_searchPending || (res != null && res.isSearching))
+            Builder(
+              builder: (_) {
+                final remote = (res?.sourceStatuses ?? const <SourceSearchStatus>[])
+                    .where((s) => s.sourceName != '本地')
+                    .toList();
+                final done = remote
+                    .where((s) => s.state != SourceQueryState.searching)
+                    .length;
+                final total = remote.length;
+                return LoadingProgressBar(
+                  label: total > 0 ? '搜索片源 ($done/$total)' : '正在搜索',
+                  progress: total > 0 ? done / total : null,
+                  detail: hits.isNotEmpty ? '已找到 ${hits.length} 条' : null,
+                );
+              },
+            )
+          else if (_speedTesting)
+            LoadingProgressBar(
+              label: '测速排序',
+              progress: _speedTotal > 0 ? _speedDone / _speedTotal : null,
+              detail: _speedTotal > 0 ? '$_speedDone/$_speedTotal' : null,
+            ),
           if (res != null && res.sourceStatuses.isNotEmpty)
             SizedBox(
               height: 40,
@@ -481,11 +533,17 @@ class _SearchPageState extends State<SearchPage> {
               ),
             ),
           Expanded(
-            child: res != null
-                ? _buildResultsList(hits, res, cs)
-                : (_suggestions.isNotEmpty && _controller.text.trim().isNotEmpty)
-                    ? _buildSuggestionsList(cs)
-                    : _buildLandingView(context),
+            child: _searchPending
+                ? const SkeletonVideoCardList(
+                    count: 5,
+                    padding: EdgeInsets.fromLTRB(12, 4, 12, 24),
+                  )
+                : res != null
+                    ? _buildResultsList(hits, res, cs)
+                    : (_suggestions.isNotEmpty &&
+                            _controller.text.trim().isNotEmpty)
+                        ? _buildSuggestionsList(cs)
+                        : _buildLandingView(context),
           ),
         ],
       ),

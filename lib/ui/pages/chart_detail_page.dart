@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../data/charts/chart_catalog.dart';
 import '../../data/models/chart_models.dart';
 import '../../services/douban_chart_service.dart';
+import '../widgets/loading_progress_bar.dart';
 import '../widgets/skeleton.dart';
 import '../widgets/video_meta_card.dart';
 import 'video_detail_page.dart';
@@ -206,6 +207,10 @@ class _ChartDetailPageState extends State<ChartDetailPage> {
       ),
       body: Column(
         children: [
+          if (_refreshing || _loading)
+            LoadingProgressBar(
+              label: _refreshing ? '刷新榜单' : '加载榜单',
+            ),
           // 页内直切同组分类
           SizedBox(
             height: 36,

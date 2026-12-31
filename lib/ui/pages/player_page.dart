@@ -23,6 +23,7 @@ import '../widgets/community_reviews_section.dart';
 import '../widgets/danmaku_overlay.dart';
 import '../widgets/danmaku_settings_panel.dart';
 import '../widgets/episode_picker_section.dart';
+import '../widgets/loading_progress_bar.dart';
 import '../widgets/player_gesture_math.dart';
 
 enum _PlayerHudMode { none, brightness, volume, seek, toast }
@@ -60,6 +61,8 @@ class _PlayerPageState extends State<PlayerPage> {
   final FocusNode _keyboardFocus = FocusNode();
 
   bool _loading = true;
+  String _loadStageLabel = '加载中';
+  double? _loadStageProgress;
   bool _isBuffering = false;
   String? _error;
   bool _showControls = true;
@@ -349,6 +352,8 @@ class _PlayerPageState extends State<PlayerPage> {
 
     setState(() {
       _loading = true;
+      _loadStageLabel = widget.isLocalFile ? '加载视频' : '检测片源';
+      _loadStageProgress = widget.isLocalFile ? 0.35 : 0.18;
       _isBuffering = false;
       _error = null;
       _autoNextTriggered = false;
@@ -375,6 +380,13 @@ class _PlayerPageState extends State<PlayerPage> {
         cleanResult = prepared.cleanResult;
       }
 
+      if (mounted && !cleanToken.isCancelled) {
+        setState(() {
+          _loadStageLabel = '连接视频';
+          _loadStageProgress = null;
+        });
+      }
+
       final ctrl = widget.isLocalFile
           ? VideoPlayerController.file(File(effectiveUrl))
           : VideoPlayerController.networkUrl(
@@ -386,6 +398,12 @@ class _PlayerPageState extends State<PlayerPage> {
             );
 
       await ctrl.initialize();
+      if (mounted && !cleanToken.isCancelled) {
+        setState(() {
+          _loadStageLabel = '准备播放';
+          _loadStageProgress = 0.94;
+        });
+      }
       await ctrl.setPlaybackSpeed(_speed);
       // 当系统音量受原生通道控制时，播放器内部始终保持 1.0，完全交由系统媒体音量调节
       if (_nativeVolumeSupported) {
@@ -1503,41 +1521,37 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   Widget _buildAnimatedLoadingHud({required bool controlsVisible}) {
-    // 控件隐藏或初次加载时居中显示缓冲胶囊；控件显示且处于播放中缓冲时由中部播放键位置承接，避免重叠
+    // 控件隐藏或初次加载时居中显示带进度的加载胶囊；控件显示且处于播放中缓冲时由中部播放键位置承接，避免重叠
     final showCenterPill = _error == null &&
-        (_loading || (_isBuffering && !controlsVisible && _hudMode == _PlayerHudMode.none));
-    final label = _loading ? '加载中' : '缓冲中';
+        (_loading ||
+            (_isBuffering &&
+                !controlsVisible &&
+                _hudMode == _PlayerHudMode.none));
+    final label = _loading ? _loadStageLabel : '缓冲中';
+    final progress = _loading ? _loadStageProgress : null;
 
     return IgnorePointer(
       child: AnimatedOpacity(
         opacity: showCenterPill ? 1.0 : 0.0,
         duration: const Duration(milliseconds: 180),
         curve: Curves.easeOut,
-        child: _HudPill(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.2,
-                  color: Colors.white,
+        child: showCenterPill
+            ? _HudPill(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
                 ),
-              ),
-              const SizedBox(width: 9),
-              Text(
-                label,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
+                child: SizedBox(
+                  width: 158,
+                  child: LoadingProgressBar(
+                    label: label,
+                    progress: progress,
+                    darkOverlay: true,
+                    padding: EdgeInsets.zero,
+                  ),
                 ),
-              ),
-            ],
-          ),
-        ),
+              )
+            : const SizedBox.shrink(),
       ),
     );
   }

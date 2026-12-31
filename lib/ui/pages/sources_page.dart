@@ -11,6 +11,7 @@ import '../../data/models/source_models.dart';
 import '../../services/crawler_service.dart';
 import '../../services/maccms_client.dart';
 import '../widgets/about_disclaimer_sheet.dart';
+import '../widgets/loading_progress_bar.dart';
 
 class SourcesPage extends StatefulWidget {
   const SourcesPage({super.key, this.isActive = true});
@@ -26,6 +27,8 @@ class _SourcesPageState extends State<SourcesPage> {
   List<CollectSource> _sources = const [];
   LibraryStats? _stats;
   bool _testingAll = false;
+  int _testDone = 0;
+  int _testTotal = 0;
 
   @override
   void initState() {
@@ -67,9 +70,28 @@ class _SourcesPageState extends State<SourcesPage> {
 
   Future<void> _testAll() async {
     if (_testingAll) return;
-    setState(() => _testingAll = true);
-    await Future.wait(_sources.where((s) => s.enabled).map(_testSingle));
-    if (mounted) setState(() => _testingAll = false);
+    final targets = _sources.where((s) => s.enabled).toList();
+    if (targets.isEmpty) return;
+    setState(() {
+      _testingAll = true;
+      _testDone = 0;
+      _testTotal = targets.length;
+    });
+    await Future.wait(
+      targets.map((src) async {
+        await _testSingle(src);
+        if (mounted) {
+          setState(() => _testDone++);
+        }
+      }),
+    );
+    if (mounted) {
+      setState(() {
+        _testingAll = false;
+        _testDone = 0;
+        _testTotal = 0;
+      });
+    }
   }
 
   String _shortHost(String url) {
@@ -353,6 +375,20 @@ class _SourcesPageState extends State<SourcesPage> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
         children: [
+          if (_testingAll) ...[
+            Card(
+              child: LoadingProgressBar(
+                label: '测试源站',
+                progress: _testTotal > 0 ? _testDone / _testTotal : null,
+                detail: _testTotal > 0 ? '$_testDone/$_testTotal' : null,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
           if (crawlState.running || crawlState.statusText.isNotEmpty) ...[
             Card(
               child: Padding(

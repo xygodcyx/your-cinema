@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../data/models/community_models.dart';
 import '../../services/community_comment_service.dart';
+import 'loading_progress_bar.dart';
 import 'skeleton.dart';
 
 /// 只读公开短评与长评展示区（无评论输入框或发评按钮）
@@ -114,7 +115,16 @@ class _CommunityReviewsSectionState extends State<CommunityReviewsSection> {
   @override
   Widget build(BuildContext context) {
     if (_loading && _all.isEmpty) {
-      return const SkeletonReviewList(count: 4);
+      return const Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          LoadingProgressBar(
+            label: '加载评论',
+            padding: EdgeInsets.only(bottom: 8),
+          ),
+          SkeletonReviewList(count: 4),
+        ],
+      );
     }
     if (_all.isEmpty) return const SizedBox.shrink();
 
@@ -427,21 +437,30 @@ class _LongReviewReaderSheetState extends State<_LongReviewReaderSheet> {
           const Divider(height: 1),
           const SizedBox(height: 14),
           if (_loadingFull)
-            const SkeletonScope(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SkeletonBox(width: double.infinity, height: 13),
-                  SizedBox(height: 8),
-                  SkeletonBox(width: double.infinity, height: 13),
-                  SizedBox(height: 8),
-                  SkeletonBox(width: 220, height: 13),
-                  SizedBox(height: 16),
-                  SkeletonBox(width: double.infinity, height: 13),
-                  SizedBox(height: 8),
-                  SkeletonBox(width: 260, height: 13),
-                ],
-              ),
+            const Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                LoadingProgressBar(
+                  label: '加载全文',
+                  padding: EdgeInsets.only(bottom: 12),
+                ),
+                SkeletonScope(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SkeletonBox(width: double.infinity, height: 13),
+                      SizedBox(height: 8),
+                      SkeletonBox(width: double.infinity, height: 13),
+                      SizedBox(height: 8),
+                      SkeletonBox(width: 220, height: 13),
+                      SizedBox(height: 16),
+                      SkeletonBox(width: double.infinity, height: 13),
+                      SizedBox(height: 8),
+                      SkeletonBox(width: 260, height: 13),
+                    ],
+                  ),
+                ),
+              ],
             )
           else
             Text(

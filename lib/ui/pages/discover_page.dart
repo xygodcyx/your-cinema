@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../data/charts/chart_catalog.dart';
 import '../../data/models/chart_models.dart';
 import '../../services/douban_chart_service.dart';
+import '../widgets/loading_progress_bar.dart';
 import '../widgets/poster_image.dart';
 import '../widgets/skeleton.dart';
 import 'chart_detail_page.dart';
@@ -27,7 +28,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
   final Map<String, List<ChartEntry>> _railCache = {};
   final Map<String, List<ChartEntry>> _fullStyleCache = {};
   bool _initializing = true;
+  int _initDone = 0;
+  int _initTotal = 0;
   bool _refreshing = false;
+  int _refreshDone = 0;
+  int _refreshTotal = 0;
 
   @override
   void initState() {
@@ -37,12 +42,23 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   Future<void> _loadCurrentGroup() async {
     final svc = context.read<DoubanChartService>();
-    await svc.ensureSeededFromAsset();
     final defs = ChartCatalog.byGroup(_selectedGroup);
+    if (_initializing && mounted) {
+      setState(() {
+        _initDone = 0;
+        _initTotal = defs.length;
+      });
+    }
+    await svc.ensureSeededFromAsset();
     final loaded = <String, List<ChartEntry>>{};
+    var done = 0;
     await Future.wait(
       defs.map((def) async {
         loaded[def.key] = await svc.loadChart(def.key, limit: 15);
+        done++;
+        if (_initializing && mounted) {
+          setState(() => _initDone = done);
+        }
       }),
     );
     if (!mounted) return;
@@ -63,7 +79,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   Future<void> _refreshCurrentGroup() async {
     if (_refreshing) return;
-    setState(() => _refreshing = true);
+    setState(() {
+      _refreshing = true;
+      _refreshDone = 0;
+      _refreshTotal = 0;
+    });
     final svc = context.read<DoubanChartService>();
     if (_selectedGroup == ChartGroup.styles && _selectedStyleKey != null) {
       final def = ChartCatalog.byKey(_selectedStyleKey!);
@@ -77,11 +97,24 @@ class _DiscoverPageState extends State<DiscoverPage> {
         }
       }
     } else {
-      await svc.refreshGroup(_selectedGroup);
+      await svc.refreshGroup(
+        _selectedGroup,
+        onProgress: (done, total) {
+          if (!mounted) return;
+          setState(() {
+            _refreshDone = done;
+            _refreshTotal = total;
+          });
+        },
+      );
       await _loadCurrentGroup();
     }
     if (!mounted) return;
-    setState(() => _refreshing = false);
+    setState(() {
+      _refreshing = false;
+      _refreshDone = 0;
+      _refreshTotal = 0;
+    });
   }
 
   void _openChart(ChartDefinition def) {
@@ -126,7 +159,21 @@ class _DiscoverPageState extends State<DiscoverPage> {
                   color: cs.onSurfaceVariant,
                 ),
                 const SizedBox(width: 8),
-                Expanded(
+                if (_refreshing)
+            LoadingProgressBar(
+              label: '更新榜单',
+              progress:
+                  _refreshTotal > 0 ? _refreshDone / _refreshTotal : null,
+              detail:
+                  _refreshTotal > 0 ? '$_refreshDone/$_refreshTotal' : null,
+            )
+          else if (_initializing)
+            LoadingProgressBar(
+              label: '加载榜单',
+              progress: _initTotal > 0 ? _initDone / _initTotal : null,
+              detail: _initTotal > 0 ? '$_initDone/$_initTotal' : null,
+            ),
+          Expanded(
                   child: Text(
                     '搜片名 / 拼音 / 导演',
                     maxLines: 1,
@@ -213,6 +260,20 @@ class _DiscoverPageState extends State<DiscoverPage> {
                   );
                 },
               ),
+            ),
+          if (_refreshing)
+            LoadingProgressBar(
+              label: '更新榜单',
+              progress:
+                  _refreshTotal > 0 ? _refreshDone / _refreshTotal : null,
+              detail:
+                  _refreshTotal > 0 ? '$_refreshDone/$_refreshTotal' : null,
+            )
+          else if (_initializing)
+            LoadingProgressBar(
+              label: '加载榜单',
+              progress: _initTotal > 0 ? _initDone / _initTotal : null,
+              detail: _initTotal > 0 ? '$_initDone/$_initTotal' : null,
             ),
           Expanded(
             child: _initializing
@@ -409,7 +470,7 @@ class _ChartRailSection extends StatelessWidget {
           SizedBox(
             height: 176,
             child: entries.isEmpty
-                ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                ? const SkeletonPosterRow()
                 : ListView.separated(
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     scrollDirection: Axis.horizontal,

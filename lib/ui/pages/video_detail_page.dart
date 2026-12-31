@@ -16,6 +16,7 @@ import '../../services/stream_speed_tester.dart';
 import '../widgets/cast_sheet.dart';
 import '../widgets/community_reviews_section.dart';
 import '../widgets/episode_picker_section.dart';
+import '../widgets/loading_progress_bar.dart';
 import '../widgets/poster_image.dart';
 import '../widgets/skeleton.dart';
 import 'player_page.dart';
@@ -44,7 +45,11 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   WatchHistoryEntry? _history;
   bool _isInLibrary = false;
   bool _resolvingSources = false;
+  int _resolveDone = 0;
+  int _resolveTotal = 0;
   bool _speedTesting = false;
+  int _speedDone = 0;
+  int _speedTotal = 0;
   int _selectedSourceIdx = 0;
   String? _userSelectedSourceKey;
   Map<int, String> _episodeNames = const {};
@@ -245,7 +250,11 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     final token = CancelToken();
     _cancelToken = token;
 
-    setState(() => _resolvingSources = true);
+    setState(() {
+      _resolvingSources = true;
+      _resolveDone = 0;
+      _resolveTotal = 0;
+    });
     final engine = context.read<MultiSourceSearchEngine>();
 
     final entry = widget.chartEntry ??
@@ -270,6 +279,13 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       cancelToken: token,
       autoSave: false,
       autoSpeedTest: false,
+      onProgress: (done, total) {
+        if (!mounted || token.isCancelled) return;
+        setState(() {
+          _resolveDone = done;
+          _resolveTotal = total;
+        });
+      },
     );
 
     if (!mounted || token.isCancelled) return;
@@ -280,6 +296,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
         _userSelectedSourceKey = null;
       }
       _resolvingSources = false;
+      _resolveDone = 0;
+      _resolveTotal = 0;
     });
     _loadEpisodeTitlesIfMulti();
   }
@@ -290,11 +308,22 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     final token = CancelToken();
     _speedToken = token;
 
-    setState(() => _speedTesting = true);
+    setState(() {
+      _speedTesting = true;
+      _speedDone = 0;
+      _speedTotal = _sources.length;
+    });
     final tester = context.read<MultiSourceSearchEngine>().speedTester;
     final sorted = await tester.testAndSortLines(
       _sources,
       cancelToken: token,
+      onStep: (done, total) {
+        if (!mounted || token.isCancelled) return;
+        setState(() {
+          _speedDone = done;
+          _speedTotal = total;
+        });
+      },
       onProgress: (partial) {
         if (!mounted || token.isCancelled) return;
         final activeKey = _userSelectedSourceKey ??
@@ -745,11 +774,28 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
               ),
             ],
           ),
-          if (_resolvingSources && _sources.isEmpty)
+          if (_resolvingSources && _sources.isEmpty) ...[
+            const SizedBox(height: 12),
+            LoadingProgressBar(
+              label: '匹配片源',
+              progress:
+                  _resolveTotal > 0 ? _resolveDone / _resolveTotal : null,
+              detail:
+                  _resolveTotal > 0 ? '$_resolveDone/$_resolveTotal' : null,
+              padding: EdgeInsets.zero,
+            ),
             const SkeletonSourcesAndEpisodes(),
+          ],
           if (_resolvingSources && _sources.isNotEmpty) ...[
             const SizedBox(height: 12),
-            const LinearProgressIndicator(minHeight: 2),
+            LoadingProgressBar(
+              label: '匹配片源',
+              progress:
+                  _resolveTotal > 0 ? _resolveDone / _resolveTotal : null,
+              detail:
+                  _resolveTotal > 0 ? '$_resolveDone/$_resolveTotal' : null,
+              padding: EdgeInsets.zero,
+            ),
           ],
           if (!_resolvingSources && _sources.isEmpty) ...[
             const SizedBox(height: 16),
@@ -791,7 +837,13 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                 ),
               ],
             ),
-            if (_speedTesting) const LinearProgressIndicator(minHeight: 2),
+            if (_speedTesting)
+              LoadingProgressBar(
+                label: '线路测速',
+                progress: _speedTotal > 0 ? _speedDone / _speedTotal : null,
+                detail: _speedTotal > 0 ? '$_speedDone/$_speedTotal' : null,
+                padding: const EdgeInsets.only(bottom: 6),
+              ),
             const SizedBox(height: 6),
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,

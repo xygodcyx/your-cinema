@@ -70,9 +70,15 @@ class SeriesAutoDownloadService extends ChangeNotifier {
   Timer? _startupTimer;
   CancelToken? _activeCancelToken;
   bool _isChecking = false;
+  int _checkDone = 0;
+  int _checkTotal = 0;
   int _lastCheckAtMs = 0;
 
   bool get isChecking => _isChecking;
+  int get checkDone => _checkDone;
+  int get checkTotal => _checkTotal;
+  double? get checkProgress =>
+      _checkTotal > 0 ? (_checkDone / _checkTotal).clamp(0.0, 1.0) : null;
   int get lastCheckAtMs => _lastCheckAtMs;
   Stream<SeriesUpdateNotice> get notices => _noticeController.stream;
 
@@ -231,6 +237,8 @@ class SeriesAutoDownloadService extends ChangeNotifier {
     if (targets.isEmpty) return 0;
 
     _isChecking = true;
+    _checkDone = 0;
+    _checkTotal = targets.length;
     notifyListeners();
     _activeCancelToken?.cancel();
     final token = CancelToken();
@@ -260,7 +268,11 @@ class SeriesAutoDownloadService extends ChangeNotifier {
               cancelToken: token,
             );
             totalNewEpisodes += added;
-          } catch (_) {}
+          } catch (_) {
+          } finally {
+            _checkDone++;
+            notifyListeners();
+          }
         }
       }
 
@@ -269,6 +281,8 @@ class SeriesAutoDownloadService extends ChangeNotifier {
       _lastCheckAtMs = DateTime.now().millisecondsSinceEpoch;
     } finally {
       _isChecking = false;
+      _checkDone = 0;
+      _checkTotal = 0;
       notifyListeners();
       _syncPollTimer();
     }

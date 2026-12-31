@@ -11,6 +11,7 @@ import '../../services/platforms/platform_sync_service.dart';
 import '../../services/series_auto_download_service.dart';
 import '../../services/stream_speed_tester.dart';
 import '../widgets/cast_sheet.dart';
+import '../widgets/loading_progress_bar.dart';
 import '../widgets/poster_image.dart';
 import '../widgets/skeleton.dart';
 import '../widgets/video_meta_card.dart';
@@ -386,21 +387,14 @@ class _LibraryPageState extends State<LibraryPage>
             ],
           ),
         ),
-        if (syncSvc.isSyncing) ...[
-          const LinearProgressIndicator(minHeight: 2),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                syncSvc.statusText,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: tt.labelSmall?.copyWith(color: cs.primary),
-              ),
-            ),
+        if (syncSvc.isSyncing)
+          LoadingProgressBar(
+            label: syncSvc.statusText.isNotEmpty ? syncSvc.statusText : '同步想看',
+            progress: syncSvc.syncProgress,
+            detail: syncSvc.syncTotal > 0
+                ? '${syncSvc.syncDone}/${syncSvc.syncTotal}'
+                : null,
           ),
-        ],
         Expanded(
           child: accounts.isEmpty
               ? Center(
@@ -894,6 +888,15 @@ class _LibraryPageState extends State<LibraryPage>
                       ),
                     ],
                   ),
+                  if (seriesSvc.isChecking)
+                    LoadingProgressBar(
+                      label: '检查更新',
+                      progress: seriesSvc.checkProgress,
+                      detail: seriesSvc.checkTotal > 0
+                          ? '${seriesSvc.checkDone}/${seriesSvc.checkTotal}'
+                          : null,
+                      padding: const EdgeInsets.fromLTRB(0, 2, 4, 4),
+                    ),
                   const Divider(height: 8),
                   for (var i = 0; i < subs.length; i++) ...[
                     if (i > 0) const Divider(height: 1),

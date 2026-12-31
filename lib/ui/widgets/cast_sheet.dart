@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../../services/dlna_cast_service.dart';
 import '../../services/local_media_server.dart';
+import 'loading_progress_bar.dart';
 
 class CastSheet extends StatefulWidget {
   const CastSheet({
@@ -102,6 +103,11 @@ class _CastSheetState extends State<CastSheet> {
                 ),
             ],
           ),
+          if (cast.isScanning)
+            const LoadingProgressBar(
+              label: '扫描局域网设备',
+              padding: EdgeInsets.only(top: 6, bottom: 2),
+            ),
           if (cast.statusMessage.isNotEmpty) ...[
             const SizedBox(height: 4),
             Text(
