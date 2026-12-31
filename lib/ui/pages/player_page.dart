@@ -283,10 +283,15 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   Future<void> _bootstrapPlayback() async {
-    await _hydrateVideoContextIfNeeded();
-    await _loadDanmakuPreferences();
+    // 视频上下文、偏好设置与播放器初始化并行启动；评论/简介/分集标题也已在 initState 并行加载
+    final prefsFuture = _loadDanmakuPreferences();
+    final contextFuture = _hydrateVideoContextIfNeeded();
+    await prefsFuture;
     if (!mounted) return;
-    await _initPlayer(_currentUrl, seekMs: widget.initialPositionMs);
+    await Future.wait([
+      contextFuture,
+      _initPlayer(_currentUrl, seekMs: widget.initialPositionMs),
+    ]);
   }
 
   String get _danmakuEpisodeOffsetPrefKey =>
@@ -614,6 +619,16 @@ class _PlayerPageState extends State<PlayerPage> {
       }
     });
 
+    // 弹幕与视频解析/初始化完全并行加载，不再等待视频首帧就绪后才开始请求
+    if (precomputedCleanResult == null || _danmakuBundle == null) {
+      final presetDurSec =
+          (precomputedCleanResult != null &&
+                  precomputedCleanResult.totalCleanedMs > 0)
+              ? precomputedCleanResult.totalCleanedMs ~/ 1000
+              : null;
+      unawaited(_loadDanmaku(durationSeconds: presetDurSec));
+    }
+
     final prev = _controller;
     _controller = null;
     await prev?.dispose();
@@ -709,13 +724,6 @@ class _PlayerPageState extends State<PlayerPage> {
       }
       _scheduleControlsHide();
       _startHistoryTicker();
-      if (precomputedCleanResult == null || _danmakuBundle == null) {
-        final pureDurSec =
-            (cleanResult != null && cleanResult.totalCleanedMs > 0)
-                ? cleanResult.totalCleanedMs ~/ 1000
-                : ctrl.value.duration.inSeconds;
-        unawaited(_loadDanmaku(durationSeconds: pureDurSec));
-      }
     } catch (_) {
       if (!mounted || cleanToken.isCancelled) return;
       setState(() {

@@ -21,10 +21,12 @@ class AppDatabase {
   static const _dbVersion = 7;
 
   Database? _db;
+  Future<Database>? _opening;
   String? _testingDbPath;
 
   @visibleForTesting
   Future<void> useTestingDatabasePath(String path) async {
+    _opening = null;
     await _db?.close();
     _db = null;
     _testingDbPath = path;
@@ -32,14 +34,24 @@ class AppDatabase {
 
   @visibleForTesting
   Future<void> closeForTesting() async {
+    _opening = null;
     await _db?.close();
     _db = null;
     _testingDbPath = null;
   }
 
-  Future<Database> get database async {
+  Future<Database> get database {
     final existing = _db;
-    if (existing != null && existing.isOpen) return existing;
+    if (existing != null && existing.isOpen) return Future.value(existing);
+    return _opening ??= _openDatabase().then((db) {
+      _db = db;
+      return db;
+    }).whenComplete(() {
+      _opening = null;
+    });
+  }
+
+  Future<Database> _openDatabase() async {
     final String dbPath;
     if (_testingDbPath != null) {
       dbPath = _testingDbPath!;
@@ -54,7 +66,7 @@ class AppDatabase {
       }
       dbPath = p.join(dbDir, _dbName);
     }
-    _db = await openDatabase(
+    return openDatabase(
       dbPath,
       version: _dbVersion,
       onConfigure: (db) async {
@@ -66,7 +78,6 @@ class AppDatabase {
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
-    return _db!;
   }
 
   Future<void> _onCreate(Database db, int version) async {

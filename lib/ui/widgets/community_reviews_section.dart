@@ -49,8 +49,12 @@ class _CommunityReviewsSectionState extends State<CommunityReviewsSection> {
   @override
   void didUpdateWidget(covariant CommunityReviewsSection oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.title != widget.title ||
-        oldWidget.doubanId != widget.doubanId) {
+    final titleChanged = oldWidget.title != widget.title;
+    final doubanChanged = oldWidget.doubanId != widget.doubanId;
+    // 标题相同且仅由无到有补全豆瓣 ID 时，评论已按标题并行加载中，不重复中断重载
+    final shouldReload = titleChanged ||
+        (doubanChanged && oldWidget.doubanId.trim().isNotEmpty);
+    if (shouldReload) {
       _shortVisibleCount = 15;
       _longVisibleCount = 8;
       _showLongTab = false;

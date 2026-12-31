@@ -71,13 +71,16 @@ class _SourcesPageState extends State<SourcesPage>
 
   Future<void> _load() async {
     final db = AppDatabase.instance;
+    final imageFuture = ImageCacheService.getDiskCacheBytes();
     await db.ensureDefaultSourcesSeeded();
-    final list = await db.getCollectSources();
-    final imageBytes = await ImageCacheService.getDiskCacheBytes();
+    final results = await Future.wait([
+      db.getCollectSources(),
+      imageFuture,
+    ]);
     if (!mounted) return;
     setState(() {
-      _sources = list;
-      _imageCacheBytes = imageBytes;
+      _sources = results[0] as List<CollectSource>;
+      _imageCacheBytes = results[1] as int;
       _loading = false;
     });
   }

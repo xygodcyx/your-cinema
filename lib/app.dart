@@ -104,22 +104,28 @@ class _YourCinemaAppState extends State<YourCinemaApp>
   }
 
   Future<void> _initAsync() async {
-    await _themeController.init();
-    await AppDatabase.instance.ensureDefaultSourcesSeeded();
-    await AppDatabase.instance.purgeLegacyDynamicCache();
-    await _downloadManager.init();
-    await _seriesAutoDownloadService.init();
-    await _platformSyncService.init();
-    unawaited(_updateService.init());
-    // 预热静态拼音词库索引与实时热搜权重（不做动态数据落盘缓存）
-    unawaited(_searchEngine.localIndex.ensureBuilt());
-    unawaited(
-      _searchEngine.hotSearchService.fetchHotSearches().then((snap) {
+    // 所有互不依赖的初始化任务并行执行，避免启动时逐项串行等待
+    final dbPrepare = Future.wait([
+      AppDatabase.instance.ensureDefaultSourcesSeeded(),
+      AppDatabase.instance.purgeLegacyDynamicCache(),
+    ]);
+    final hotSearch = _searchEngine.hotSearchService.fetchHotSearches().then(
+      (snap) {
         _searchEngine.localIndex.boostHotKeywords(
           snap.items.map((e) => e.title).toList(),
         );
-      }),
+      },
     );
+    await Future.wait([
+      _themeController.init(),
+      dbPrepare,
+      _updateService.init(),
+      _searchEngine.localIndex.ensureBuilt(),
+      hotSearch,
+      _downloadManager.init(),
+      _seriesAutoDownloadService.init(),
+      _platformSyncService.init(),
+    ]);
   }
 
   @override

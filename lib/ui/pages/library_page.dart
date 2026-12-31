@@ -1576,13 +1576,18 @@ class _LibraryPageState extends State<LibraryPage>
     WatchHistoryEntry? history;
     try {
       if (group.videoId != null) {
-        stored = await AppDatabase.instance.getVideoById(group.videoId!);
+        final local = await Future.wait([
+          AppDatabase.instance.getVideoById(group.videoId!),
+          AppDatabase.instance.getWatchHistoryForVideo(group.videoId!),
+        ]);
+        stored = local[0] as VideoItem?;
+        history = local[1] as WatchHistoryEntry?;
       }
       stored ??= await AppDatabase.instance.findVideoByTitleOrDouban(
         title: group.videoTitle,
       );
       final historyVideoId = stored?.id ?? group.videoId;
-      if (historyVideoId != null) {
+      if (history == null && historyVideoId != null) {
         history =
             await AppDatabase.instance.getWatchHistoryForVideo(historyVideoId);
       }

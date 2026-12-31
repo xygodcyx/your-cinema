@@ -169,37 +169,40 @@ class CommunityCommentService {
     try {
       final cookie = await _ensureBiliCookie(cancelToken);
       final targetNorm = TextNormalizer.canonicalTitleKey(title);
-      int? seasonId;
-      for (final stype in const ['media_bangumi', 'media_ft']) {
-        final resp = await _dio.get<dynamic>(
-          'https://api.bilibili.com/x/web-interface/search/type',
-          queryParameters: {'search_type': stype, 'keyword': title},
-          cancelToken: cancelToken,
-          options: Options(
-            headers: {
-              'Referer': 'https://www.bilibili.com/',
-              'Cookie': cookie,
-            },
-          ),
-        );
-        final list = _asMap(_asMap(resp.data)['data'])['result'];
-        if (list is! List) continue;
-        for (final raw in list.take(4)) {
-          if (raw is! Map) continue;
-          final candTitle = HtmlCleaner.strip((raw['title'] ?? '').toString());
-          final candNorm = TextNormalizer.canonicalTitleKey(candTitle);
-          if (candNorm == targetNorm ||
-              candNorm.startsWith(targetNorm) ||
-              targetNorm.startsWith(candNorm)) {
-            final sid = int.tryParse('${raw['season_id'] ?? ''}');
-            if (sid != null && sid > 0) {
-              seasonId = sid;
-              break;
+      final searchResults = await Future.wait(
+        const ['media_bangumi', 'media_ft'].map((stype) async {
+          try {
+            final resp = await _dio.get<dynamic>(
+              'https://api.bilibili.com/x/web-interface/search/type',
+              queryParameters: {'search_type': stype, 'keyword': title},
+              cancelToken: cancelToken,
+              options: Options(
+                headers: {
+                  'Referer': 'https://www.bilibili.com/',
+                  'Cookie': cookie,
+                },
+              ),
+            );
+            final list = _asMap(_asMap(resp.data)['data'])['result'];
+            if (list is List) {
+              for (final raw in list.take(4)) {
+                if (raw is! Map) continue;
+                final candTitle =
+                    HtmlCleaner.strip((raw['title'] ?? '').toString());
+                final candNorm = TextNormalizer.canonicalTitleKey(candTitle);
+                if (candNorm == targetNorm ||
+                    candNorm.startsWith(targetNorm) ||
+                    targetNorm.startsWith(candNorm)) {
+                  final sid = int.tryParse('${raw['season_id'] ?? ''}');
+                  if (sid != null && sid > 0) return sid;
+                }
+              }
             }
-          }
-        }
-        if (seasonId != null) break;
-      }
+          } catch (_) {}
+          return null;
+        }),
+      );
+      final seasonId = searchResults.whereType<int>().firstOrNull;
       if (seasonId == null) return const {};
 
       final sResp = await _dio.get<dynamic>(
@@ -436,10 +439,11 @@ class CommunityCommentService {
 
       // 解析正确的 movie / tv 类型后并发拉取 2 页热门短评（最多 100 条）+ 1 页热门长评（最多 20 条）
       final headers = {'Referer': 'https://m.douban.com/movie/subject/$sid/'};
-      String? resolvedType;
-      List<PublicComment> page1Shorts = const [];
-
-      for (final typ in {targetType, targetType == 'movie' ? 'tv' : 'movie'}) {
+      final types = <String>[
+        targetType,
+        targetType == 'movie' ? 'tv' : 'movie',
+      ];
+      final probes = await Future.wait(types.map((typ) async {
         try {
           final resp = await _dio.get<dynamic>(
             'https://m.douban.com/rexxar/api/v2/$typ/$sid/interests',
@@ -447,17 +451,26 @@ class CommunityCommentService {
             cancelToken: cancelToken,
             options: Options(headers: headers),
           );
-          final parsed = parseDoubanInterests(
-            _asMap(resp.data),
-            videoKey: videoKey,
-            nowMs: now,
+          return (
+            typ: typ,
+            parsed: parseDoubanInterests(
+              _asMap(resp.data),
+              videoKey: videoKey,
+              nowMs: now,
+            ),
           );
-          if (parsed.isNotEmpty) {
-            resolvedType = typ;
-            page1Shorts = parsed;
-            break;
-          }
-        } catch (_) {}
+        } catch (_) {
+          return null;
+        }
+      }));
+      String? resolvedType;
+      List<PublicComment> page1Shorts = const [];
+      for (final probe in probes) {
+        if (probe != null && probe.parsed.isNotEmpty) {
+          resolvedType = probe.typ;
+          page1Shorts = probe.parsed;
+          break;
+        }
       }
 
       if (resolvedType == null) {
@@ -536,40 +549,41 @@ class CommunityCommentService {
   }) async {
     try {
       final cookie = await _ensureBiliCookie(cancelToken);
-      int? mediaId;
       final targetNorm = TextNormalizer.canonicalTitleKey(title);
-
-      for (final stype in const ['media_ft', 'media_bangumi']) {
-        final resp = await _dio.get<dynamic>(
-          'https://api.bilibili.com/x/web-interface/search/type',
-          queryParameters: {'search_type': stype, 'keyword': title},
-          cancelToken: cancelToken,
-          options: Options(
-            headers: {
-              'Referer': 'https://www.bilibili.com/',
-              'Cookie': cookie,
-            },
-          ),
-        );
-        final list = _asMap(_asMap(resp.data)['data'])['result'];
-        if (list is List) {
-          for (final raw in list.take(4)) {
-            if (raw is! Map) continue;
-            final candTitle = HtmlCleaner.strip((raw['title'] ?? '').toString());
-            final candNorm = TextNormalizer.canonicalTitleKey(candTitle);
-            if (candNorm == targetNorm ||
-                candNorm.startsWith(targetNorm) ||
-                targetNorm.startsWith(candNorm)) {
-              final mid = int.tryParse('${raw['media_id'] ?? ''}');
-              if (mid != null && mid > 0) {
-                mediaId = mid;
-                break;
+      final searchResults = await Future.wait(
+        const ['media_ft', 'media_bangumi'].map((stype) async {
+          try {
+            final resp = await _dio.get<dynamic>(
+              'https://api.bilibili.com/x/web-interface/search/type',
+              queryParameters: {'search_type': stype, 'keyword': title},
+              cancelToken: cancelToken,
+              options: Options(
+                headers: {
+                  'Referer': 'https://www.bilibili.com/',
+                  'Cookie': cookie,
+                },
+              ),
+            );
+            final list = _asMap(_asMap(resp.data)['data'])['result'];
+            if (list is List) {
+              for (final raw in list.take(4)) {
+                if (raw is! Map) continue;
+                final candTitle =
+                    HtmlCleaner.strip((raw['title'] ?? '').toString());
+                final candNorm = TextNormalizer.canonicalTitleKey(candTitle);
+                if (candNorm == targetNorm ||
+                    candNorm.startsWith(targetNorm) ||
+                    targetNorm.startsWith(candNorm)) {
+                  final mid = int.tryParse('${raw['media_id'] ?? ''}');
+                  if (mid != null && mid > 0) return mid;
+                }
               }
             }
-          }
-        }
-        if (mediaId != null) break;
-      }
+          } catch (_) {}
+          return null;
+        }),
+      );
+      final mediaId = searchResults.whereType<int>().firstOrNull;
 
       if (mediaId == null) {
         return (shorts: const <PublicComment>[], longs: const <PublicComment>[]);

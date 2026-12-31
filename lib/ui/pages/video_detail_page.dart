@@ -65,6 +65,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   bool _speedTesting = false;
   int _speedDone = 0;
   int _speedTotal = 0;
+  bool _synopsisLoading = false;
+  bool _epMetaLoading = false;
   int _selectedSourceIdx = 0;
   String? _userSelectedSourceKey;
   bool _episodeSortDescending = false;
@@ -160,6 +162,9 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     _video = widget.fetchFreshSources
         ? widget.initialVideo?.copyWith(sources: const [])
         : widget.initialVideo;
+    // 本地信息、片源匹配、简介、分集标题与评论区并行加载，互不阻塞
+    _loadSynopsisIfMissing();
+    _loadEpisodeTitlesIfMulti();
     _hydrate();
   }
 
@@ -168,15 +173,28 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
 
     // 仅从本地库查询入库状态与观看进度，绝不复用过期缓存片源，所有片源实时获取
     VideoItem? stored;
-    if (_storedVideoId != null) {
-      stored = await db.getVideoById(_storedVideoId!);
-    } else if (_title.isNotEmpty) {
-      stored = await db.findVideoByTitleOrDouban(
-        title: _title,
-        doubanId: _video?.doubanId.isNotEmpty == true
-            ? _video!.doubanId
-            : widget.chartEntry?.doubanId,
-      );
+    WatchHistoryEntry? hist;
+    final hintId = _storedVideoId;
+    if (hintId != null) {
+      final localResults = await Future.wait([
+        db.getVideoById(hintId),
+        db.getWatchHistoryForVideo(hintId),
+      ]);
+      stored = localResults[0] as VideoItem?;
+      hist = localResults[1] as WatchHistoryEntry?;
+    } else {
+      if (_title.isNotEmpty) {
+        stored = await db.findVideoByTitleOrDouban(
+          title: _title,
+          doubanId: _video?.doubanId.isNotEmpty == true
+              ? _video!.doubanId
+              : widget.chartEntry?.doubanId,
+        );
+      }
+      if (stored != null) {
+        final vid = _video?.id ?? stored.id ?? _storedVideoId;
+        if (vid != null) hist = await db.getWatchHistoryForVideo(vid);
+      }
     }
 
     if (stored != null && widget.chartEntry != null) {
@@ -186,6 +204,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       );
       if (score < 0) {
         stored = null;
+        hist = null;
       }
     }
 
@@ -195,12 +214,10 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       if (_video != null && _video!.id == null) {
         _video = _video!.copyWith(id: stored.id, inLibrary: stored.inLibrary);
       }
-    }
-
-    WatchHistoryEntry? hist;
-    final videoId = _video?.id ?? _storedVideoId;
-    if (videoId != null) {
-      hist = await db.getWatchHistoryForVideo(videoId);
+      if (hist == null) {
+        final vid = _video?.id ?? _storedVideoId;
+        if (vid != null) hist = await db.getWatchHistoryForVideo(vid);
+      }
     }
 
     if (!mounted) return;
@@ -210,21 +227,20 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     });
 
     if (widget.fetchFreshSources || _sources.isEmpty) {
-      await _matchRemoteSources();
-    }
-    if (mounted && _hydrating) {
+      unawaited(_matchRemoteSources());
+    } else if (mounted && _hydrating) {
       setState(() => _hydrating = false);
     }
-    _loadEpisodeTitlesIfMulti();
-    _loadSynopsisIfMissing();
   }
 
   void _loadSynopsisIfMissing() {
-    if (HtmlCleaner.cleanSynopsis(_video?.summary).isNotEmpty ||
+    if (_synopsisLoading ||
+        HtmlCleaner.cleanSynopsis(_video?.summary).isNotEmpty ||
         HtmlCleaner.cleanSynopsis(_remoteSynopsis).isNotEmpty ||
         _title.isEmpty) {
       return;
     }
+    _synopsisLoading = true;
     _synopsisToken?.cancel();
     final token = CancelToken();
     _synopsisToken = token;
@@ -238,18 +254,24 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
           cancelToken: token,
         )
         .then((intro) {
-      if (!mounted || token.isCancelled || intro.isEmpty) return;
-      setState(() => _remoteSynopsis = intro);
-    });
+          if (!mounted || token.isCancelled || intro.isEmpty) return;
+          setState(() => _remoteSynopsis = intro);
+        })
+        .whenComplete(() {
+          if (identical(_synopsisToken, token)) {
+            _synopsisLoading = false;
+          }
+        });
   }
 
   void _loadEpisodeTitlesIfMulti() {
-    if (_episodeNames.isNotEmpty || _title.isEmpty) return;
+    if (_epMetaLoading || _episodeNames.isNotEmpty || _title.isEmpty) return;
     final maxEps = _sources.fold<int>(
       0,
       (best, s) => s.episodes.length > best ? s.episodes.length : best,
     );
     if (maxEps <= 1) return;
+    _epMetaLoading = true;
     _epMetaToken?.cancel();
     final token = CancelToken();
     _epMetaToken = token;
@@ -257,9 +279,14 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
         .read<CommunityCommentService>()
         .fetchEpisodeTitles(title: _title, cancelToken: token)
         .then((names) {
-      if (!mounted || token.isCancelled || names.isEmpty) return;
-      setState(() => _episodeNames = names);
-    });
+          if (!mounted || token.isCancelled || names.isEmpty) return;
+          setState(() => _episodeNames = names);
+        })
+        .whenComplete(() {
+          if (identical(_epMetaToken, token)) {
+            _epMetaLoading = false;
+          }
+        });
   }
 
   Future<void> _matchRemoteSources({bool fullScan = false}) async {
@@ -353,6 +380,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     }
     setState(() {
       _resolvingSources = false;
+      _hydrating = false;
       _resolveDone = 0;
       _resolveTotal = 0;
     });
