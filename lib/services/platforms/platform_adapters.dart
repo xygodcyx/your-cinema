@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:xml/xml.dart';
 
 import '../../data/models/platform_models.dart';
+import '../../data/models/video_models.dart';
 
 class RawWatchlistEntry {
   const RawWatchlistEntry({
@@ -122,17 +123,6 @@ class MiniprogramPlatformAdapter implements PlatformAdapter {
       return 'tv';
     }
     return 'movie';
-  }
-
-  static String _stripHtml(String raw) {
-    return raw
-        .replaceAll(RegExp(r'<[^>]*>'), '')
-        .replaceAll('&nbsp;', ' ')
-        .replaceAll('&amp;', '&')
-        .replaceAll('&lt;', '<')
-        .replaceAll('&gt;', '>')
-        .replaceAll('&quot;', '"')
-        .trim();
   }
 
   static String? extractTokenFromSetCookie(List<String>? setCookies) {
@@ -322,7 +312,9 @@ class MiniprogramPlatformAdapter implements PlatformAdapter {
       final area = (video['vod_area'] ?? '').toString().trim();
       final director = (video['vod_director'] ?? '').toString().trim();
       final actors = (video['vod_actor'] ?? '').toString().trim();
-      final content = _stripHtml((video['vod_content'] ?? '').toString());
+      final content = HtmlCleaner.cleanSynopsis(
+        (video['vod_content'] ?? '').toString(),
+      );
       final coverUrl =
           resolvePosterUrl(serverBase, video['vod_pic']?.toString());
 

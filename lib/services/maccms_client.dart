@@ -289,6 +289,14 @@ class MacCmsClient {
       final doubanIdRaw = (entry['vod_douban_id'] ?? '').toString().trim();
       final doubanId = doubanIdRaw == '0' ? '' : doubanIdRaw;
 
+      final cleanContent = HtmlCleaner.cleanSynopsis(
+        (entry['vod_content'] ?? '').toString(),
+      );
+      final cleanBlurb = HtmlCleaner.cleanSynopsis(
+        (entry['vod_blurb'] ?? '').toString(),
+      );
+      final summary = HtmlCleaner.pickBetterSynopsis(cleanContent, cleanBlurb);
+
       final video = VideoItem(
         normalizedKey: TextNormalizer.canonicalTitleKey(title),
         title: title,
@@ -304,9 +312,7 @@ class MacCmsClient {
         score: score,
         doubanId: doubanId,
         tags: (entry['vod_tag'] ?? entry['vod_class'] ?? '').toString().trim(),
-        summary: HtmlCleaner.strip(
-          (entry['vod_content'] ?? entry['vod_blurb'] ?? '').toString(),
-        ),
+        summary: summary,
         primarySourceName: sourceName,
         updatedAt: nowMs,
       );
@@ -392,7 +398,7 @@ class MacCmsClient {
         director: textOf('director'),
         actors: textOf('actor'),
         remarks: textOf('note'),
-        summary: HtmlCleaner.strip(textOf('des')),
+        summary: HtmlCleaner.cleanSynopsis(textOf('des')),
         primarySourceName: sourceName,
         updatedAt: nowMs,
       );
