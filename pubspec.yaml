@@ -1,7 +1,7 @@
 name: your_cinema
 description: "Android Material 3 local-first cinema app with multi-source search, curated rankings, LAN DLNA casting, and offline downloads."
 publish_to: 'none'
-version: 1.6.0+9
+version: 1.7.0+10
 
 environment:
   sdk: ^3.14.0
