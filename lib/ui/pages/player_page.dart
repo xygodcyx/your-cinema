@@ -17,6 +17,7 @@ import '../../services/background_chart_collector.dart';
 import '../../services/community_comment_service.dart';
 import '../../services/danmaku_service.dart';
 import '../../services/download_manager.dart';
+import '../../services/hls_ad_cleaner.dart';
 import '../widgets/cast_sheet.dart';
 import '../widgets/community_reviews_section.dart';
 import '../widgets/danmaku_overlay.dart';
@@ -109,10 +110,15 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _autoNextTriggered = false;
   BackgroundChartCollector? _bgCollector;
 
-  // 多平台合并弹幕 + 分集标题状态
+  // 多平台合并弹幕 + 广告过滤与时间轴校准 + 分集标题状态
   DanmakuBundle? _danmakuBundle;
   bool _loadingDanmaku = false;
   DanmakuSettings _danmakuSettings = const DanmakuSettings();
+  bool _autoSkipAds = true;
+  int _danmakuOffsetSec = 0;
+  HlsCleanResult? _hlsCleanResult;
+  final HlsAdCleaner _hlsAdCleaner = HlsAdCleaner();
+  CancelToken? _hlsCleanToken;
   bool _showFullscreenDanmakuDrawer = false;
   CancelToken? _danmakuToken;
   Map<int, String> _episodeNames = const {};
@@ -154,9 +160,14 @@ class _PlayerPageState extends State<PlayerPage> {
     _bgCollector = context.read<BackgroundChartCollector?>();
     _bgCollector?.setUserBusy(true);
     _preloadDeviceMediaLevels();
-    _loadDanmakuPreferences();
     _loadEpisodeTitlesIfMulti();
-    _initPlayer(_currentUrl, seekMs: widget.initialPositionMs);
+    _bootstrapPlayback();
+  }
+
+  Future<void> _bootstrapPlayback() async {
+    await _loadDanmakuPreferences();
+    if (!mounted) return;
+    await _initPlayer(_currentUrl, seekMs: widget.initialPositionMs);
   }
 
   Future<void> _loadDanmakuPreferences() async {
@@ -164,6 +175,7 @@ class _PlayerPageState extends State<PlayerPage> {
       final prefs = await SharedPreferences.getInstance();
       if (!mounted) return;
       setState(() {
+        _autoSkipAds = prefs.getBool('player_auto_skip_ads') ?? true;
         _danmakuSettings = DanmakuSettings(
           enabled: prefs.getBool('danmaku_enabled') ?? true,
           opacity: prefs.getDouble('danmaku_opacity') ?? 0.85,
@@ -172,6 +184,34 @@ class _PlayerPageState extends State<PlayerPage> {
         );
       });
     } catch (_) {}
+  }
+
+  Future<void> _setAutoSkipAds(bool enabled) async {
+    if (_autoSkipAds == enabled) return;
+    final curMs = _controller?.value.position.inMilliseconds ?? 0;
+    var targetMs = curMs;
+    final clean = _hlsCleanResult;
+    if (clean != null && clean.hadAds) {
+      targetMs = enabled
+          ? HlsAdCleaner.mapRawPositionToCleanMs(
+              curMs,
+              clean.removedAdIntervals,
+            ).cleanMs
+          : HlsAdCleaner.mapCleanPositionToRawMs(
+              curMs,
+              clean.removedAdIntervals,
+            );
+    }
+
+    setState(() => _autoSkipAds = enabled);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('player_auto_skip_ads', enabled);
+    } catch (_) {}
+
+    if (!widget.isLocalFile && clean != null && clean.hadAds) {
+      unawaited(_initPlayer(_currentUrl, seekMs: targetMs));
+    }
   }
 
   Future<void> _updateDanmakuSettings(DanmakuSettings next) async {
@@ -252,6 +292,10 @@ class _PlayerPageState extends State<PlayerPage> {
 
   Future<void> _initPlayer(String url, {int seekMs = 0}) async {
     _bufferDebounceTimer?.cancel();
+    _hlsCleanToken?.cancel();
+    final cleanToken = CancelToken();
+    _hlsCleanToken = cleanToken;
+
     setState(() {
       _loading = true;
       _isBuffering = false;
@@ -259,6 +303,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _autoNextTriggered = false;
       _sliderDragMs = null;
       _seekPreviewPos = null;
+      _hlsCleanResult = null;
     });
 
     final prev = _controller;
@@ -266,10 +311,23 @@ class _PlayerPageState extends State<PlayerPage> {
     await prev?.dispose();
 
     try {
+      var effectiveUrl = url;
+      HlsCleanResult? cleanResult;
+      if (!widget.isLocalFile && HlsAdCleaner.looksLikeHlsUrl(url)) {
+        final prepared = await _hlsAdCleaner.preparePlaybackUrl(
+          url,
+          stripAds: _autoSkipAds,
+          cancelToken: cleanToken,
+        );
+        if (!mounted || cleanToken.isCancelled) return;
+        effectiveUrl = prepared.playbackUrl;
+        cleanResult = prepared.cleanResult;
+      }
+
       final ctrl = widget.isLocalFile
-          ? VideoPlayerController.file(File(url))
+          ? VideoPlayerController.file(File(effectiveUrl))
           : VideoPlayerController.networkUrl(
-              Uri.parse(url),
+              Uri.parse(effectiveUrl),
               httpHeaders: const {
                 'User-Agent':
                     'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
@@ -293,23 +351,30 @@ class _PlayerPageState extends State<PlayerPage> {
       await ctrl.play();
       ctrl.addListener(_onVideoTick);
 
-      if (!mounted) {
+      if (!mounted || cleanToken.isCancelled) {
         await ctrl.dispose();
         return;
       }
       setState(() {
         _controller = ctrl;
+        _hlsCleanResult = cleanResult;
         _loading = false;
       });
+      if (cleanResult != null && cleanResult.hadAds && _autoSkipAds) {
+        _showToastHud(
+          Icons.bolt_rounded,
+          '已过滤 ${cleanResult.removedAdCount} 段广告',
+          ms: 1500,
+        );
+      }
       _scheduleControlsHide();
       _startHistoryTicker();
-      unawaited(
-        _loadDanmaku(
-          durationSeconds: ctrl.value.duration.inSeconds,
-        ),
-      );
+      final pureDurSec = (cleanResult != null && cleanResult.totalCleanedMs > 0)
+          ? cleanResult.totalCleanedMs ~/ 1000
+          : ctrl.value.duration.inSeconds;
+      unawaited(_loadDanmaku(durationSeconds: pureDurSec));
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || cleanToken.isCancelled) return;
       setState(() {
         _loading = false;
         _error = '当前线路无法播放，可切换其他来源';
@@ -739,6 +804,19 @@ class _PlayerPageState extends State<PlayerPage> {
           settings: _danmakuSettings,
           bundle: _danmakuBundle,
           loading: _loadingDanmaku,
+          offsetSeconds: _danmakuOffsetSec,
+          onOffsetChanged: (sec) {
+            setState(() => _danmakuOffsetSec = sec);
+            setSheetState(() {});
+          },
+          autoSkipAds: _autoSkipAds,
+          onAutoSkipAdsChanged: (v) {
+            unawaited(_setAutoSkipAds(v));
+            setSheetState(() {});
+          },
+          hlsCleanResult: _hlsCleanResult,
+          showAdSkipOption:
+              !widget.isLocalFile && HlsAdCleaner.looksLikeHlsUrl(_currentUrl),
           onChanged: (next) {
             unawaited(_updateDanmakuSettings(next));
             setSheetState(() {});
@@ -787,6 +865,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _episodeIdx = index;
       _currentUrl = ep.url;
       _currentEpisodeTitle = ep.title;
+      _danmakuOffsetSec = 0;
     });
     _initPlayer(ep.url);
   }
@@ -795,13 +874,21 @@ class _PlayerPageState extends State<PlayerPage> {
     if (index < 0 || index >= _sources.length) return;
     final nextEps = _sources[index].episodes;
     if (nextEps.isEmpty) return;
-    final currentPosMs = _controller?.value.position.inMilliseconds ?? 0;
+    final rawPosMs = _controller?.value.position.inMilliseconds ?? 0;
+    final clean = _hlsCleanResult;
+    final currentPosMs = (!_autoSkipAds && clean != null && clean.hadAds)
+        ? HlsAdCleaner.mapRawPositionToCleanMs(
+            rawPosMs,
+            clean.removedAdIntervals,
+          ).cleanMs
+        : rawPosMs;
     final targetEpIdx = _episodeIdx.clamp(0, nextEps.length - 1);
     setState(() {
       _sourceIdx = index;
       _episodeIdx = targetEpIdx;
       _currentUrl = nextEps[targetEpIdx].url;
       _currentEpisodeTitle = nextEps[targetEpIdx].title;
+      _danmakuOffsetSec = 0;
     });
     _initPlayer(_currentUrl, seekMs: currentPosMs);
   }
@@ -905,6 +992,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _hudHideTimer?.cancel();
     _bufferDebounceTimer?.cancel();
     _historyTimer?.cancel();
+    _hlsCleanToken?.cancel();
     _danmakuToken?.cancel();
     _epMetaToken?.cancel();
     unawaited(_saveWatchHistory());
@@ -971,16 +1059,40 @@ class _PlayerPageState extends State<PlayerPage> {
                     if (_danmakuBundle != null &&
                         _danmakuBundle!.items.isNotEmpty)
                       Positioned.fill(
-                        child: DanmakuOverlay(
-                          items: _danmakuBundle!.items,
-                          positionMs:
-                              _controller?.value.position.inMilliseconds ?? 0,
-                          isPlaying: (_controller?.value.isPlaying ?? false) &&
-                              !_isBuffering,
-                          playbackSpeed:
-                              _isLongPressBoosting ? _activeBoostSpeed : _speed,
-                          settings: _danmakuSettings,
-                          isFullscreen: _isFullscreen,
+                        child: Builder(
+                          builder: (_) {
+                            final rawPosMs =
+                                _controller?.value.position.inMilliseconds ?? 0;
+                            var basePosMs = rawPosMs;
+                            var inAdWindow = false;
+                            final clean = _hlsCleanResult;
+                            if (!_autoSkipAds &&
+                                clean != null &&
+                                clean.hadAds) {
+                              final mapped =
+                                  HlsAdCleaner.mapRawPositionToCleanMs(
+                                rawPosMs,
+                                clean.removedAdIntervals,
+                              );
+                              basePosMs = mapped.cleanMs;
+                              inAdWindow = mapped.inAdInterval;
+                            }
+                            final shiftedMs =
+                                basePosMs - _danmakuOffsetSec * 1000;
+                            return DanmakuOverlay(
+                              items: _danmakuBundle!.items,
+                              positionMs: shiftedMs < 0 ? 0 : shiftedMs,
+                              allowSpawn: !inAdWindow && shiftedMs >= 0,
+                              isPlaying:
+                                  (_controller?.value.isPlaying ?? false) &&
+                                      !_isBuffering,
+                              playbackSpeed: _isLongPressBoosting
+                                  ? _activeBoostSpeed
+                                  : _speed,
+                              settings: _danmakuSettings,
+                              isFullscreen: _isFullscreen,
+                            );
+                          },
                         ),
                       ),
                     if (_useFallbackDim)
@@ -1093,6 +1205,17 @@ class _PlayerPageState extends State<PlayerPage> {
                                     settings: _danmakuSettings,
                                     bundle: _danmakuBundle,
                                     loading: _loadingDanmaku,
+                                    offsetSeconds: _danmakuOffsetSec,
+                                    onOffsetChanged: (sec) =>
+                                        setState(() => _danmakuOffsetSec = sec),
+                                    autoSkipAds: _autoSkipAds,
+                                    onAutoSkipAdsChanged: (v) =>
+                                        unawaited(_setAutoSkipAds(v)),
+                                    hlsCleanResult: _hlsCleanResult,
+                                    showAdSkipOption: !widget.isLocalFile &&
+                                        HlsAdCleaner.looksLikeHlsUrl(
+                                          _currentUrl,
+                                        ),
                                     onChanged: (next) =>
                                         unawaited(_updateDanmakuSettings(next)),
                                     onRefresh: () => unawaited(

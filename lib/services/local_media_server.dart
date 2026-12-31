@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -13,6 +14,10 @@ class LocalMediaServer {
   HttpServer? _server;
   final Map<String, Directory> _mountedDirs = {};
   final Map<String, File> _mountedFiles = {};
+  final Map<String, String> _virtualPlaylists = {};
+  int _virtualSeq = 0;
+
+  static const int _maxVirtualPlaylists = 24;
 
   bool get isRunning => _server != null;
   int? get port => _server?.port;
@@ -53,6 +58,18 @@ class LocalMediaServer {
     }
   }
 
+  /// 注册一个内存中的纯净 HLS 播放列表，返回本机回环地址供播放器直接流式拉取远端正片切片
+  Future<String> registerVirtualPlaylist(String content) async {
+    await ensureStarted();
+    final id =
+        '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}_${++_virtualSeq}';
+    _virtualPlaylists[id] = content;
+    while (_virtualPlaylists.length > _maxVirtualPlaylists) {
+      _virtualPlaylists.remove(_virtualPlaylists.keys.first);
+    }
+    return 'http://127.0.0.1:${_server!.port}/virtual/$id.m3u8';
+  }
+
   /// 将本地文件（MP4 或目录内的 index.m3u8）暴露为局域网 HTTP URL
   Future<String?> exposeLocalMedia(String localPath) async {
     final file = File(localPath);
@@ -77,6 +94,31 @@ class LocalMediaServer {
     try {
       req.response.headers.set('Access-Control-Allow-Origin', '*');
       final segments = req.uri.pathSegments;
+      if (segments.length == 2 && segments[0] == 'virtual') {
+        final name = segments[1];
+        final id =
+            name.endsWith('.m3u8') ? name.substring(0, name.length - 5) : name;
+        final content = _virtualPlaylists[id];
+        if (content == null) {
+          req.response.statusCode = HttpStatus.notFound;
+          await req.response.close();
+          return;
+        }
+        final bytes = utf8.encode(content);
+        req.response.statusCode = HttpStatus.ok;
+        req.response.headers.set(
+          HttpHeaders.contentTypeHeader,
+          'application/vnd.apple.mpegurl; charset=utf-8',
+        );
+        req.response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+        req.response.headers.contentLength = bytes.length;
+        if (req.method != 'HEAD') {
+          req.response.add(bytes);
+        }
+        await req.response.close();
+        return;
+      }
+
       if (segments.length >= 3 && segments[0] == 'hls') {
         final dir = _mountedDirs[segments[1]];
         if (dir == null) {

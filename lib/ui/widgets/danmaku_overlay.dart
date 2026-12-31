@@ -68,6 +68,7 @@ class DanmakuOverlay extends StatefulWidget {
     required this.playbackSpeed,
     required this.settings,
     this.isFullscreen = false,
+    this.allowSpawn = true,
   });
 
   final List<DanmakuItem> items;
@@ -76,6 +77,7 @@ class DanmakuOverlay extends StatefulWidget {
   final double playbackSpeed;
   final DanmakuSettings settings;
   final bool isFullscreen;
+  final bool allowSpawn;
 
   @override
   State<DanmakuOverlay> createState() => _DanmakuOverlayState();
@@ -125,13 +127,16 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
 
     if (widget.settings.enabled && widget.items.isNotEmpty) {
       final pos = widget.positionMs;
-      if (_lastPositionMs < 0) {
+      if (!widget.allowSpawn) {
+        _cursor = _lowerBound(widget.items, pos);
+        _lastPositionMs = pos;
+      } else if (_lastPositionMs < 0) {
         _cursor = _lowerBound(widget.items, pos);
         _lastPositionMs = pos;
       } else {
         final jump = pos - _lastPositionMs;
         if (jump < -600 || jump > 2200) {
-          // 检测到拖动进度或快进快退，清空旧轨道并二分重定位
+          // 检测到拖动进度、快进快退或手动时间校准，清空旧轨道并二分重定位
           _clearActive();
           _cursor = _lowerBound(widget.items, pos);
           _lastPositionMs = pos;

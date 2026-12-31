@@ -14,6 +14,7 @@ import '../data/models/media_models.dart';
 import '../data/models/video_models.dart';
 import 'community_comment_service.dart';
 import 'danmaku_service.dart';
+import 'hls_ad_cleaner.dart';
 
 class DownloadEnqueueResult {
   const DownloadEnqueueResult({
@@ -887,6 +888,9 @@ class DownloadManager extends ChangeNotifier {
       cancelToken: token,
       options: Options(responseType: ResponseType.plain),
     );
+    if (playlistResp.realUri.hasScheme) {
+      playlistUri = playlistResp.realUri;
+    }
     var parsed = HlsPlaylistParser.parse(playlistResp.data ?? '', playlistUri);
 
     // 若为 Master Playlist，自动选择最高码率子播放列表
@@ -897,7 +901,19 @@ class DownloadManager extends ChangeNotifier {
         cancelToken: token,
         options: Options(responseType: ResponseType.plain),
       );
+      if (playlistResp.realUri.hasScheme) {
+        playlistUri = playlistResp.realUri;
+      }
       parsed = HlsPlaylistParser.parse(playlistResp.data ?? '', playlistUri);
+    }
+
+    // 离线下载前自动剔除插播广告切片，确保离线文件纯净且与本地缓存弹幕时间轴一致
+    final cleaned = HlsAdCleaner.cleanMediaPlaylist(
+      playlistResp.data ?? '',
+      playlistUri,
+    );
+    if (cleaned.hadAds) {
+      parsed = HlsPlaylistParser.parse(cleaned.cleanedM3u8, playlistUri);
     }
 
     if (parsed.segmentUrls.isEmpty) {
