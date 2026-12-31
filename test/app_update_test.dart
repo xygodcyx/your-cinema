@@ -336,6 +336,106 @@ void main() {
       expect(manualRes.error, isNotNull);
       expect(svc.errorMessage, isNotEmpty);
     });
+
+    test('Shorebird 检查已是最新时，即使 GitHub API 限流/失败也不误报检查更新错误', () async {
+      SharedPreferences.setMockInitialValues({});
+      final fake = _FakeShorebirdUpdater(
+        available: true,
+        currentPatch: const Patch(number: 1),
+        nextPatch: const Patch(number: 1),
+        statusToReturn: UpdateStatus.upToDate,
+      );
+
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((req) async {
+          req.response.statusCode = 403;
+          await req.response.close();
+        });
+
+        final svc = AppUpdateService(
+          shorebirdUpdater: fake,
+          apiBaseUrl: 'http://127.0.0.1:${server.port}',
+        );
+        addTearDown(svc.dispose);
+        await svc.init(scheduleStartupCheck: false);
+
+        final res = await svc.checkForUpdates(silent: false);
+        expect(res.error, isNull);
+        expect(res.restartRequired, isFalse);
+        expect(svc.errorMessage, isEmpty);
+      }, _RealHttpOverrides());
+    });
+
+    testWidgets('同时存在热更新补丁与新版本 Release 时，UpdateDialog 优先展示热更新重启而非整包重装', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final fake = _FakeShorebirdUpdater(
+        available: true,
+        currentPatch: const Patch(number: 1),
+        nextPatch: const Patch(number: 2),
+        statusToReturn: UpdateStatus.restartRequired,
+      );
+      late AppUpdateService svc;
+
+      await tester.runAsync(() async {
+        await HttpOverrides.runWithHttpOverrides(() async {
+          final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          server.listen((req) async {
+            req.response
+              ..statusCode = 200
+              ..headers.contentType = ContentType.json
+              ..write(
+                jsonEncode({
+                  'tag_name': 'v99.0.0',
+                  'name': 'Your Cinema v99.0.0',
+                  'body': '- feat: release',
+                  'html_url':
+                      'https://github.com/xygodcyx/your-cinema/releases/tag/v99.0.0',
+                  'published_at': '2026-12-31T08:00:00Z',
+                  'assets': [
+                    {
+                      'name': 'your-cinema-v99.0.0-android-universal.apk',
+                      'browser_download_url':
+                          'http://127.0.0.1:${server.port}/dl/app.apk',
+                      'size': 25000000,
+                    },
+                  ],
+                }),
+              );
+            await req.response.close();
+          });
+
+          svc = AppUpdateService(
+            shorebirdUpdater: fake,
+            apiBaseUrl: 'http://127.0.0.1:${server.port}',
+            platformOverride: 'android',
+          );
+          await svc.init(scheduleStartupCheck: false);
+          await svc.checkForUpdates(silent: false);
+          await server.close(force: true);
+        }, _RealHttpOverrides());
+      });
+      addTearDown(svc.dispose);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: svc,
+          child: const MaterialApp(
+            home: Scaffold(
+              body: UpdateDialog(allowIgnore: false),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('热更新已就绪'), findsOneWidget);
+      expect(find.text('立即重启'), findsOneWidget);
+      expect(find.text('立即更新'), findsNothing);
+    });
   });
 
   group('AppUpdateService GitHub Release 检测与日志展示', () {

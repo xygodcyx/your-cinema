@@ -641,7 +641,7 @@ class _SourcesPageState extends State<SourcesPage>
                     subtitle: Text(
                       updateSvc.downloadingHotPatch
                           ? '正在下载热更新'
-                          : updateSvc.hasHotPatchReady && !updateSvc.hasUpdate
+                          : updateSvc.hasHotPatchReady
                               ? '热更新已就绪，点击重启'
                               : updateSvc.hasUpdate
                                   ? '新版本 ${updateSvc.latestRelease!.tagName}'
@@ -662,8 +662,7 @@ class _SourcesPageState extends State<SourcesPage>
                     onTap: updateSvc.checking
                         ? null
                         : () async {
-                            if (updateSvc.hasHotPatchReady &&
-                                !updateSvc.hasUpdate) {
+                            if (updateSvc.hasHotPatchReady) {
                               await UpdateDialog.show(
                                 context,
                                 allowIgnore: false,

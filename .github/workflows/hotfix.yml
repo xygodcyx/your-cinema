@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: '目标底座版本（如 1.5.0+9，留空自动读取 pubspec.yaml）'
+        description: '目标底座版本（如 1.7.0+10，留空自动读取 pubspec.yaml）'
         required: false
         default: ''
       targets:
@@ -76,11 +76,11 @@ jobs:
           storeFile=upload-keystore.jks
           EOF
           fi
-      - name: Push Android Shorebird Patch
+      - name: Stage Android Shorebird Patch
         env:
           SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         run: |
-          shorebird patch android --release-version="${{ steps.ver.outputs.release_version }}" --track=stable --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }}
+          shorebird patch android --release-version="${{ steps.ver.outputs.release_version }}" --track=staging --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }}
       - name: Clean signing files
         if: always()
         run: rm -f android/app/upload-keystore.jks android/key.properties
@@ -114,11 +114,11 @@ jobs:
       - uses: shorebirdtech/setup-shorebird@v1
         with:
           cache: true
-      - name: Push macOS Shorebird Patch
+      - name: Stage macOS Shorebird Patch
         env:
           SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         run: |
-          shorebird patch macos --release-version="${{ steps.ver.outputs.release_version }}" --track=stable --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }}
+          shorebird patch macos --release-version="${{ steps.ver.outputs.release_version }}" --track=staging --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }}
 
   patch-windows:
     if: github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'windows'
@@ -151,9 +151,54 @@ jobs:
       - uses: shorebirdtech/setup-shorebird@v1
         with:
           cache: true
-      - name: Push Windows Shorebird Patch
+      - name: Stage Windows Shorebird Patch
         shell: pwsh
         env:
           SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         run: |
-          shorebird patch windows --release-version="${{ steps.ver.outputs.release_version }}" --track=stable --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }}
+          shorebird patch windows --release-version="${{ steps.ver.outputs.release_version }}" --track=staging --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }}
+
+  promote-stable:
+    needs: [patch-android, patch-macos, patch-windows]
+    if: >-
+      always() &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled') &&
+      (needs.patch-android.result == 'success' ||
+       needs.patch-macos.result == 'success' ||
+       needs.patch-windows.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shorebirdtech/setup-shorebird@v1
+        with:
+          cache: true
+      - name: Atomically promote staged patches to stable
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          REL_VER="${{ inputs.release_version }}"
+          if [ -z "$REL_VER" ]; then
+            REL_VER="$(grep -E '^version:' pubspec.yaml | head -n 1 | awk '{print $2}')"
+          fi
+          RAW_OUT="$(shorebird patches list --release-version="$REL_VER" --json)"
+          PATCH_NUM="$(printf '%s\n' "$RAW_OUT" | python3 -c '
+          import json, os, sys
+          lines = [l.strip() for l in sys.stdin if l.strip()]
+          json_line = next((l for l in reversed(lines) if l.startswith("{")), "")
+          if not json_line:
+              sys.exit("未解析到 shorebird patches list JSON 输出")
+          payload = json.loads(json_line)
+          patches = payload.get("data", {}).get("patches", [])
+          sha = os.environ.get("TARGET_SHA", "")
+          matched = [p["number"] for p in patches if p.get("link_key") == sha and p.get("channel") == "staging"]
+          if not matched:
+              matched = [p["number"] for p in patches if p.get("channel") == "staging"]
+          if not matched:
+              sys.exit("未找到待发布的 staging 补丁")
+          print(max(matched))
+          ')"
+          echo "[hotfix] 全部平台补丁构建完成，原子发布补丁 #${PATCH_NUM} (${REL_VER}) -> stable"
+          shorebird patches promote --release-version="$REL_VER" --patch-number="$PATCH_NUM" --track=stable

@@ -3,12 +3,24 @@
   [string]$Version = "",
   [switch]$SkipTests,
   [switch]$Publish,
-  [switch]$Patch
+  [switch]$Patch,
+  [switch]$ForceRelease
 )
 
 $ErrorActionPreference = "Stop"
 $RootDir = Split-Path -Parent $PSScriptRoot
 Set-Location $RootDir
+
+if ($Publish -and -not $ForceRelease -and (Test-Path "shorebird.yaml") -and -not ((Get-Content "shorebird.yaml" -Raw) -match "REPLACE_WITH_SHOREBIRD_APP_ID")) {
+  $prevTag = (git describe --tags --abbrev=0 --match "v*" 2>$null)
+  if ($prevTag) {
+    $changed = @(git diff --name-only "$prevTag..HEAD")
+    $hasNative = $changed | Where-Object { $_ -match '^(android/|macos/|windows/|ios/|linux/|shorebird\.yaml$|pubspec\.lock$)' }
+    if ($changed.Count -gt 0 -and -not $hasNative) {
+      throw "自 $prevTag 以来仅改动了 Dart/资源代码，请直接执行 .\scripts\release.ps1 -Patch 走三端热更新（免重装）；如确需发新底座包请加 -ForceRelease"
+    }
+  }
+}
 
 if ($Version -ne "") {
   if ($Version -notmatch '^\d+\.\d+\.\d+(\+\d+)?$') {
@@ -46,7 +58,18 @@ if ($Patch -and $Publish) {
 }
 
 if ($Patch) {
-  if ($Version -ne "") {
+  if ($Publish -and -not $ForceRelease -and (Test-Path "shorebird.yaml") -and -not ((Get-Content "shorebird.yaml" -Raw) -match "REPLACE_WITH_SHOREBIRD_APP_ID")) {
+  $prevTag = (git describe --tags --abbrev=0 --match "v*" 2>$null)
+  if ($prevTag) {
+    $changed = @(git diff --name-only "$prevTag..HEAD")
+    $hasNative = $changed | Where-Object { $_ -match '^(android/|macos/|windows/|ios/|linux/|shorebird\.yaml$|pubspec\.lock$)' }
+    if ($changed.Count -gt 0 -and -not $hasNative) {
+      throw "自 $prevTag 以来仅改动了 Dart/资源代码，请直接执行 .\scripts\release.ps1 -Patch 走三端热更新（免重装）；如确需发新底座包请加 -ForceRelease"
+    }
+  }
+}
+
+if ($Version -ne "") {
     throw "热更新补丁不要传 -Version，直接基于当前底座 $rawVersion 运行 -Patch"
   }
   if (-not (Test-Path "shorebird.yaml") -or ((Get-Content "shorebird.yaml" -Raw) -match "REPLACE_WITH_SHOREBIRD_APP_ID")) {

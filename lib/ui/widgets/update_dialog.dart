@@ -62,7 +62,7 @@ class UpdateDialog extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
 
-    if (svc.hasHotPatchReady && !svc.hasUpdate) {
+    if (svc.hasHotPatchReady) {
       return _buildHotPatchDialog(context, svc, cs, tt);
     }
 

@@ -13,6 +13,7 @@ NEW_VERSION=""
 SKIP_TESTS=false
 PUBLISH_TAG=false
 PUBLISH_PATCH=false
+FORCE_RELEASE=false
 
 usage() {
   cat <<'EOF'
@@ -20,10 +21,11 @@ usage() {
 
 选项:
   --targets <auto|all|android|macos|windows>  指定构建目标（默认 auto：自动构建当前系统支持的目标）
-  --version <X.Y.Z>                         更新 pubspec.yaml 版本号并打包（例如 1.5.0）
+  --version <X.Y.Z>                         更新 pubspec.yaml 版本号并打包（例如 1.8.0）
   --skip-tests                              跳过 flutter analyze / test
   --publish                                 提交版本改动并推送 git tag v<version>，触发 GitHub Actions 三端整包发布
-  --patch                                   推送热更新 tag（patch-*），触发 GitHub Actions 三端 Shorebird 静默热更新
+  --force-release                           即使仅修改了 Dart/资源代码，也强制发布整包底座（配合 --publish）
+  --patch                                   推送热更新 tag（patch-*），触发 GitHub Actions 三端 Shorebird 原子热更新
   -h, --help                                显示帮助
 EOF
 }
@@ -48,6 +50,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --patch)
       PUBLISH_PATCH=true
+      shift
+      ;;
+    --force-release)
+      FORCE_RELEASE=true
       shift
       ;;
     -h|--help)
@@ -130,6 +136,18 @@ if os.path.exists(app_ver_path):
 PY
   echo "[release] 更新 pubspec.yaml 版本号 -> $next_ver"
 }
+
+if [[ "$PUBLISH_TAG" == true && "$FORCE_RELEASE" == false && -f shorebird.yaml ]] && ! grep -q "REPLACE_WITH_SHOREBIRD_APP_ID" shorebird.yaml; then
+  PREV_V_TAG="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+  if [[ -n "$PREV_V_TAG" ]]; then
+    CHANGED_FILES="$(git diff --name-only "${PREV_V_TAG}..HEAD")"
+    if [[ -n "$CHANGED_FILES" ]] && ! printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(android/|macos/|windows/|ios/|linux/|shorebird\.yaml$|pubspec\.lock$)'; then
+      echo "[release] 自 ${PREV_V_TAG} 以来仅改动了 Dart/资源代码，无需发布 GitHub 整包（发整包会让客户端重新下载安装）。" >&2
+      echo "[release] 请直接运行 ./scripts/release.sh --patch 走三端无感热更新；如确需刷新底座包，请追加 --force-release。" >&2
+      exit 1
+    fi
+  fi
+fi
 
 if [[ -n "$NEW_VERSION" ]]; then
   bump_version "$NEW_VERSION"

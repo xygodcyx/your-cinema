@@ -547,6 +547,7 @@ class AppUpdateService extends ChangeNotifier {
     notifyListeners();
 
     var hotPatchReady = _patchRestartRequired;
+    var hotPatchCheckedOk = false;
     String? hotPatchError;
 
     try {
@@ -554,6 +555,8 @@ class AppUpdateService extends ChangeNotifier {
         final hotRes = await checkHotPatch(silent: silent, autoDownload: true);
         hotPatchReady = hotRes.restartRequired;
         hotPatchError = hotRes.error;
+        hotPatchCheckedOk = hotRes.error == null &&
+            hotRes.status != UpdateStatus.unavailable;
       }
 
       try {
@@ -573,6 +576,7 @@ class AppUpdateService extends ChangeNotifier {
               AppReleaseInfo.compareSemVer(release.version, _currentVersion) >
                   0;
           if (newer &&
+              !hotPatchReady &&
               silent &&
               _ignoredVersion != release.version &&
               _promptedVersionThisSession != release.version) {
@@ -581,6 +585,7 @@ class AppUpdateService extends ChangeNotifier {
               _autoPromptController.add(release);
             }
           }
+          if (!silent) _errorMessage = '';
           return (
             hasUpdate: newer,
             restartRequired: hotPatchReady,
@@ -592,14 +597,16 @@ class AppUpdateService extends ChangeNotifier {
           hasUpdate: false,
           restartRequired: hotPatchReady,
           release: null,
-          error: hotPatchReady ? null : hotPatchError,
+          error: (hotPatchReady || hotPatchCheckedOk) ? null : hotPatchError,
         );
       } catch (_) {
-        // 若热更新已就绪，不让 GitHub 偶发网络波动掩盖热更新结果
-        if (hotPatchReady) {
+        // 若 Shorebird 热更新检查本身已成功（含已是最新或补丁已就绪），
+        // 不因 GitHub API 限流/波动向用户抛出误报错误。
+        if (hotPatchReady || hotPatchCheckedOk) {
+          if (!silent) _errorMessage = '';
           return (
             hasUpdate: hasUpdate,
-            restartRequired: true,
+            restartRequired: hotPatchReady,
             release: _latestRelease,
             error: null,
           );
@@ -652,7 +659,12 @@ class AppUpdateService extends ChangeNotifier {
         );
       }
     } on DioException catch (e) {
-      if (e.response?.statusCode != 404) rethrow;
+      final code = e.response?.statusCode;
+      if (code == 403 || code == 429) {
+        final fallback = await _fetchLatestReleaseViaWebRedirect();
+        if (fallback != null) return fallback;
+      }
+      if (code != 404) rethrow;
     }
 
     // 兜底：若尚无正式 latest 标记，回退读取最新一条非草稿 Release
@@ -670,6 +682,38 @@ class AppUpdateService extends ChangeNotifier {
       }
     }
     return null;
+  }
+
+  /// GitHub API 触发匿名限流（403/429）时，通过网页重定向解析最新 tag（无限流）
+  Future<AppReleaseInfo?> _fetchLatestReleaseViaWebRedirect() async {
+    if (_apiBaseUrl != 'https://api.github.com') return null;
+    try {
+      final resp = await _dio.get<dynamic>(
+        'https://github.com/$owner/$repo/releases/latest',
+        options: Options(
+          followRedirects: false,
+          validateStatus: (s) => s != null && s >= 200 && s < 400,
+          headers: const {'User-Agent': 'your-cinema'},
+        ),
+      );
+      final loc = resp.headers.value('location') ?? '';
+      final match = RegExp(r'/releases/tag/([^/?#]+)$').firstMatch(loc.trim());
+      if (match == null) return null;
+      final tagName = Uri.decodeComponent(match.group(1)!).trim();
+      final version = AppReleaseInfo.normalizeVersion(tagName);
+      if (version.isEmpty) return null;
+      return AppReleaseInfo(
+        tagName: tagName,
+        version: version,
+        title: 'Your Cinema $tagName',
+        notes: '',
+        htmlUrl: 'https://github.com/$owner/$repo/releases/tag/$tagName',
+        publishedAt: '',
+        assets: const [],
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> ignoreVersion(String version) async {
