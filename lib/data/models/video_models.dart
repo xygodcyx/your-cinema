@@ -300,6 +300,7 @@ class VideoItem {
     this.tags = '',
     this.summary = '',
     this.primarySourceName = '',
+    this.inLibrary = false,
     required this.updatedAt,
     this.sources = const [],
   });
@@ -321,6 +322,7 @@ class VideoItem {
   final String tags;
   final String summary;
   final String primarySourceName;
+  final bool inLibrary;
   final int updatedAt;
   final List<VideoSourceLine> sources;
 
@@ -358,6 +360,7 @@ class VideoItem {
     String? tags,
     String? summary,
     String? primarySourceName,
+    bool? inLibrary,
     int? updatedAt,
     List<VideoSourceLine>? sources,
   }) {
@@ -379,6 +382,7 @@ class VideoItem {
       tags: tags ?? this.tags,
       summary: summary ?? this.summary,
       primarySourceName: primarySourceName ?? this.primarySourceName,
+      inLibrary: inLibrary ?? this.inLibrary,
       updatedAt: updatedAt ?? this.updatedAt,
       sources: sources ?? this.sources,
     );
@@ -402,6 +406,7 @@ class VideoItem {
         'tags': tags,
         'summary': summary,
         'primary_source_name': primarySourceName,
+        'in_library': inLibrary ? 1 : 0,
         'updated_at': updatedAt,
       };
 
@@ -427,6 +432,7 @@ class VideoItem {
       tags: (map['tags'] as String?) ?? '',
       summary: (map['summary'] as String?) ?? '',
       primarySourceName: (map['primary_source_name'] as String?) ?? '',
+      inLibrary: ((map['in_library'] as int?) ?? 1) == 1,
       updatedAt: (map['updated_at'] as int?) ?? 0,
       sources: sources,
     );

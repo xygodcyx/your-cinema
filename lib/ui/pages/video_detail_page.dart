@@ -135,7 +135,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
         ),
       ]);
       _video = stored.copyWith(sources: merged);
-      _isInLibrary = true;
+      _isInLibrary = stored.inLibrary;
     }
 
     WatchHistoryEntry? hist;
@@ -237,30 +237,11 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   Future<void> _toggleLibrary() async {
     final db = AppDatabase.instance;
     if (_isInLibrary && _video?.id != null) {
-      await db.deleteVideo(_video!.id!);
+      await db.setVideoInLibrary(_video!.id!, false);
       if (!mounted) return;
       setState(() {
         _isInLibrary = false;
-        _video = VideoItem(
-          normalizedKey: _video!.normalizedKey,
-          title: _video!.title,
-          subtitle: _video!.subtitle,
-          coverUrl: _video!.coverUrl,
-          typeName: _video!.typeName,
-          year: _video!.year,
-          releaseDate: _video!.releaseDate,
-          area: _video!.area,
-          director: _video!.director,
-          actors: _video!.actors,
-          remarks: _video!.remarks,
-          score: _video!.score,
-          doubanId: _video!.doubanId,
-          tags: _video!.tags,
-          summary: _video!.summary,
-          primarySourceName: _video!.primarySourceName,
-          updatedAt: _video!.updatedAt,
-          sources: _video!.sources,
-        );
+        _video = _video!.copyWith(inLibrary: false);
       });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('已移出片库')),

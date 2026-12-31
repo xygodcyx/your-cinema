@@ -261,7 +261,7 @@ class MultiSourceSearchEngine {
   /// 手动将影片及其全部来源线路写入本地 SQLite 片库
   Future<VideoItem> saveVideoToLibrary(VideoItem video) async {
     final sortedLines = StreamSpeedTester.sortLinesBySpeed(video.sources);
-    return _db.upsertVideoWithSources(video, sortedLines);
+    return _db.upsertVideoWithSources(video, sortedLines, inLibrary: true);
   }
 
   /// 对搜索命中的多个结果并发测速：
@@ -431,7 +431,7 @@ class MultiSourceSearchEngine {
     );
 
     if (autoSave) {
-      return _db.upsertVideoWithSources(enriched, finalLines);
+      return _db.upsertVideoWithSources(enriched, finalLines, inLibrary: true);
     }
     return enriched;
   }

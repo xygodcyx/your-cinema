@@ -12,7 +12,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
 
   static const _dbName = 'your_cinema.db';
-  static const _dbVersion = 2;
+  static const _dbVersion = 3;
 
   Database? _db;
 
@@ -54,12 +54,14 @@ class AppDatabase {
         tags TEXT NOT NULL DEFAULT '',
         summary TEXT NOT NULL DEFAULT '',
         primary_source_name TEXT NOT NULL DEFAULT '',
+        in_library INTEGER NOT NULL DEFAULT 1,
         updated_at INTEGER NOT NULL
       )
     ''');
     await db.execute('CREATE INDEX idx_videos_title ON videos(title)');
     await db.execute('CREATE INDEX idx_videos_updated ON videos(updated_at DESC)');
     await db.execute('CREATE INDEX idx_videos_douban ON videos(douban_id)');
+    await db.execute('CREATE INDEX idx_videos_in_lib ON videos(in_library, updated_at DESC)');
 
     await db.execute('''
       CREATE TABLE video_sources (
@@ -203,6 +205,10 @@ class AppDatabase {
       await db.execute('ALTER TABLE video_sources ADD COLUMN speed_tested_at INTEGER');
       await _createPlatformTables(db);
     }
+    if (oldVersion < 3) {
+      await db.execute('ALTER TABLE videos ADD COLUMN in_library INTEGER NOT NULL DEFAULT 1');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_videos_in_lib ON videos(in_library, updated_at DESC)');
+    }
   }
 
   Future<void> _createPlatformTables(Database db) async {
@@ -259,12 +265,7 @@ class AppDatabase {
 
   Future<void> ensureDefaultSourcesSeeded() async {
     final db = await database;
-    final count = Sqflite.firstIntValue(
-          await db.rawQuery('SELECT COUNT(*) FROM collect_sources'),
-        ) ??
-        0;
-    if (count > 0) return;
-
+    // 以 api_url 唯一键增量补齐新增内置示例源，不覆盖用户已修改或停用的源
     final batch = db.batch();
     for (final src in PresetSources.defaults()) {
       batch.insert(
@@ -361,8 +362,9 @@ class AppDatabase {
 
   Future<VideoItem> upsertVideoWithSources(
     VideoItem incoming,
-    List<VideoSourceLine> lines,
-  ) async {
+    List<VideoSourceLine> lines, {
+    bool? inLibrary,
+  }) async {
     final db = await database;
     final key = incoming.normalizedKey.isNotEmpty
         ? incoming.normalizedKey
@@ -381,11 +383,18 @@ class AppDatabase {
       if (rows.isEmpty) {
         vid = await txn.insert(
           'videos',
-          incoming.copyWith(normalizedKey: key, updatedAt: now).toMap(),
+          incoming
+              .copyWith(
+                normalizedKey: key,
+                inLibrary: inLibrary ?? incoming.inLibrary,
+                updatedAt: now,
+              )
+              .toMap(),
         );
       } else {
         final existing = VideoItem.fromMap(rows.first);
         vid = existing.id!;
+        final nextInLib = inLibrary ?? (existing.inLibrary || incoming.inLibrary);
         final merged = VideoItem(
           id: vid,
           normalizedKey: key,
@@ -413,6 +422,7 @@ class AppDatabase {
           primarySourceName: incoming.primarySourceName.isNotEmpty
               ? incoming.primarySourceName
               : existing.primarySourceName,
+          inLibrary: nextInLib,
           updatedAt: now,
         );
         await txn.update(
@@ -556,11 +566,56 @@ class AppDatabase {
 
   Future<Set<String>> getLibraryNormalizedKeys() async {
     final db = await database;
+    final rows = await db.query(
+      'videos',
+      columns: ['normalized_key'],
+      where: 'in_library = 1',
+    );
+    return rows
+        .map((r) => (r['normalized_key'] as String?) ?? '')
+        .where((s) => s.isNotEmpty)
+        .toSet();
+  }
+
+  Future<Set<String>> getAllCachedVideoKeys() async {
+    final db = await database;
     final rows = await db.query('videos', columns: ['normalized_key']);
     return rows
         .map((r) => (r['normalized_key'] as String?) ?? '')
         .where((s) => s.isNotEmpty)
         .toSet();
+  }
+
+  Future<List<VideoItem>> getAllLocalVideosWithSources({int limit = 2000}) async {
+    final db = await database;
+    final rows = await db.query(
+      'videos',
+      orderBy: 'updated_at DESC',
+      limit: limit,
+    );
+    return _attachSources(db, rows);
+  }
+
+  Future<List<ChartEntry>> getAllChartEntries() async {
+    final db = await database;
+    final rows = await db.query(
+      'chart_items',
+      orderBy: 'rank ASC',
+    );
+    return rows.map(ChartEntry.fromMap).toList();
+  }
+
+  Future<void> setVideoInLibrary(int videoId, bool inLibrary) async {
+    final db = await database;
+    await db.update(
+      'videos',
+      {
+        'in_library': inLibrary ? 1 : 0,
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+      },
+      where: 'id = ?',
+      whereArgs: [videoId],
+    );
   }
 
   Future<void> updateVideoSourcesSpeed(
@@ -792,7 +847,7 @@ class AppDatabase {
     final db = await database;
     if (sourceName != null && sourceName.isNotEmpty) {
       final args = <Object?>[sourceName];
-      var where = 'vs.source_name = ?';
+      var where = 'v.in_library = 1 AND vs.source_name = ?';
       if (query != null && query.trim().isNotEmpty) {
         final ptn = '%${query.trim()}%';
         where += ' AND (v.title LIKE ? OR v.actors LIKE ? OR v.director LIKE ?)';
@@ -810,11 +865,31 @@ class AppDatabase {
     }
 
     if (query != null && query.trim().isNotEmpty) {
-      return searchLocalVideos(query, limit: limit);
+      final trimmed = query.trim();
+      final norm = TextNormalizer.normalize(trimmed);
+      final pattern = '%$trimmed%';
+      final normPattern = '%$norm%';
+      final rows = await db.query(
+        'videos',
+        where:
+            'in_library = 1 AND (title LIKE ? OR subtitle LIKE ? OR normalized_key LIKE ? OR director LIKE ? OR actors LIKE ? OR tags LIKE ?)',
+        whereArgs: [
+          pattern,
+          pattern,
+          normPattern,
+          pattern,
+          pattern,
+          pattern,
+        ],
+        orderBy: 'updated_at DESC',
+        limit: limit,
+      );
+      return _attachSources(db, rows);
     }
 
     final rows = await db.query(
       'videos',
+      where: 'in_library = 1',
       orderBy: 'updated_at DESC',
       limit: limit,
       offset: offset,

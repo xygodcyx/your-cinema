@@ -102,32 +102,62 @@ class CollectSource {
   }
 }
 
-/// 社区常见 MacCMS v10 兼容示例源（用户可随时编辑、删除或导入自定义源）
+/// 16 个经实测可访问的公开示例源（用户可随时编辑、停用、删除或导入自定义源）
 class PresetSources {
   static List<CollectSource> defaults() {
     final now = DateTime.now().millisecondsSinceEpoch;
     return [
       CollectSource(
-        name: '360 资源',
-        apiUrl: 'https://360zy.com/api.php/provide/vod/',
+        name: '暴风资源',
+        apiUrl: 'https://bfzyapi.com/api.php/provide/vod/',
         priority: 10,
         createdAt: now,
       ),
       CollectSource(
-        name: '金鹰资源',
-        apiUrl: 'https://jyzyapi.com/api.php/provide/vod/',
+        name: '速播资源',
+        apiUrl: 'https://subocaiji.com/api.php/provide/vod/',
+        priority: 10,
+        createdAt: now,
+      ),
+      CollectSource(
+        name: '极速资源',
+        apiUrl: 'https://jszyapi.com/api.php/provide/vod/',
+        priority: 10,
+        createdAt: now,
+      ),
+      CollectSource(
+        name: '如意资源',
+        apiUrl: 'https://cj.rycjapi.com/api.php/provide/vod/',
         priority: 9,
         createdAt: now,
       ),
       CollectSource(
-        name: '光速资源',
-        apiUrl: 'https://api.guangsuapi.com/api.php/provide/vod/',
+        name: '最大资源',
+        apiUrl: 'https://api.zuidapi.com/api.php/provide/vod/',
         priority: 9,
         createdAt: now,
       ),
       CollectSource(
-        name: '红牛资源',
-        apiUrl: 'https://www.hongniuzy2.com/api.php/provide/vod/from/hnm3u8/',
+        name: '量子资源',
+        apiUrl: 'https://cj.lziapi.com/api.php/provide/vod/',
+        priority: 9,
+        createdAt: now,
+      ),
+      CollectSource(
+        name: '非凡资源',
+        apiUrl: 'https://cj.ffzyapi.com/api.php/provide/vod/',
+        priority: 9,
+        createdAt: now,
+      ),
+      CollectSource(
+        name: '爱坤资源',
+        apiUrl: 'https://ikunzyapi.com/api.php/provide/vod/',
+        priority: 8,
+        createdAt: now,
+      ),
+      CollectSource(
+        name: '虎牙资源',
+        apiUrl: 'https://www.huyaapi.com/api.php/provide/vod/',
         priority: 8,
         createdAt: now,
       ),
@@ -138,9 +168,39 @@ class PresetSources {
         createdAt: now,
       ),
       CollectSource(
+        name: '金鹰资源',
+        apiUrl: 'https://jyzyapi.com/api.php/provide/vod/',
+        priority: 8,
+        createdAt: now,
+      ),
+      CollectSource(
+        name: '光速资源',
+        apiUrl: 'https://api.guangsuapi.com/api.php/provide/vod/',
+        priority: 8,
+        createdAt: now,
+      ),
+      CollectSource(
+        name: '红牛资源',
+        apiUrl: 'https://www.hongniuzy2.com/api.php/provide/vod/from/hnm3u8/',
+        priority: 7,
+        createdAt: now,
+      ),
+      CollectSource(
+        name: '百度资源',
+        apiUrl: 'https://api.apibdzy.com/api.php/provide/vod/',
+        priority: 7,
+        createdAt: now,
+      ),
+      CollectSource(
         name: '魔都动漫',
         apiUrl: 'https://www.mdzyapi.com/api.php/provide/vod/',
         priority: 7,
+        createdAt: now,
+      ),
+      CollectSource(
+        name: '360 资源',
+        apiUrl: 'https://360zy.com/api.php/provide/vod/',
+        priority: 6,
         createdAt: now,
       ),
     ];
