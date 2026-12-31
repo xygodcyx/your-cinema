@@ -15,9 +15,9 @@ if ($Publish -and -not $ForceRelease -and (Test-Path "shorebird.yaml") -and -not
   $prevTag = (git describe --tags --abbrev=0 --match "v*" 2>$null)
   if ($prevTag) {
     $changed = @(git diff --name-only "$prevTag..HEAD")
-    $hasNative = $changed | Where-Object { $_ -match '^(android/|macos/|windows/|ios/|linux/|shorebird\.yaml$|pubspec\.lock$)' }
+    $hasNative = $changed | Where-Object { $_ -match '^(android/|macos/|windows/|ios/|linux/|assets/|shorebird\.yaml$|pubspec\.lock$)' }
     if ($changed.Count -gt 0 -and -not $hasNative) {
-      throw "自 $prevTag 以来仅改动了 Dart/资源代码，请直接执行 .\scripts\release.ps1 -Patch 走三端热更新（免重装）；如确需发新底座包请加 -ForceRelease"
+      throw "自 $prevTag 以来仅改动了 Dart 代码，请直接执行 .\scripts\release.ps1 -Patch 走三端热更新（免重装）；如确需发新底座包请加 -ForceRelease"
     }
   }
 }
@@ -62,9 +62,9 @@ if ($Patch) {
   $prevTag = (git describe --tags --abbrev=0 --match "v*" 2>$null)
   if ($prevTag) {
     $changed = @(git diff --name-only "$prevTag..HEAD")
-    $hasNative = $changed | Where-Object { $_ -match '^(android/|macos/|windows/|ios/|linux/|shorebird\.yaml$|pubspec\.lock$)' }
+    $hasNative = $changed | Where-Object { $_ -match '^(android/|macos/|windows/|ios/|linux/|assets/|shorebird\.yaml$|pubspec\.lock$)' }
     if ($changed.Count -gt 0 -and -not $hasNative) {
-      throw "自 $prevTag 以来仅改动了 Dart/资源代码，请直接执行 .\scripts\release.ps1 -Patch 走三端热更新（免重装）；如确需发新底座包请加 -ForceRelease"
+      throw "自 $prevTag 以来仅改动了 Dart 代码，请直接执行 .\scripts\release.ps1 -Patch 走三端热更新（免重装）；如确需发新底座包请加 -ForceRelease"
     }
   }
 }

@@ -41,6 +41,7 @@
 - **Release 产物与日志**：`publish-release` 使用 `fetch-depth: 0` 调用 `scripts/generate_release_notes.sh` 生成两次 Release 间的完整 commit 日志作为 GitHub Release body，并附带 `SHA256SUMS.txt` 供端内更新器校验完整性。
 
 ### 三端热更新补丁（`.github/workflows/hotfix.yml`）
-- **日常改动 Dart 代码（`lib/`）、UI、片源逻辑或 `assets/` 资源时默认走此通道**，不要升 `pubspec.yaml` 版本号，也不要运行 `--publish`。
-- 触发方式：提交代码后执行 `./scripts/release.sh --patch`（或 `.\scripts\release.ps1 -Patch`），推送 `patch-*` tag 触发三端 `shorebird patch --track=stable`，为当前底座版本静默下发增量补丁。
+- **日常改动 Dart 代码（`lib/`）、UI 或片源逻辑时默认走此通道**，不要升 `pubspec.yaml` 版本号，也不要运行 `--publish`。
+- 触发方式：提交代码后执行 `./scripts/release.sh --patch`（或 `.\scripts\release.ps1 -Patch`），推送 `patch-*` tag 触发三端 `shorebird patch --track=staging --allow-asset-diffs`，校验通过后由 `promote-stable` 原子发布到 `stable`，为当前底座版本静默下发增量补丁。
+- 注意：Shorebird 补丁无法包含 `assets/` 资源变更，工作流虽使用 `--allow-asset-diffs` 允许携带 Dart 代码继续发布（例如图标字体子集变化），但资源本身不会随补丁生效；若需要下发新的资源/字体/图标，请发布新的底座版本（`assets/` 变更会被视为需要发整包）。
 - 注意：`--publish` 与 `--patch` 二选一，绝不要在刚推完 `vX.Y.Z` 底座包时连着推 `--patch`（底座包尚未构建完成且本身已包含最新代码）。

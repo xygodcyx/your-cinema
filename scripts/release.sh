@@ -141,8 +141,8 @@ if [[ "$PUBLISH_TAG" == true && "$FORCE_RELEASE" == false && -f shorebird.yaml ]
   PREV_V_TAG="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
   if [[ -n "$PREV_V_TAG" ]]; then
     CHANGED_FILES="$(git diff --name-only "${PREV_V_TAG}..HEAD")"
-    if [[ -n "$CHANGED_FILES" ]] && ! printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(android/|macos/|windows/|ios/|linux/|shorebird\.yaml$|pubspec\.lock$)'; then
-      echo "[release] 自 ${PREV_V_TAG} 以来仅改动了 Dart/资源代码，无需发布 GitHub 整包（发整包会让客户端重新下载安装）。" >&2
+    if [[ -n "$CHANGED_FILES" ]] && ! printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(android/|macos/|windows/|ios/|linux/|assets/|shorebird\.yaml$|pubspec\.lock$)'; then
+      echo "[release] 自 ${PREV_V_TAG} 以来仅改动了 Dart 代码，无需发布 GitHub 整包（发整包会让客户端重新下载安装）。" >&2
       echo "[release] 请直接运行 ./scripts/release.sh --patch 走三端无感热更新；如确需刷新底座包，请追加 --force-release。" >&2
       exit 1
     fi

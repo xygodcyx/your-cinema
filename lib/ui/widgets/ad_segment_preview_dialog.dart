@@ -338,7 +338,7 @@ class _AdSegmentPreviewDialogState extends State<AdSegmentPreviewDialog> {
                             isPlaying
                                 ? Icons.pause_rounded
                                 : (isEnded
-                                    ? Icons.replay_rounded
+                                    ? Icons.refresh_rounded
                                     : Icons.play_arrow_rounded),
                             size: 20,
                             color: cs.onSurface,
@@ -410,7 +410,7 @@ class _AdSegmentPreviewDialogState extends State<AdSegmentPreviewDialog> {
                         Expanded(
                           child: _MarkOptionButton(
                             label: '过滤广告',
-                            icon: Icons.block_rounded,
+                            icon: Icons.close_rounded,
                             selected: _isAd,
                             busy: _saving,
                             onTap: () => unawaited(_selectMark(true)),
@@ -420,7 +420,7 @@ class _AdSegmentPreviewDialogState extends State<AdSegmentPreviewDialog> {
                         Expanded(
                           child: _MarkOptionButton(
                             label: '恢复正片',
-                            icon: Icons.restore_rounded,
+                            icon: Icons.refresh_rounded,
                             selected: !_isAd,
                             busy: _saving,
                             onTap: () => unawaited(_selectMark(false)),
@@ -502,7 +502,7 @@ class _AdSegmentPreviewDialogState extends State<AdSegmentPreviewDialog> {
                 shape: BoxShape.circle,
               ),
               child: Icon(
-                isEnded ? Icons.replay_rounded : Icons.play_arrow_rounded,
+                isEnded ? Icons.refresh_rounded : Icons.play_arrow_rounded,
                 color: Colors.white,
                 size: 26,
               ),

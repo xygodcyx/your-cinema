@@ -80,7 +80,7 @@ jobs:
         env:
           SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         run: |
-          shorebird patch android --release-version="${{ steps.ver.outputs.release_version }}" --track=staging --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }}
+          shorebird patch android --release-version="${{ steps.ver.outputs.release_version }}" --track=staging --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }} --allow-asset-diffs
       - name: Clean signing files
         if: always()
         run: rm -f android/app/upload-keystore.jks android/key.properties
@@ -118,7 +118,7 @@ jobs:
         env:
           SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         run: |
-          shorebird patch macos --release-version="${{ steps.ver.outputs.release_version }}" --track=staging --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }}
+          shorebird patch macos --release-version="${{ steps.ver.outputs.release_version }}" --track=staging --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }} --allow-asset-diffs
 
   patch-windows:
     if: github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'windows'
@@ -156,7 +156,7 @@ jobs:
         env:
           SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         run: |
-          shorebird patch windows --release-version="${{ steps.ver.outputs.release_version }}" --track=staging --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }}
+          shorebird patch windows --release-version="${{ steps.ver.outputs.release_version }}" --track=staging --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }} --allow-asset-diffs
 
   promote-stable:
     needs: [patch-android, patch-macos, patch-windows]

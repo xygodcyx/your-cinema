@@ -36,7 +36,8 @@ flutter test
 # 发布整包底座版本（推送 vX.Y.Z 触发 GitHub Actions 三端打包；配置 SHOREBIRD_TOKEN 后自动内置热更新引擎）
 ./scripts/release.sh --version 1.5.0 --publish
 
-# 日常改动 Dart / UI / 资源后，直接推送三端 Shorebird 增量热更新补丁（免重装，重启生效）
+# 日常改动 Dart / UI 逻辑后，直接推送三端 Shorebird 增量热更新补丁（免重装，重启生效）
+# 注意：Shorebird 补丁不包含 assets/ 资源变更，改动资源或图标时请发新的底座版本
 ./scripts/release.sh --patch
 ```
 

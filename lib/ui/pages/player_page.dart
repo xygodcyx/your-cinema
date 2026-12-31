@@ -422,7 +422,7 @@ class _PlayerPageState extends State<PlayerPage> {
       onPanelRefresh?.call();
       if (mounted) {
         _showToastHud(
-          lastMarkedIsAd ? Icons.block_rounded : Icons.restore_rounded,
+          lastMarkedIsAd ? Icons.close_rounded : Icons.refresh_rounded,
           lastMarkedIsAd ? '已标记为广告并保存' : '已恢复为正片并保存',
           ms: 1500,
         );
