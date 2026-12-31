@@ -999,7 +999,7 @@ class DownloadManager extends ChangeNotifier {
       }
     }
 
-    // 3. 6 线程并发下载所有切片（已存在的切片直接跳过实现断点续传）
+    // 3. 预扫本地已缓存切片统计断点起点，避免续传首帧进度先掉回 0%
     final total = parsed.segmentUrls.length;
     final segmentFileMap = <String, String>{};
     for (var i = 0; i < total; i++) {
@@ -1007,47 +1007,65 @@ class DownloadManager extends ChangeNotifier {
       segmentFileMap[parsed.segmentUrls[i]] = segName;
     }
 
-    var nextIdx = 0;
-    var completed = 0;
-    var totalBytes = 0;
-    var lastReportMs = 0;
+    final scan = await scanExistingHlsSegments(
+      targetDir: targetDir,
+      segmentUrls: parsed.segmentUrls,
+      segmentFileMap: segmentFileMap,
+    );
+    var completed = scan.completedCount;
+    var totalBytes = scan.existingBytes;
+    final pendingIndices = scan.pendingIndices;
+
+    var lastReportMs = DateTime.now().millisecondsSinceEpoch;
+    if (completed > 0 && !token.isCancelled) {
+      final latest = _tasks[task.taskKey] ?? task;
+      await _updateTask(
+        latest.copyWith(
+          completedSegments: completed,
+          totalSegments: total,
+          downloadedBytes: totalBytes,
+          progress: (completed / total).clamp(0.0, 0.99),
+          updatedAt: lastReportMs,
+        ),
+        persist: false,
+      );
+    }
+
+    // 4. 6 线程并发仅下载缺失切片
+    var nextPendingPos = 0;
 
     Future<void> worker() async {
       while (!token.isCancelled) {
-        final idx = nextIdx++;
-        if (idx >= total) break;
+        final pos = nextPendingPos++;
+        if (pos >= pendingIndices.length) break;
+        final idx = pendingIndices[pos];
         final segUrl = parsed.segmentUrls[idx];
         final segName = segmentFileMap[segUrl]!;
         final segFile = File(p.join(targetDir.path, segName));
 
-        if (await segFile.exists() && await segFile.length() > 0) {
-          totalBytes += await segFile.length();
-          completed++;
-        } else {
-          var ok = false;
-          for (var attempt = 0; attempt < 3 && !token.isCancelled; attempt++) {
-            try {
-              final r = await _dio.get<List<int>>(
-                segUrl,
-                cancelToken: token,
-                options: Options(responseType: ResponseType.bytes),
-              );
-              final bytes = r.data ?? const <int>[];
-              if (bytes.isNotEmpty) {
-                await segFile.writeAsBytes(bytes);
-                totalBytes += bytes.length;
-                ok = true;
-                break;
-              }
-            } catch (_) {
-              if (attempt == 2) rethrow;
-              await Future<void>.delayed(
-                Duration(milliseconds: 350 * (attempt + 1)),
-              );
+        var ok = false;
+        for (var attempt = 0; attempt < 3 && !token.isCancelled; attempt++) {
+          try {
+            final r = await _dio.get<List<int>>(
+              segUrl,
+              cancelToken: token,
+              options: Options(responseType: ResponseType.bytes),
+            );
+            final bytes = r.data ?? const <int>[];
+            if (bytes.isNotEmpty) {
+              await segFile.writeAsBytes(bytes);
+              totalBytes += bytes.length;
+              ok = true;
+              break;
             }
+          } catch (_) {
+            if (attempt == 2) rethrow;
+            await Future<void>.delayed(
+              Duration(milliseconds: 350 * (attempt + 1)),
+            );
           }
-          if (ok) completed++;
         }
+        if (ok) completed++;
 
         final now = DateTime.now().millisecondsSinceEpoch;
         if (now - lastReportMs >= 400 || completed == total) {
@@ -1079,6 +1097,43 @@ class DownloadManager extends ChangeNotifier {
       localMapFilename: localMapName,
     );
     await File(task.localPath).writeAsString(localM3u8);
+  }
+
+  /// 预扫目录中已存在的有效切片，返回已完成数量、字节数与待下载下标
+  static Future<({
+    int completedCount,
+    int existingBytes,
+    List<int> pendingIndices,
+  })> scanExistingHlsSegments({
+    required Directory targetDir,
+    required List<String> segmentUrls,
+    required Map<String, String> segmentFileMap,
+  }) async {
+    var completed = 0;
+    var existingBytes = 0;
+    final pending = <int>[];
+    for (var i = 0; i < segmentUrls.length; i++) {
+      final segName = segmentFileMap[segmentUrls[i]];
+      if (segName == null) {
+        pending.add(i);
+        continue;
+      }
+      final segFile = File(p.join(targetDir.path, segName));
+      if (await segFile.exists()) {
+        final len = await segFile.length();
+        if (len > 0) {
+          existingBytes += len;
+          completed++;
+          continue;
+        }
+      }
+      pending.add(i);
+    }
+    return (
+      completedCount: completed,
+      existingBytes: existingBytes,
+      pendingIndices: pending,
+    );
   }
 
   static String formatBytes(int bytes) {

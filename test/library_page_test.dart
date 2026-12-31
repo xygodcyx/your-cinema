@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:your_cinema/services/download_manager.dart';
 import 'package:your_cinema/ui/pages/library_page.dart';
 
@@ -73,6 +76,38 @@ void main() {
         ),
         '已加入下载 哈利·波特与魔法石 (4 集)',
       );
+    });
+
+    test('断点续传预扫已缓存切片，准确保留进度且仅调度缺失分片', () async {
+      final tempDir = await Directory.systemTemp.createTemp('yc_hls_resume_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final urls = [for (var i = 0; i < 10; i++) 'https://cdn.example/$i.ts'];
+      final fileMap = {
+        for (var i = 0; i < 10; i++)
+          urls[i]: 'seg_${i.toString().padLeft(5, '0')}.ts',
+      };
+      // 模拟已下载前 5 片，第 5 片为空文件（应重新下载）
+      for (var i = 0; i < 5; i++) {
+        await File(p.join(tempDir.path, fileMap[urls[i]]!))
+            .writeAsBytes([1, 2, 3, 4]);
+      }
+      await File(p.join(tempDir.path, fileMap[urls[5]]!)).writeAsBytes([]);
+
+      final scan = await DownloadManager.scanExistingHlsSegments(
+        targetDir: tempDir,
+        segmentUrls: urls,
+        segmentFileMap: fileMap,
+      );
+
+      expect(scan.completedCount, 5);
+      expect(scan.existingBytes, 20);
+      expect(scan.pendingIndices, [5, 6, 7, 8, 9]);
+      expect(scan.completedCount / urls.length, closeTo(0.5, 0.001));
     });
   });
 }

@@ -1554,7 +1554,7 @@ class _LibraryPageState extends State<LibraryPage> {
                               ),
                             ),
                             if (isMulti)
-                              TextButton.icon(
+                              TextButton(
                                 style: TextButton.styleFrom(
                                   visualDensity: VisualDensity.compact,
                                   padding: const EdgeInsets.symmetric(
@@ -1572,13 +1572,19 @@ class _LibraryPageState extends State<LibraryPage> {
                                     }
                                   });
                                 },
-                                icon: Icon(
-                                  expanded
-                                      ? Icons.expand_less_rounded
-                                      : Icons.expand_more_rounded,
-                                  size: 18,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(expanded ? '收起' : '选集'),
+                                    const SizedBox(width: 2),
+                                    Icon(
+                                      expanded
+                                          ? Icons.expand_less_rounded
+                                          : Icons.expand_more_rounded,
+                                      size: 17,
+                                    ),
+                                  ],
                                 ),
-                                label: Text(expanded ? '收起' : '选集'),
                               ),
                             IconButton(
                               tooltip: isMulti ? '删除全部' : '删除',
