@@ -8,6 +8,7 @@ import 'core/theme/theme_controller.dart';
 import 'core/ui/responsive.dart';
 import 'data/db/app_database.dart';
 import 'services/app_update_service.dart';
+import 'services/celebrity_service.dart';
 import 'services/community_comment_service.dart';
 import 'services/crawler_service.dart';
 import 'services/danmaku_service.dart';
@@ -45,6 +46,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
   late final SeriesAutoDownloadService _seriesAutoDownloadService;
   late final PlatformSyncService _platformSyncService;
   late final CommunityCommentService _commentService;
+  late final CelebrityService _celebrityService;
   late final DanmakuService _danmakuService;
   late final AppUpdateService _updateService;
   StreamSubscription<SeriesUpdateNotice>? _noticeSub;
@@ -61,6 +63,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
     _crawlerService = SourceCrawlerService();
     _castService = DlnaCastService();
     _commentService = CommunityCommentService();
+    _celebrityService = CelebrityService();
     _danmakuService = DanmakuService();
     _downloadManager = DownloadManager(
       danmakuService: _danmakuService,
@@ -163,6 +166,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
         Provider.value(value: _chartService),
         Provider.value(value: _searchEngine),
         Provider.value(value: _commentService),
+        Provider.value(value: _celebrityService),
         Provider.value(value: _danmakuService),
         ChangeNotifierProvider.value(value: _crawlerService),
         ChangeNotifierProvider.value(value: _castService),

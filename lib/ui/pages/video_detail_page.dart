@@ -6,9 +6,11 @@ import 'package:provider/provider.dart';
 
 import '../../core/ui/responsive.dart';
 import '../../data/db/app_database.dart';
+import '../../data/models/celebrity_models.dart';
 import '../../data/models/chart_models.dart';
 import '../../data/models/media_models.dart';
 import '../../data/models/video_models.dart';
+import '../../services/celebrity_service.dart';
 import '../../services/community_comment_service.dart';
 import '../../services/download_manager.dart';
 import '../../services/search_engine.dart';
@@ -17,6 +19,7 @@ import '../../services/stream_speed_tester.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/cast_sheet.dart';
 import '../widgets/community_reviews_section.dart';
+import '../widgets/credits_section.dart';
 import '../widgets/episode_picker_section.dart';
 import '../widgets/loading_progress_bar.dart';
 import '../widgets/poster_image.dart';
@@ -67,6 +70,9 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   int _speedTotal = 0;
   bool _synopsisLoading = false;
   bool _epMetaLoading = false;
+  List<CelebrityCredit> _castCredits = const [];
+  bool _loadingCast = false;
+  CancelToken? _castToken;
   int _selectedSourceIdx = 0;
   String? _userSelectedSourceKey;
   bool _episodeSortDescending = false;
@@ -162,10 +168,41 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     _video = widget.fetchFreshSources
         ? widget.initialVideo?.copyWith(sources: const [])
         : widget.initialVideo;
-    // 本地信息、片源匹配、简介、分集标题与评论区并行加载，互不阻塞
+    // 本地信息、片源匹配、简介、分集标题、演员表与评论区并行加载，互不阻塞
     _loadSynopsisIfMissing();
     _loadEpisodeTitlesIfMulti();
+    _loadCastCredits();
     _hydrate();
+  }
+
+  Future<void> _loadCastCredits() async {
+    if (_loadingCast) return;
+    final svc = context.read<CelebrityService?>();
+    if (svc == null) return;
+    final doubanId = _video?.doubanId.isNotEmpty == true
+        ? _video!.doubanId.trim()
+        : (widget.chartEntry?.doubanId.trim() ?? '');
+    _loadingCast = true;
+    if (mounted) setState(() {});
+    _castToken?.cancel();
+    final token = CancelToken();
+    _castToken = token;
+    try {
+      final credits = await svc.fetchVideoCredits(
+        doubanId: doubanId,
+        title: _title,
+        cancelToken: token,
+      );
+      if (!mounted || token.isCancelled) return;
+      if (credits.isNotEmpty) {
+        setState(() => _castCredits = credits);
+      }
+    } catch (_) {
+    } finally {
+      if (mounted && identical(_castToken, token)) {
+        setState(() => _loadingCast = false);
+      }
+    }
   }
 
   Future<void> _hydrate() async {
@@ -385,6 +422,9 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       _resolveTotal = 0;
     });
     _loadSynopsisIfMissing();
+    if (_castCredits.isEmpty && !_loadingCast) {
+      _loadCastCredits();
+    }
   }
 
   Future<void> _runSpeedTest() async {
@@ -732,6 +772,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     _speedToken?.cancel();
     _epMetaToken?.cancel();
     _synopsisToken?.cancel();
+    _castToken?.cancel();
     super.dispose();
   }
 
@@ -757,6 +798,12 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
         !_hydrating && !_resolvingSources && _sources.isEmpty;
     // 所有影片均提供追片下载开关，避免漏掉后续补档、新集或新资源
     final showAutoDownloadBar = _sources.isNotEmpty;
+    final fallbackCast = CelebrityCredit.fallbackFromMetadata(
+      director: _director,
+      actors: _actors,
+    );
+    final displayCast =
+        _castCredits.isNotEmpty ? _castCredits : fallbackCast;
 
     return SwipeBackWrapper(
       child: Scaffold(
@@ -881,6 +928,13 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
               ),
             ],
           ),
+          if (displayCast.isNotEmpty || _loadingCast) ...[
+            const SizedBox(height: 16),
+            CreditsSection(
+              credits: displayCast,
+              loading: _loadingCast,
+            ),
+          ],
           if ((_hydrating || _resolvingSources) && _sources.isEmpty) ...[
             const SizedBox(height: 12),
             LoadingProgressBar(

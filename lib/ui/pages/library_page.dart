@@ -23,6 +23,7 @@ import '../widgets/swipe_navigation.dart';
 import '../widgets/tactile_widgets.dart';
 import '../widgets/video_meta_card.dart';
 import 'home_shell.dart';
+import 'people_page.dart';
 import 'player_page.dart';
 import 'video_detail_page.dart';
 
@@ -806,6 +807,21 @@ class _LibraryPageState extends State<LibraryPage>
         toolbarHeight: 48,
         title: const Text('片库'),
         actions: [
+          TextButton.icon(
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            onPressed: () {
+              Navigator.of(context).push(
+                SmoothPageRoute<void>(
+                  builder: (_) => const PeoplePage(),
+                ),
+              );
+            },
+            icon: const Icon(Icons.movie_outlined, size: 18),
+            label: const Text('影人'),
+          ),
           if (widget.onJumpSearch != null)
             IconButton(
               tooltip: '全站搜索',
