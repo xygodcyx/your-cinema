@@ -212,6 +212,7 @@ class _LibraryPageState extends State<LibraryPage>
 
   void _selectSection(LibrarySection section) {
     if (_activeSection == section) return;
+    _registeredCoord?.resetActiveDrag();
     final prev = _activeSection;
     setState(() => _activeSection = section);
     if (_pageController.hasClients) {

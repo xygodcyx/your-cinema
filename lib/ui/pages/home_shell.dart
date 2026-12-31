@@ -51,6 +51,7 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _selectShellTab(int idx) {
+    _swipeCoordinator.resetActiveDrag();
     _swipeCoordinator.clearPendingEdgeEntry(idx);
     if (_index != idx) {
       setState(() => _index = idx);
@@ -63,6 +64,7 @@ class _HomeShellState extends State<HomeShell> {
   void _onNavSignal() {
     final sig = HomeShell.navSignal.value;
     if (sig == null || !mounted) return;
+    _swipeCoordinator.resetActiveDrag();
     _swipeCoordinator.clearPendingEdgeEntry(sig.tab);
     setState(() {
       _index = sig.tab;

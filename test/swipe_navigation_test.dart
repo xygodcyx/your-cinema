@@ -267,6 +267,7 @@ class _MockInnerTabPageState extends State<_MockInnerTabPage>
                 ),
               ),
               HorizontalSwipeExclusion(
+                allowEdgePageSwitch: true,
                 child: SizedBox(
                   height: 160,
                   child: ListView.builder(
@@ -435,7 +436,7 @@ void main() {
       expect(find.text('当前:片库-下载'), findsOneWidget);
     });
 
-    testWidgets('在横向列表区域滑动（含左右边界与短列表）绝不触发切 Tab，非横向区域滑动正常切换', (
+    testWidgets('切页返回列表失焦后滑横向列表及触控板双指仍不冲突；滑到最右/最左再滑可顺势切页', (
       tester,
     ) async {
       await tester.binding.setSurfaceSize(const Size(400, 800));
@@ -449,12 +450,20 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      // 先切到「片库」再切回「发现-榜单」，模拟页面切换导致横向列表失焦
+      await tester.tap(find.text('导航片库'));
+      await tester.pumpAndSettle();
+      expect(find.text('当前:片库-已存'), findsOneWidget);
+
+      await tester.tap(find.text('导航发现'));
+      await tester.pumpAndSettle();
+      expect(find.text('当前:发现-榜单'), findsOneWidget);
+
       final rail = find.byKey(const ValueKey('test_rail'));
       final shortRail = find.byKey(const ValueKey('short_rail'));
       final nonHorizontal = find.byKey(const ValueKey('non_horizontal_area'));
-      expect(find.text('当前:发现-榜单'), findsOneWidget);
 
-      // 1. 在可滚海报轨上左拖：仅滚动海报，不切 Tab
+      // 1. 切页回来后在可滚海报轨上左拖：仅滚动海报，绝不误切到「海外」
       await tester.drag(rail, const Offset(-180, 0));
       await tester.pumpAndSettle();
       expect(find.text('当前:发现-榜单'), findsOneWidget);
@@ -464,25 +473,37 @@ void main() {
       );
       expect(railScrollable.position.pixels, greaterThan(100));
 
-      // 2. 滚到海报轨最右端后继续强力左滑，仍不触发切 Tab
-      railScrollable.position.jumpTo(railScrollable.position.maxScrollExtent);
-      await tester.pump();
-      await _swipeRightward(tester, rail);
+      // 2. 桌面触控板双指滑动（PointerPanZoom）在海报轨中间也不会误切页
+      await tester.trackpadFling(rail, const Offset(-120, 0), 600);
+      await tester.pumpAndSettle();
       expect(find.text('当前:发现-榜单'), findsOneWidget);
 
-      // 3. 滚回最左端后继续右滑，也不触发切 Tab
-      railScrollable.position.jumpTo(0);
+      // 3. 单次手势从列表中间一路滑到最右端撞边，只停在最右侧不意外切页
+      railScrollable.position.jumpTo(railScrollable.position.maxScrollExtent - 80);
       await tester.pump();
-      await _swipeLeftward(tester, rail);
+      await tester.drag(rail, const Offset(-220, 0));
+      await tester.pumpAndSettle();
       expect(find.text('当前:发现-榜单'), findsOneWidget);
+      expect(
+        railScrollable.position.pixels,
+        closeTo(railScrollable.position.maxScrollExtent, 1.0),
+      );
 
-      // 4. 在内容未溢出的短横向列表（maxScrollExtent == 0）上左右滑动，同样绝不误触切 Tab
+      // 4. 在内容未溢出的短横向列表（maxScrollExtent == 0）上左右滑仍绝不误切 Tab
       await _swipeRightward(tester, shortRail);
       expect(find.text('当前:发现-榜单'), findsOneWidget);
       await _swipeLeftward(tester, shortRail);
       expect(find.text('当前:发现-榜单'), findsOneWidget);
 
-      // 5. 在非横向列表区域滑动，正常切换到「海外」
+      // 5. 列表已停在最右侧后，再次发起向左滑（向右翻），顺势切到「海外」
+      await _swipeRightward(tester, rail);
+      expect(find.text('当前:发现-海外'), findsOneWidget);
+
+      // 6. 在非横向区域向左翻正常回到「榜单」
+      await _swipeLeftward(tester, find.byType(TabSwipeHost));
+      expect(find.text('当前:发现-榜单'), findsOneWidget);
+
+      // 7. 切到「发现-海外」后把榜单页海报轨复位到最左端，再切回「发现-榜单」验证非横向区域切换
       await _swipeRightward(tester, nonHorizontal);
       expect(find.text('当前:发现-海外'), findsOneWidget);
     });

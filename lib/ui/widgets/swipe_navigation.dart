@@ -724,6 +724,11 @@ class TabSwipeCoordinator {
     drag?.cancel();
   }
 
+  /// 编程式切页（点击导航栏/分段按钮/切页返回）时清理残留拖拽态，避免下次滑动误触发外层切页
+  void resetActiveDrag() {
+    handleDragCancel();
+  }
+
   void dispose() {
     handleDragCancel();
     _innerPages.clear();
@@ -752,28 +757,36 @@ class TabSwipeScope extends InheritedWidget {
       oldWidget.coordinator != coordinator;
 }
 
-/// 记录落在横向列表禁区内的触控指针 ID，供外层横滑切 Tab / 右滑返回识别器在
-/// `addAllowedPointer` 阶段直接忽略，彻底杜绝与横向列表的手势竞技场冲突。
+/// 引用计数记录落在横向列表禁区内的触控/触控板指针 ID，供外层横滑切 Tab / 右滑返回识别器
+/// 在 `addAllowedPointer` 与 `addAllowedPointerPanZoom` 阶段直接忽略，彻底杜绝与横向列表的手势冲突。
 class _SwipeExclusionRegistry {
-  static final Set<int> _blockedPointers = <int>{};
+  static final Map<int, int> _blockedRefCounts = <int, int>{};
 
   static void block(int pointer) {
-    if (_blockedPointers.length > 64) {
-      _blockedPointers.clear();
+    if (_blockedRefCounts.length > 64) {
+      _blockedRefCounts.clear();
     }
-    _blockedPointers.add(pointer);
+    _blockedRefCounts[pointer] = (_blockedRefCounts[pointer] ?? 0) + 1;
   }
 
   static void unblock(int pointer) {
-    _blockedPointers.remove(pointer);
+    final count = _blockedRefCounts[pointer];
+    if (count == null) return;
+    if (count <= 1) {
+      _blockedRefCounts.remove(pointer);
+    } else {
+      _blockedRefCounts[pointer] = count - 1;
+    }
   }
 
-  static bool isBlocked(int pointer) => _blockedPointers.contains(pointer);
+  static bool isBlocked(int pointer) =>
+      (_blockedRefCounts[pointer] ?? 0) > 0;
 }
 
 /// 带横向列表禁区守卫的水平拖拽识别器：
-/// 当手指落点位于任意 [HorizontalSwipeExclusion] 内部（含短列表、骨架占位或已滚到边界）时，
-/// 在 `PointerDownEvent` 阶段即主动放弃竞争，不参与手势竞技场，绝不误触切 Tab 或返回。
+/// 当手指落点或触控板双指手势位于任意 [HorizontalSwipeExclusion] 内部时，
+/// 在 `PointerDownEvent` / `PointerPanZoomStartEvent` 阶段即主动放弃竞争，
+/// 不参与手势竞技场（即使切页返回导致列表失去焦点或列表处于边界/骨架态，也绝不抢占列表滑动）。
 class GuardedHorizontalDragGestureRecognizer
     extends HorizontalDragGestureRecognizer {
   GuardedHorizontalDragGestureRecognizer({
@@ -788,18 +801,32 @@ class GuardedHorizontalDragGestureRecognizer
     }
     super.addAllowedPointer(event);
   }
+
+  @override
+  void addAllowedPointerPanZoom(PointerPanZoomStartEvent event) {
+    if (_SwipeExclusionRegistry.isBlocked(event.pointer)) {
+      return;
+    }
+    super.addAllowedPointerPanZoom(event);
+  }
 }
 
-/// 横向列表滑动禁区：包裹横向 `ListView` / `SingleChildScrollView` 后，
-/// 落在该区域内的横向手势仅驱动当前横向列表本身，永不触发外层 [TabSwipeHost]、
-/// [ChartDetailPage] 或 [SwipeBackWrapper] 的切页与返回（纵向滚动与点击不受影响）。
+/// 横向列表滑动守卫：
+/// 1. 拦截落在该区域内的触控（`PointerDownEvent`）与桌面触控板（`PointerPanZoomStartEvent`），
+///    让外层 [TabSwipeHost] / [ChartDetailPage] / [SwipeBackWrapper] 放弃竞争，彻底解决切页返回后
+///    滑动横向列表误触发整页滑动的问题；
+/// 2. 当 [allowEdgePageSwitch] 为 `true` 时，若列表在本次手势开始前**已经停在最左侧或最右侧**
+///    （且本手势未发生列表内部滚动，避免惯性或中段滚动顺带撞边误切），继续向外侧拖拽超过阈值后
+///    自动无缝衔接 [TabSwipeScope] 切换相邻 Tab/页面。
 class HorizontalSwipeExclusion extends StatefulWidget {
   const HorizontalSwipeExclusion({
     super.key,
     required this.child,
+    this.allowEdgePageSwitch = false,
   });
 
   final Widget child;
+  final bool allowEdgePageSwitch;
 
   @override
   State<HorizontalSwipeExclusion> createState() =>
@@ -807,20 +834,136 @@ class HorizontalSwipeExclusion extends StatefulWidget {
 }
 
 class _HorizontalSwipeExclusionState extends State<HorizontalSwipeExclusion> {
-  final Set<int> _activePointers = <int>{};
+  static const double _edgeTriggerOverscroll = 14.0;
 
-  void _onPointerDown(PointerDownEvent event) {
-    _activePointers.add(event.pointer);
-    _SwipeExclusionRegistry.block(event.pointer);
+  final Set<int> _activePointers = <int>{};
+  bool _scrolledInnerThisGesture = false;
+  bool _handedOffToTab = false;
+  double _edgeOverscrollAccum = 0.0;
+  double _edgeOverscrollSign = 0.0;
+
+  void _blockPointer(int pointer) {
+    if (_activePointers.add(pointer)) {
+      _SwipeExclusionRegistry.block(pointer);
+    }
   }
 
   void _releasePointer(int pointer) {
-    _activePointers.remove(pointer);
-    _SwipeExclusionRegistry.unblock(pointer);
+    if (_activePointers.remove(pointer)) {
+      _SwipeExclusionRegistry.unblock(pointer);
+    }
+    if (_activePointers.isEmpty && _handedOffToTab) {
+      // 等待同帧内的 ScrollEndNotification 先携带真实 primaryVelocity 结束外层拖拽；
+      // 仅在异常中断未触发 ScrollEndNotification 时兜底释放，避免卡死。
+      Future<void>.microtask(() {
+        if (mounted && _activePointers.isEmpty && _handedOffToTab) {
+          _finishEdgeHandoff(DragEndDetails(primaryVelocity: 0));
+        }
+      });
+    }
+  }
+
+  void _resetEdgeTracking() {
+    _scrolledInnerThisGesture = false;
+    _edgeOverscrollAccum = 0.0;
+    _edgeOverscrollSign = 0.0;
+  }
+
+  void _finishEdgeHandoff(DragEndDetails? endDetails) {
+    if (!_handedOffToTab) return;
+    _handedOffToTab = false;
+    _edgeOverscrollAccum = 0.0;
+    _edgeOverscrollSign = 0.0;
+    TabSwipeScope.maybeOf(context)?.handleDragEnd(
+      endDetails ?? DragEndDetails(primaryVelocity: 0),
+    );
+  }
+
+  bool _onScrollNotification(ScrollNotification notification) {
+    if (!widget.allowEdgePageSwitch) return false;
+    if (notification.depth != 0 ||
+        notification.metrics.axis != Axis.horizontal) {
+      return false;
+    }
+
+    if (notification is ScrollStartNotification) {
+      _finishEdgeHandoff(DragEndDetails(primaryVelocity: 0));
+      _resetEdgeTracking();
+      return false;
+    }
+
+    if (notification is ScrollUpdateNotification) {
+      final scrollDelta = notification.scrollDelta ?? 0.0;
+      if (scrollDelta.abs() > 0.5) {
+        if (_handedOffToTab &&
+            _edgeOverscrollSign != 0 &&
+            scrollDelta.sign != _edgeOverscrollSign) {
+          // 交接途中反向拖回列表内部：立刻释放外层切页，防止双层同时滚动
+          _finishEdgeHandoff(DragEndDetails(primaryVelocity: 0));
+        }
+        _scrolledInnerThisGesture = true;
+        _edgeOverscrollAccum = 0.0;
+      }
+      return false;
+    }
+
+    if (notification is OverscrollNotification) {
+      final drag = notification.dragDetails;
+      if (drag == null) return false; // 忽略松手后的惯性撞边
+      if (_scrolledInnerThisGesture) return false; // 本次手势已在滚动列表，撞边只停在边界不误切页
+      final metrics = notification.metrics;
+      if (metrics.maxScrollExtent <= 0.5) return false; // 不可滚动短列表不抢手势
+
+      final overscroll = notification.overscroll;
+      if (overscroll == 0.0) return false;
+      final atLeftEdge =
+          overscroll < 0 && metrics.pixels <= metrics.minScrollExtent + 0.5;
+      final atRightEdge =
+          overscroll > 0 && metrics.pixels >= metrics.maxScrollExtent - 0.5;
+      if (!atLeftEdge && !atRightEdge) return false;
+
+      final delta = drag.primaryDelta ?? -overscroll;
+      final tabCoord = TabSwipeScope.maybeOf(context);
+      if (tabCoord == null) return false;
+
+      if (!_handedOffToTab) {
+        if (!tabCoord.canDragInDirection(delta)) return false;
+        if (_edgeOverscrollSign != 0 && _edgeOverscrollSign != overscroll.sign) {
+          _edgeOverscrollAccum = 0.0;
+        }
+        _edgeOverscrollSign = overscroll.sign;
+        _edgeOverscrollAccum += overscroll.abs();
+        if (_edgeOverscrollAccum < _edgeTriggerOverscroll) {
+          return false;
+        }
+        tabCoord.handleDragStart(
+          DragStartDetails(
+            globalPosition: drag.globalPosition,
+            localPosition: drag.localPosition,
+            sourceTimeStamp: drag.sourceTimeStamp,
+          ),
+        );
+        _handedOffToTab = true;
+      }
+      tabCoord.handleDragUpdate(drag);
+      return false;
+    }
+
+    if (notification is ScrollEndNotification) {
+      _finishEdgeHandoff(notification.dragDetails);
+      _resetEdgeTracking();
+      return false;
+    }
+
+    return false;
   }
 
   @override
   void dispose() {
+    if (_handedOffToTab) {
+      _handedOffToTab = false;
+      TabSwipeScope.maybeOf(context)?.handleDragCancel();
+    }
     for (final p in _activePointers) {
       _SwipeExclusionRegistry.unblock(p);
     }
@@ -830,12 +973,21 @@ class _HorizontalSwipeExclusionState extends State<HorizontalSwipeExclusion> {
 
   @override
   Widget build(BuildContext context) {
+    Widget content = widget.child;
+    if (widget.allowEdgePageSwitch) {
+      content = NotificationListener<ScrollNotification>(
+        onNotification: _onScrollNotification,
+        child: content,
+      );
+    }
     return Listener(
       behavior: HitTestBehavior.translucent,
-      onPointerDown: _onPointerDown,
+      onPointerDown: (e) => _blockPointer(e.pointer),
       onPointerUp: (e) => _releasePointer(e.pointer),
       onPointerCancel: (e) => _releasePointer(e.pointer),
-      child: widget.child,
+      onPointerPanZoomStart: (e) => _blockPointer(e.pointer),
+      onPointerPanZoomEnd: (e) => _releasePointer(e.pointer),
+      child: content,
     );
   }
 }

@@ -115,6 +115,7 @@ class _DiscoverPageState extends State<DiscoverPage>
 
   void _selectGroupByTap(ChartGroup next) {
     if (next == _selectedGroup) return;
+    _registeredCoord?.resetActiveDrag();
     final prev = _selectedGroup;
     setState(() => _selectedGroup = next);
     if (_groupPageController.hasClients) {
@@ -731,6 +732,7 @@ class _ChartRailSection extends StatelessWidget {
             ),
           ),
           HorizontalSwipeExclusion(
+            allowEdgePageSwitch: true,
             child: SizedBox(
               height: railH,
               child: entries.isEmpty
