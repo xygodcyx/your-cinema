@@ -52,6 +52,25 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
+      - name: Setup Android release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_STORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > android/app/upload-keystore.jks
+            cat > android/key.properties <<EOF
+          storePassword=$ANDROID_STORE_PASSWORD
+          keyPassword=$ANDROID_KEY_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          storeFile=upload-keystore.jks
+          EOF
+            echo "[signing] Using fixed release keystore from GitHub Secrets."
+          else
+            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64 等正式签名 Secrets，当前回退为临时 debug 签名（跨版本覆盖安装将冲突）。"
+          fi
       - run: flutter build apk --release --split-per-abi --dart-define=APP_VERSION=${{ needs.meta.outputs.version }}
       - run: flutter build apk --release --dart-define=APP_VERSION=${{ needs.meta.outputs.version }}
       - name: Build Android AAB
@@ -68,6 +87,9 @@ jobs:
           cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "release-artifacts/your-cinema-${TAG}-android-armeabi-v7a.apk"
           cp build/app/outputs/flutter-apk/app-release.apk "release-artifacts/your-cinema-${TAG}-android-universal.apk"
           cp build/app/outputs/bundle/release/app-release.aab "release-artifacts/your-cinema-${TAG}-android.aab"
+      - name: Clean signing files
+        if: always()
+        run: rm -f android/app/upload-keystore.jks android/key.properties
       - uses: actions/upload-artifact@v4
         with:
           name: release-android

@@ -37,6 +37,15 @@ flutter test
 ./scripts/release.sh --version 1.1.0 --publish
 ```
 
+Android 正式签名（确保跨版本覆盖安装与端内自动更新不断签名；未配置时自动回退 debug 签名）：
+
+```bash
+# 首次生成本地固定密钥（写入 gitignore 的 android/key.properties 与 upload-keystore.jks）
+./scripts/setup_android_signing.sh
+# 输出需写入 GitHub Actions Secrets 的 4 项配置值
+./scripts/setup_android_signing.sh --print-secrets
+```
+
 Windows 本地打包：
 
 ```powershell
