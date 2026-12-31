@@ -1,11 +1,14 @@
 package com.xygodcyx.your_cinema
 
 import android.content.Context
+import android.media.AudioManager
 import android.net.wifi.WifiManager
+import android.provider.Settings
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import kotlin.math.roundToInt
 
 class MainActivity : FlutterActivity() {
     private val channelName = "com.xygodcyx.your_cinema/native"
@@ -13,6 +16,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        volumeControlStream = AudioManager.STREAM_MUSIC
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -50,6 +54,74 @@ class MainActivity : FlutterActivity() {
                             } else {
                                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                             }
+                        }
+                        result.success(true)
+                    }
+                    "getSystemVolume" -> {
+                        try {
+                            val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                            if (audio == null) {
+                                result.success(null)
+                            } else {
+                                val maxVol = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                val curVol = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                result.success(curVol.toDouble() / maxVol.toDouble())
+                            }
+                        } catch (_: Exception) {
+                            result.success(null)
+                        }
+                    }
+                    "setSystemVolume" -> {
+                        val volume = (call.argument<Number>("volume")?.toDouble() ?: 0.5).coerceIn(0.0, 1.0)
+                        val showUi = call.argument<Boolean>("showUi") ?: false
+                        try {
+                            val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                            if (audio == null) {
+                                result.success(false)
+                            } else {
+                                val maxVol = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                val target = (volume * maxVol).roundToInt().coerceIn(0, maxVol)
+                                val flags = if (showUi) AudioManager.FLAG_SHOW_UI else 0
+                                audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, flags)
+                                result.success(true)
+                            }
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    "getScreenBrightness" -> {
+                        try {
+                            val current = window.attributes.screenBrightness
+                            if (current >= 0f) {
+                                result.success(current.toDouble().coerceIn(0.0, 1.0))
+                            } else {
+                                val sys = Settings.System.getInt(
+                                    contentResolver,
+                                    Settings.System.SCREEN_BRIGHTNESS,
+                                    128
+                                )
+                                val maxVal = if (sys > 255) 4095.0 else 255.0
+                                result.success((sys / maxVal).coerceIn(0.01, 1.0))
+                            }
+                        } catch (_: Exception) {
+                            result.success(0.5)
+                        }
+                    }
+                    "setScreenBrightness" -> {
+                        val brightness = (call.argument<Number>("brightness")?.toDouble() ?: 0.5)
+                            .coerceIn(0.01, 1.0)
+                        runOnUiThread {
+                            val lp = window.attributes
+                            lp.screenBrightness = brightness.toFloat()
+                            window.attributes = lp
+                        }
+                        result.success(true)
+                    }
+                    "resetScreenBrightness" -> {
+                        runOnUiThread {
+                            val lp = window.attributes
+                            lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                            window.attributes = lp
                         }
                         result.success(true)
                     }
