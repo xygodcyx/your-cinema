@@ -8,7 +8,6 @@ import 'core/theme/theme_controller.dart';
 import 'core/ui/responsive.dart';
 import 'data/db/app_database.dart';
 import 'services/app_update_service.dart';
-import 'services/background_chart_collector.dart';
 import 'services/community_comment_service.dart';
 import 'services/crawler_service.dart';
 import 'services/danmaku_service.dart';
@@ -44,7 +43,6 @@ class _YourCinemaAppState extends State<YourCinemaApp>
   late final DownloadManager _downloadManager;
   late final SeriesAutoDownloadService _seriesAutoDownloadService;
   late final PlatformSyncService _platformSyncService;
-  late final BackgroundChartCollector _backgroundCollector;
   late final CommunityCommentService _commentService;
   late final DanmakuService _danmakuService;
   late final AppUpdateService _updateService;
@@ -58,7 +56,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
     WidgetsBinding.instance.addObserver(this);
     _themeController = ThemeController();
     _chartService = DoubanChartService();
-    _searchEngine = MultiSourceSearchEngine();
+    _searchEngine = MultiSourceSearchEngine(chartService: _chartService);
     _crawlerService = SourceCrawlerService();
     _castService = DlnaCastService();
     _commentService = CommunityCommentService();
@@ -82,9 +80,6 @@ class _YourCinemaAppState extends State<YourCinemaApp>
     _platformSyncService = PlatformSyncService(
       searchEngine: _searchEngine,
       seriesAutoDownloadService: _seriesAutoDownloadService,
-    );
-    _backgroundCollector = BackgroundChartCollector(
-      chartService: _chartService,
     );
     _updateService = AppUpdateService();
     _updateSub = _updateService.autoUpdateAvailable.listen((_) {
@@ -111,12 +106,12 @@ class _YourCinemaAppState extends State<YourCinemaApp>
   Future<void> _initAsync() async {
     await _themeController.init();
     await AppDatabase.instance.ensureDefaultSourcesSeeded();
-    await _chartService.ensureSeededFromAsset();
+    await AppDatabase.instance.purgeLegacyDynamicCache();
     await _downloadManager.init();
     await _seriesAutoDownloadService.init();
     await _platformSyncService.init();
     unawaited(_updateService.init());
-    // 后台静默预热本地拼音搜索引擎索引 + 实时热搜 + 空闲榜单片源预采
+    // 预热静态拼音词库索引与实时热搜权重（不做动态数据落盘缓存）
     unawaited(_searchEngine.localIndex.ensureBuilt());
     unawaited(
       _searchEngine.hotSearchService.fetchHotSearches().then((snap) {
@@ -125,20 +120,15 @@ class _YourCinemaAppState extends State<YourCinemaApp>
         );
       }),
     );
-    _backgroundCollector.startWhenIdle();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (!widget.bootstrap) return;
     if (state == AppLifecycleState.resumed) {
-      _backgroundCollector.setUserBusy(false);
       unawaited(_platformSyncService.triggerAutoSyncIfDue());
       unawaited(_seriesAutoDownloadService.onAppResumed());
       unawaited(_updateService.checkAutoIfDue());
-    } else if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive) {
-      _backgroundCollector.setUserBusy(true);
     }
   }
 
@@ -148,7 +138,6 @@ class _YourCinemaAppState extends State<YourCinemaApp>
     _noticeSub?.cancel();
     _updateSub?.cancel();
     _hotPatchSub?.cancel();
-    _backgroundCollector.dispose();
     _themeController.dispose();
     _crawlerService.dispose();
     _castService.dispose();
@@ -166,7 +155,6 @@ class _YourCinemaAppState extends State<YourCinemaApp>
         ChangeNotifierProvider.value(value: _themeController),
         Provider.value(value: _chartService),
         Provider.value(value: _searchEngine),
-        Provider.value(value: _backgroundCollector),
         Provider.value(value: _commentService),
         Provider.value(value: _danmakuService),
         ChangeNotifierProvider.value(value: _crawlerService),

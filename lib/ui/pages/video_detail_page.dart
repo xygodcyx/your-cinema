@@ -29,16 +29,24 @@ class VideoDetailPage extends StatefulWidget {
   const VideoDetailPage._({
     this.initialVideo,
     this.chartEntry,
+    this.fetchFreshSources = true,
   });
 
-  factory VideoDetailPage.fromVideo({required VideoItem video}) =>
-      VideoDetailPage._(initialVideo: video);
+  factory VideoDetailPage.fromVideo({
+    required VideoItem video,
+    bool fetchFreshSources = true,
+  }) =>
+      VideoDetailPage._(
+        initialVideo: video,
+        fetchFreshSources: fetchFreshSources,
+      );
 
   factory VideoDetailPage.fromChart({required ChartEntry entry}) =>
-      VideoDetailPage._(chartEntry: entry);
+      VideoDetailPage._(chartEntry: entry, fetchFreshSources: true);
 
   final VideoItem? initialVideo;
   final ChartEntry? chartEntry;
+  final bool fetchFreshSources;
 
   @override
   State<VideoDetailPage> createState() => _VideoDetailPageState();
@@ -46,6 +54,7 @@ class VideoDetailPage extends StatefulWidget {
 
 class _VideoDetailPageState extends State<VideoDetailPage> {
   VideoItem? _video;
+  int? _storedVideoId;
   WatchHistoryEntry? _history;
   bool _isInLibrary = false;
   bool _hydrating = true;
@@ -57,6 +66,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   int _speedTotal = 0;
   int _selectedSourceIdx = 0;
   String? _userSelectedSourceKey;
+  int _refreshSeq = 0;
   Map<int, String> _episodeNames = const {};
   String _remoteSynopsis = '';
   CancelToken? _cancelToken;
@@ -127,10 +137,11 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   }
 
   String get _summary {
-    final v = _video?.summary ?? '';
+    final v = HtmlCleaner.cleanSynopsis(_video?.summary);
     if (v.isNotEmpty) return v;
-    if (_remoteSynopsis.isNotEmpty) return _remoteSynopsis;
-    return widget.chartEntry?.quote ?? '';
+    final remote = HtmlCleaner.cleanSynopsis(_remoteSynopsis);
+    if (remote.isNotEmpty) return remote;
+    return HtmlCleaner.cleanSynopsis(widget.chartEntry?.quote);
   }
 
   List<VideoSourceLine> get _sources => _video?.sources ?? const [];
@@ -143,16 +154,20 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   @override
   void initState() {
     super.initState();
-    _video = widget.initialVideo;
+    _storedVideoId = widget.initialVideo?.id;
+    _video = widget.fetchFreshSources
+        ? widget.initialVideo?.copyWith(sources: const [])
+        : widget.initialVideo;
     _hydrate();
   }
 
   Future<void> _hydrate() async {
     final db = AppDatabase.instance;
 
+    // 仅从本地库查询入库状态与观看进度，绝不复用过期缓存片源，所有片源实时获取
     VideoItem? stored;
-    if (_video?.id != null) {
-      stored = await db.getVideoById(_video!.id!);
+    if (_storedVideoId != null) {
+      stored = await db.getVideoById(_storedVideoId!);
     } else if (_title.isNotEmpty) {
       stored = await db.findVideoByTitleOrDouban(
         title: _title,
@@ -163,7 +178,6 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     }
 
     if (stored != null && widget.chartEntry != null) {
-      // 防止历史误缓存的同名旧片污染当前榜单条目
       final score = MultiSourceSearchEngine.scoreChartCandidateMatch(
         widget.chartEntry!,
         stored,
@@ -174,24 +188,17 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     }
 
     if (stored != null) {
-      // 保留内存中新搜到的未入库线路，与库中已有线路合并
-      final incomingLines = _video?.sources ?? const <VideoSourceLine>[];
-      final existingKeys = stored.sources
-          .map((s) => '${s.sourceName}|${s.playFrom}')
-          .toSet();
-      final merged = StreamSpeedTester.sortLinesBySpeed([
-        ...stored.sources,
-        ...incomingLines.where(
-          (l) => !existingKeys.contains('${l.sourceName}|${l.playFrom}'),
-        ),
-      ]);
-      _video = stored.copyWith(sources: merged);
+      _storedVideoId = stored.id;
       _isInLibrary = stored.inLibrary;
+      if (_video != null && _video!.id == null) {
+        _video = _video!.copyWith(id: stored.id, inLibrary: stored.inLibrary);
+      }
     }
 
     WatchHistoryEntry? hist;
-    if (_video?.id != null) {
-      hist = await db.getWatchHistoryForVideo(_video!.id!);
+    final videoId = _video?.id ?? _storedVideoId;
+    if (videoId != null) {
+      hist = await db.getWatchHistoryForVideo(videoId);
     }
 
     if (!mounted) return;
@@ -200,7 +207,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       if (_sources.isNotEmpty) _hydrating = false;
     });
 
-    if (_sources.isEmpty) {
+    if (widget.fetchFreshSources || _sources.isEmpty) {
       await _matchRemoteSources();
     }
     if (mounted && _hydrating) {
@@ -211,8 +218,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   }
 
   void _loadSynopsisIfMissing() {
-    if ((_video?.summary ?? '').trim().isNotEmpty ||
-        _remoteSynopsis.isNotEmpty ||
+    if (HtmlCleaner.cleanSynopsis(_video?.summary).isNotEmpty ||
+        HtmlCleaner.cleanSynopsis(_remoteSynopsis).isNotEmpty ||
         _title.isEmpty) {
       return;
     }
@@ -263,6 +270,13 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       _resolvingSources = true;
       _resolveDone = 0;
       _resolveTotal = 0;
+      if (fullScan) {
+        _refreshSeq++;
+        _remoteSynopsis = '';
+        if (_video != null) {
+          _video = _video!.copyWith(sources: const [], summary: '');
+        }
+      }
     });
     final engine = context.read<MultiSourceSearchEngine>();
 
@@ -285,7 +299,14 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
 
     void applyMatched(VideoItem incoming) {
       if (!mounted || token.isCancelled) return;
-      final merged = incoming.copyWith(id: _video?.id ?? incoming.id);
+      final merged = incoming.copyWith(
+        id: _video?.id ?? _storedVideoId ?? incoming.id,
+        inLibrary: _isInLibrary,
+        summary: HtmlCleaner.pickBetterSynopsis(
+          incoming.summary,
+          _video?.summary ?? '',
+        ),
+      );
       // 尊重用户已手动选中的线路；未手动选择时默认跟随最快/首个达标线路
       final keptIdx = _userSelectedSourceKey != null
           ? merged.sources
@@ -333,6 +354,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       _resolveDone = 0;
       _resolveTotal = 0;
     });
+    _loadSynopsisIfMissing();
   }
 
   Future<void> _runSpeedTest() async {
@@ -390,41 +412,39 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       }
       _speedTesting = false;
     });
-
-    if (_video?.id != null) {
-      unawaited(AppDatabase.instance.updateVideoSourcesSpeed(_video!.id!, sorted));
-    }
   }
 
   Future<void> _toggleLibrary() async {
     final db = AppDatabase.instance;
-    if (_isInLibrary && _video?.id != null) {
-      await db.setVideoInLibrary(_video!.id!, false);
+    final libId = _video?.id ?? _storedVideoId;
+    if (_isInLibrary && libId != null) {
+      await db.setVideoInLibrary(libId, false);
       if (!mounted) return;
       setState(() {
         _isInLibrary = false;
-        _video = _video!.copyWith(inLibrary: false);
+        _video = _video?.copyWith(inLibrary: false);
       });
       AppSnackBar.show(context, '已移出片库');
       return;
     }
 
-    final base = _video ??
-        VideoItem(
-          normalizedKey: TextNormalizer.canonicalTitleKey(_title),
-          title: _title,
-          coverUrl: _coverUrl,
-          typeName: _genres,
-          year: widget.chartEntry?.year ?? '',
-          releaseDate: widget.chartEntry?.releaseDate ?? '',
-          area: _region,
-          director: _director,
-          actors: _actors,
-          score: _score,
-          doubanId: widget.chartEntry?.doubanId ?? '',
-          summary: _summary,
-          updatedAt: DateTime.now().millisecondsSinceEpoch,
-        );
+    final base = (_video ??
+            VideoItem(
+              normalizedKey: TextNormalizer.canonicalTitleKey(_title),
+              title: _title,
+              coverUrl: _coverUrl,
+              typeName: _genres,
+              year: widget.chartEntry?.year ?? '',
+              releaseDate: widget.chartEntry?.releaseDate ?? '',
+              area: _region,
+              director: _director,
+              actors: _actors,
+              score: _score,
+              doubanId: widget.chartEntry?.doubanId ?? '',
+              summary: _summary,
+              updatedAt: DateTime.now().millisecondsSinceEpoch,
+            ))
+        .copyWith(summary: _summary);
 
     final saved = await context
         .read<MultiSourceSearchEngine>()
@@ -432,6 +452,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     if (!mounted) return;
     setState(() {
       _video = saved;
+      _storedVideoId = saved.id;
       _isInLibrary = true;
     });
     AppSnackBar.show(
@@ -467,9 +488,9 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       ),
     )
         .then((_) async {
-      if (_video?.id != null && mounted) {
-        final hist =
-            await AppDatabase.instance.getWatchHistoryForVideo(_video!.id!);
+      final vid = _video?.id ?? _storedVideoId;
+      if (vid != null && mounted) {
+        final hist = await AppDatabase.instance.getWatchHistoryForVideo(vid);
         if (mounted) setState(() => _history = hist);
       }
     });
@@ -992,6 +1013,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
           if (_title.isNotEmpty) ...[
             const SizedBox(height: 20),
             CommunityReviewsSection(
+              key: ValueKey('reviews_$_refreshSeq'),
               title: _title,
               doubanId: _video?.doubanId.isNotEmpty == true
                   ? _video!.doubanId

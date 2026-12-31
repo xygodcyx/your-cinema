@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -29,6 +30,7 @@ class _ChartDetailPageState extends State<ChartDetailPage> {
   bool _refreshing = false;
   String _filter = '';
   final TextEditingController _filterCtrl = TextEditingController();
+  CancelToken? _loadToken;
 
   @override
   void initState() {
@@ -38,10 +40,26 @@ class _ChartDetailPageState extends State<ChartDetailPage> {
   }
 
   Future<void> _load() async {
-    setState(() => _loading = true);
+    _loadToken?.cancel();
+    final token = CancelToken();
+    _loadToken = token;
+    setState(() {
+      _entries = const [];
+      _loading = true;
+    });
     final svc = context.read<DoubanChartService>();
-    final data = await svc.loadChart(_currentDef.key);
-    if (!mounted) return;
+    final data = await svc.loadChart(
+      _currentDef.key,
+      cancelToken: token,
+      onPartial: (partial) {
+        if (!mounted || token.isCancelled) return;
+        setState(() {
+          _entries = partial;
+          _loading = false;
+        });
+      },
+    );
+    if (!mounted || token.isCancelled) return;
     setState(() {
       _entries = data;
       _loading = false;
@@ -60,10 +78,20 @@ class _ChartDetailPageState extends State<ChartDetailPage> {
 
   Future<void> _refresh() async {
     if (_refreshing) return;
+    _loadToken?.cancel();
+    final token = CancelToken();
+    _loadToken = token;
     setState(() => _refreshing = true);
     final svc = context.read<DoubanChartService>();
-    final data = await svc.refreshChart(_currentDef);
-    if (!mounted) return;
+    final data = await svc.refreshChart(
+      _currentDef,
+      cancelToken: token,
+      onPartial: (partial) {
+        if (!mounted || token.isCancelled) return;
+        setState(() => _entries = partial);
+      },
+    );
+    if (!mounted || token.isCancelled) return;
     setState(() {
       _entries = data;
       _refreshing = false;
@@ -157,6 +185,7 @@ class _ChartDetailPageState extends State<ChartDetailPage> {
 
   @override
   void dispose() {
+    _loadToken?.cancel();
     _filterCtrl.dispose();
     super.dispose();
   }

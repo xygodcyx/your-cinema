@@ -25,7 +25,7 @@ class _ResolvedPlatformIds {
 /// 全平台公开弹幕聚合引擎（B站 + 爱奇艺 + 腾讯视频 + 芒果TV）：
 /// 1) 并发解析影片在四大平台的精确剧集 ID（豆瓣 vendors + 爱奇艺跨站索引 + B站 PGC 检索）；
 /// 2) 并发拉取各平台全时段弹幕分片，在后台 Isolate 中清洗、跨平台去重、合并并按时间轴排序；
-/// 3) GZip 压缩存入本地 SQLite `danmaku_cache`，二次打开与离线观看均毫秒级秒开。
+/// 3) 默认在线播放实时获取不落盘，仅离线下载视频按需保存与读取离线弹幕。
 class DanmakuService {
   DanmakuService({AppDatabase? db, Dio? dio})
       : _db = db ?? AppDatabase.instance,
@@ -41,7 +41,6 @@ class DanmakuService {
               ),
             );
 
-  static const int _cacheTtlMs = 7 * 24 * 60 * 60 * 1000;
   static const int _maxMergedCount = 24000;
 
   final AppDatabase _db;
@@ -75,6 +74,8 @@ class DanmakuService {
     String doubanId = '',
     int? durationSeconds,
     bool forceRefresh = false,
+    bool useOfflineCache = false,
+    bool saveForOffline = false,
     CancelToken? cancelToken,
   }) async {
     final cleanTitle = _cleanTitle(title);
@@ -95,13 +96,15 @@ class DanmakuService {
       );
     }
 
-    // 1. 优先读取本地 SQLite 缓存
-    final cached = await _db.getCachedDanmaku(cacheKey);
-    if (!forceRefresh &&
-        cached != null &&
-        cached.items.isNotEmpty &&
-        now - cached.updatedAt < _cacheTtlMs) {
-      return cached;
+    // 1. 仅离线下载播放时按需读取本地离线弹幕；在线播放始终实时拉取
+    DanmakuBundle? offlineBackup;
+    if (useOfflineCache) {
+      offlineBackup = await _db.getCachedDanmaku(cacheKey);
+      if (!forceRefresh &&
+          offlineBackup != null &&
+          offlineBackup.items.isNotEmpty) {
+        return offlineBackup;
+      }
     }
 
     // 2. 并发发现 B站 / 爱奇艺 / 腾讯 / 芒果 平台对应剧集 ID
@@ -126,7 +129,7 @@ class DanmakuService {
     ]);
 
     if (cancelToken?.isCancelled ?? false) {
-      return cached ??
+      return offlineBackup ??
           DanmakuBundle(
             cacheKey: cacheKey,
             items: const [],
@@ -166,7 +169,7 @@ class DanmakuService {
     ]);
 
     if (cancelToken?.isCancelled ?? false) {
-      return cached ??
+      return offlineBackup ??
           DanmakuBundle(
             cacheKey: cacheKey,
             items: const [],
@@ -181,7 +184,7 @@ class DanmakuService {
     );
 
     if (merged.items.isEmpty) {
-      return cached ??
+      return offlineBackup ??
           DanmakuBundle(
             cacheKey: cacheKey,
             items: const [],
@@ -197,13 +200,15 @@ class DanmakuService {
       updatedAt: DateTime.now().millisecondsSinceEpoch,
     );
 
-    // 5. 压缩写入本地 SQLite 持久化
-    await _db.saveCachedDanmaku(
-      cacheKey: cacheKey,
-      videoKey: videoKey,
-      episodeIndex: epNum,
-      bundle: bundle,
-    );
+    // 5. 仅离线下载保存时写入本地 SQLite 离线弹幕备份
+    if (saveForOffline) {
+      await _db.saveCachedDanmaku(
+        cacheKey: cacheKey,
+        videoKey: videoKey,
+        episodeIndex: epNum,
+        bundle: bundle,
+      );
+    }
     return bundle;
   }
 

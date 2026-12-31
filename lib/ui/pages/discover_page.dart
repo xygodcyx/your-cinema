@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -27,14 +28,15 @@ class DiscoverPage extends StatefulWidget {
 class _DiscoverPageState extends State<DiscoverPage> {
   ChartGroup _selectedGroup = ChartGroup.core;
   String? _selectedStyleKey; // null = 全部横排，选定风格时原地切换三列海报网格
-  final Map<String, List<ChartEntry>> _railCache = {};
-  final Map<String, List<ChartEntry>> _fullStyleCache = {};
-  bool _initializing = true;
-  int _initDone = 0;
-  int _initTotal = 0;
+  Map<String, List<ChartEntry>> _railEntries = {};
+  List<ChartEntry> _styleEntries = const [];
+  CancelToken? _groupToken;
+  CancelToken? _styleToken;
+  bool _loadingGroup = true;
+  bool _loadingStyle = false;
+  int _loadDone = 0;
+  int _loadTotal = 0;
   bool _refreshing = false;
-  int _refreshDone = 0;
-  int _refreshTotal = 0;
 
   @override
   void initState() {
@@ -42,81 +44,125 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _loadCurrentGroup();
   }
 
-  Future<void> _loadCurrentGroup() async {
+  Future<void> _loadCurrentGroup({bool isRefresh = false}) async {
+    _groupToken?.cancel();
+    _styleToken?.cancel();
+    final token = CancelToken();
+    _groupToken = token;
+
     final svc = context.read<DoubanChartService>();
     final defs = ChartCatalog.byGroup(_selectedGroup);
-    if (_initializing && mounted) {
+    if (mounted) {
       setState(() {
-        _initDone = 0;
-        _initTotal = defs.length;
+        if (!isRefresh) {
+          _railEntries = {};
+          _styleEntries = const [];
+          _loadingGroup = true;
+        } else {
+          _refreshing = true;
+        }
+        _loadDone = 0;
+        _loadTotal = defs.length;
       });
     }
-    await svc.ensureSeededFromAsset();
-    final loaded = <String, List<ChartEntry>>{};
-    var done = 0;
-    await Future.wait(
-      defs.map((def) async {
-        loaded[def.key] = await svc.loadChart(def.key, limit: 15);
-        done++;
-        if (_initializing && mounted) {
-          setState(() => _initDone = done);
-        }
-      }),
+
+    await svc.fetchGroupLive(
+      _selectedGroup,
+      limit: 15,
+      cancelToken: token,
+      onChartLoaded: (key, entries) {
+        if (!mounted || token.isCancelled) return;
+        setState(() {
+          _railEntries[key] = entries;
+          if (_loadingGroup) _loadingGroup = false;
+        });
+      },
+      onProgress: (done, total) {
+        if (!mounted || token.isCancelled) return;
+        setState(() {
+          _loadDone = done;
+          _loadTotal = total;
+        });
+      },
     );
-    if (!mounted) return;
+
+    if (!mounted || token.isCancelled) return;
     setState(() {
-      _railCache.addAll(loaded);
-      _initializing = false;
+      _loadingGroup = false;
+      _refreshing = false;
+      _loadDone = 0;
+      _loadTotal = 0;
     });
   }
 
   Future<void> _selectStyle(String? key) async {
-    setState(() => _selectedStyleKey = key);
-    if (key == null || _fullStyleCache.containsKey(key)) return;
+    _styleToken?.cancel();
+    setState(() {
+      _selectedStyleKey = key;
+      _styleEntries = const [];
+      _loadingStyle = key != null;
+    });
+    if (key == null) return;
+
+    final token = CancelToken();
+    _styleToken = token;
     final svc = context.read<DoubanChartService>();
-    final all = await svc.loadChart(key);
-    if (!mounted) return;
-    setState(() => _fullStyleCache[key] = all);
+    final all = await svc.loadChart(
+      key,
+      cancelToken: token,
+      onPartial: (partial) {
+        if (!mounted || token.isCancelled || _selectedStyleKey != key) return;
+        setState(() {
+          _styleEntries = partial;
+          _loadingStyle = false;
+        });
+      },
+    );
+    if (!mounted || token.isCancelled || _selectedStyleKey != key) return;
+    setState(() {
+      _styleEntries = all;
+      _loadingStyle = false;
+    });
   }
 
   Future<void> _refreshCurrentGroup() async {
     if (_refreshing) return;
-    setState(() {
-      _refreshing = true;
-      _refreshDone = 0;
-      _refreshTotal = 0;
-    });
-    final svc = context.read<DoubanChartService>();
     if (_selectedGroup == ChartGroup.styles && _selectedStyleKey != null) {
-      final def = ChartCatalog.byKey(_selectedStyleKey!);
-      if (def != null) {
-        final fresh = await svc.refreshChart(def);
-        if (mounted) {
-          setState(() {
-            _fullStyleCache[def.key] = fresh;
-            _railCache[def.key] = fresh.take(15).toList();
-          });
-        }
-      }
-    } else {
-      await svc.refreshGroup(
-        _selectedGroup,
-        onProgress: (done, total) {
-          if (!mounted) return;
-          setState(() {
-            _refreshDone = done;
-            _refreshTotal = total;
-          });
+      final key = _selectedStyleKey!;
+      final def = ChartCatalog.byKey(key);
+      if (def == null) return;
+      _styleToken?.cancel();
+      final token = CancelToken();
+      _styleToken = token;
+      setState(() => _refreshing = true);
+      final svc = context.read<DoubanChartService>();
+      final fresh = await svc.refreshChart(
+        def,
+        cancelToken: token,
+        onPartial: (partial) {
+          if (!mounted || token.isCancelled || _selectedStyleKey != key) return;
+          setState(() => _styleEntries = partial);
         },
       );
-      await _loadCurrentGroup();
+      if (!mounted || token.isCancelled) return;
+      setState(() {
+        if (_selectedStyleKey == key) {
+          _styleEntries = fresh;
+        }
+        _railEntries[def.key] = fresh.take(15).toList();
+        _refreshing = false;
+      });
+      return;
     }
-    if (!mounted) return;
-    setState(() {
-      _refreshing = false;
-      _refreshDone = 0;
-      _refreshTotal = 0;
-    });
+
+    await _loadCurrentGroup(isRefresh: true);
+  }
+
+  @override
+  void dispose() {
+    _groupToken?.cancel();
+    _styleToken?.cancel();
+    super.dispose();
   }
 
   void _openChart(ChartDefinition def) {
@@ -292,19 +338,19 @@ class _DiscoverPageState extends State<DiscoverPage> {
           if (_refreshing)
             LoadingProgressBar(
               label: '更新榜单',
-              progress:
-                  _refreshTotal > 0 ? _refreshDone / _refreshTotal : null,
-              detail:
-                  _refreshTotal > 0 ? '$_refreshDone/$_refreshTotal' : null,
+              progress: _loadTotal > 0 ? _loadDone / _loadTotal : null,
+              detail: _loadTotal > 0 ? '$_loadDone/$_loadTotal' : null,
             )
-          else if (_initializing)
+          else if (_loadingGroup || (_loadTotal > 0 && _loadDone < _loadTotal))
             LoadingProgressBar(
               label: '加载榜单',
-              progress: _initTotal > 0 ? _initDone / _initTotal : null,
-              detail: _initTotal > 0 ? '$_initDone/$_initTotal' : null,
-            ),
+              progress: _loadTotal > 0 ? _loadDone / _loadTotal : null,
+              detail: _loadTotal > 0 ? '$_loadDone/$_loadTotal' : null,
+            )
+          else if (_loadingStyle)
+            const LoadingProgressBar(label: '加载片单'),
           Expanded(
-            child: _initializing
+            child: _loadingGroup
                 ? const SkeletonDiscoverRails(railCount: 3)
                 : RefreshIndicator(
                     onRefresh: _refreshCurrentGroup,
@@ -318,7 +364,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                               final def = defs[index];
                               return _ChartRailSection(
                                 definition: def,
-                                entries: _railCache[def.key] ?? const [],
+                                entries: _railEntries[def.key] ?? const [],
                                 onOpenAll: () => _openChart(def),
                                 onTapEntry: _openDetail,
                               );
@@ -332,11 +378,18 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }
 
   Widget _buildStyleGrid(String styleKey, ColorScheme cs) {
-    final entries =
-        _fullStyleCache[styleKey] ?? _railCache[styleKey] ?? const [];
+    final entries = _styleEntries;
     final def = ChartCatalog.byKey(styleKey);
-    if (entries.isEmpty) {
+    if (_loadingStyle && entries.isEmpty) {
       return const SkeletonPosterGrid(count: 9);
+    }
+    if (entries.isEmpty) {
+      return Center(
+        child: Text(
+          '暂无影片',
+          style: TextStyle(color: cs.onSurfaceVariant),
+        ),
+      );
     }
 
     return CustomScrollView(

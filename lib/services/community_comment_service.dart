@@ -6,7 +6,7 @@ import '../data/db/app_database.dart';
 import '../data/models/community_models.dart';
 import '../data/models/video_models.dart';
 
-/// 公开短评只读聚合服务（豆瓣热门短评 + B站短评，本地 SQLite 缓存）
+/// 公开短评与简介只读聚合服务（豆瓣 + B站，默认实时拉取，仅离线下载场景按需读写本地备份）
 class CommunityCommentService {
   CommunityCommentService({AppDatabase? db, Dio? dio})
       : _db = db ?? AppDatabase.instance,
@@ -22,38 +22,31 @@ class CommunityCommentService {
               ),
             );
 
-  static const int _cacheTtlMs = 24 * 60 * 60 * 1000;
-
   final AppDatabase _db;
   final Dio _dio;
   String? _biliCookie;
-  final Map<String, Map<int, String>> _episodeTitleCache = {};
-  final Map<String, String> _synopsisCache = {};
 
-  /// 拉取影片简介（优先读本地库，缺失时从豆瓣公开条目补全并回写本地缓存）
+  /// 实时拉取影片简介（仅在离线播放模式下回退读取本地库）
   Future<String> fetchVideoSynopsis({
     required String title,
     String doubanId = '',
+    bool useOfflineCache = false,
     CancelToken? cancelToken,
   }) async {
     final clean = _cleanTitle(title);
     final key = TextNormalizer.canonicalTitleKey(clean);
     if (key.isEmpty) return '';
 
-    final mem = _synopsisCache[key];
-    if (mem != null && mem.isNotEmpty) return mem;
-
-    try {
-      final stored = await _db.findVideoByTitleOrDouban(
-        title: clean,
-        doubanId: doubanId,
-      );
-      if (stored != null && stored.summary.trim().isNotEmpty) {
-        final s = stored.summary.trim();
-        _synopsisCache[key] = s;
-        return s;
-      }
-    } catch (_) {}
+    if (useOfflineCache) {
+      try {
+        final stored = await _db.findVideoByTitleOrDouban(
+          title: clean,
+          doubanId: doubanId,
+        );
+        final cleaned = HtmlCleaner.cleanSynopsis(stored?.summary);
+        if (cleaned.isNotEmpty) return cleaned;
+      } catch (_) {}
+    }
 
     try {
       var sid = doubanId.trim();
@@ -86,11 +79,10 @@ class CommunityCommentService {
             cancelToken: cancelToken,
             options: Options(headers: headers),
           );
-          final intro = HtmlCleaner.strip(
+          final intro = HtmlCleaner.cleanSynopsis(
             (_asMap(resp.data)['intro'] ?? '').toString(),
           );
           if (intro.isNotEmpty) {
-            _synopsisCache[key] = intro;
             return intro;
           }
         } catch (_) {}
@@ -99,7 +91,7 @@ class CommunityCommentService {
     return '';
   }
 
-  /// 拉取官方分集副标题（供选集列表模式显示各集真实集名，按 1-based 集数索引）
+  /// 实时拉取官方分集副标题（供选集列表模式显示各集真实集名，按 1-based 集数索引）
   Future<Map<int, String>> fetchEpisodeTitles({
     required String title,
     CancelToken? cancelToken,
@@ -107,8 +99,6 @@ class CommunityCommentService {
     final clean = _cleanTitle(title);
     final key = TextNormalizer.canonicalTitleKey(clean);
     if (key.isEmpty) return const {};
-    final cached = _episodeTitleCache[key];
-    if (cached != null) return cached;
 
     final results = await Future.wait([
       _fetchIqiyiEpisodeTitles(clean, cancelToken: cancelToken),
@@ -124,9 +114,6 @@ class CommunityCommentService {
           merged[e.key] = e.value.trim();
         }
       }
-    }
-    if (merged.isNotEmpty) {
-      _episodeTitleCache[key] = merged;
     }
     return merged;
   }
@@ -308,26 +295,29 @@ class CommunityCommentService {
     return s;
   }
 
-  /// 读取影片公开热门短评：优先返回本地缓存，过期或为空时并发拉取豆瓣与 B站公开短评并落盘
+  /// 读取影片公开热门短评与长评：
+  /// - 默认在线场景实时并发拉取豆瓣与 B站最新评论，不读写 SQLite 缓存；
+  /// - 仅在离线下载（`saveForOffline: true`）或离线播放（`useOfflineCache: true`）时读写本地离线备份。
   Future<List<PublicComment>> fetchComments({
     required String title,
     String doubanId = '',
     CancelToken? cancelToken,
     bool forceRefresh = false,
+    bool useOfflineCache = false,
+    bool saveForOffline = false,
   }) async {
     final cleanTitle = _cleanTitle(title);
     if (cleanTitle.isEmpty) return const [];
     final videoKey = TextNormalizer.canonicalTitleKey(cleanTitle);
     if (videoKey.isEmpty) return const [];
 
-    final cached = await _db.getCachedComments(videoKey);
+    List<PublicComment> offlineBackup = const [];
     final now = DateTime.now().millisecondsSinceEpoch;
-    final hasLongCached = cached.any((c) => c.isLong);
-    if (!forceRefresh &&
-        cached.length >= 25 &&
-        hasLongCached &&
-        now - cached.first.fetchedAt < _cacheTtlMs) {
-      return cached;
+    if (useOfflineCache) {
+      offlineBackup = await _db.getCachedComments(videoKey);
+      if (!forceRefresh && offlineBackup.isNotEmpty) {
+        return offlineBackup;
+      }
     }
 
     final results = await Future.wait([
@@ -360,16 +350,19 @@ class CommunityCommentService {
     );
     final merged = [...mergedShorts, ...mergedLongs];
     if (merged.isNotEmpty) {
-      await _db.replaceCachedComments(videoKey, merged);
+      if (saveForOffline) {
+        await _db.replaceCachedComments(videoKey, merged);
+      }
       return merged;
     }
-    return cached;
+    return offlineBackup;
   }
 
-  /// 按需获取豆瓣长评完整正文并回写本地缓存
+  /// 按需实时获取豆瓣长评完整正文（仅离线模式回写本地备份）
   Future<String> fetchFullLongReview(
     PublicComment comment, {
     CancelToken? cancelToken,
+    bool saveForOffline = false,
   }) async {
     if (!comment.isLong ||
         comment.source != '豆瓣' ||
@@ -389,11 +382,13 @@ class CommunityCommentService {
       final rawHtml = (_asMap(resp.data)['content'] ?? '').toString();
       final fullText = htmlToParagraphs(rawHtml);
       if (fullText.length > comment.content.length) {
-        await _db.updateCachedCommentContent(
-          videoKey: comment.videoKey,
-          externalId: rid,
-          fullContent: fullText,
-        );
+        if (saveForOffline) {
+          await _db.updateCachedCommentContent(
+            videoKey: comment.videoKey,
+            externalId: rid,
+            fullContent: fullText,
+          );
+        }
         return fullText;
       }
     } catch (_) {}

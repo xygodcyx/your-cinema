@@ -7,6 +7,7 @@ import '../data/db/app_database.dart';
 import '../data/models/chart_models.dart';
 import '../data/models/source_models.dart';
 import '../data/models/video_models.dart';
+import 'douban_chart_service.dart';
 import 'hot_search_service.dart';
 import 'local_search_index.dart';
 import 'maccms_client.dart';
@@ -128,13 +129,16 @@ class MultiSourceSearchEngine {
     AppDatabase? db,
     MacCmsClient? client,
     StreamSpeedTester? speedTester,
+    DoubanChartService? chartService,
     LocalSearchIndex? localIndex,
     HotSearchService? hotSearchService,
   })  : _db = db ?? AppDatabase.instance,
         _client = client ?? MacCmsClient(),
         _speedTester = speedTester ?? StreamSpeedTester(),
-        _localIndex = localIndex ?? LocalSearchIndex(db: db),
-        _hotSearchService = hotSearchService ?? HotSearchService();
+        _localIndex = localIndex ??
+            LocalSearchIndex(db: db, chartService: chartService),
+        _hotSearchService = hotSearchService ??
+            HotSearchService(chartService: chartService);
 
   final AppDatabase _db;
   final MacCmsClient _client;
@@ -212,48 +216,52 @@ class MultiSourceSearchEngine {
       final libraryKeys = await _db.getLibraryNormalizedKeys();
       final isAsciiQuery = RegExp(r'^[a-zA-Z0-9\s]+$').hasMatch(keyword);
 
-      // 阶段 1：本地高性能拼音 / 模糊索引检索（Isolate 执行，不阻塞 UI）
+      // 阶段 1：本地拼音 / 模糊索引检索（仅用于拼音/错字联想展开与热度权重；
+      // 仅在「仅片库」模式才直接把本地已存片库作为结果展示，常规搜索始终实时请求远端源站）
       final indexMatches = await _localIndex.search(keyword, limit: 30);
-      final localDirect = await _db.searchLocalVideos(keyword, limit: 30);
 
-      for (final v in localDirect) {
-        final key = v.normalizedKey.isNotEmpty
-            ? v.normalizedKey
-            : TextNormalizer.canonicalTitleKey(v.title);
-        if (v.sources.isEmpty && !v.inLibrary) continue;
-        final rel = computeRelevance(normQuery, v);
-        mergedByKey[key] = _MutableHit(
-          video: v,
-          sourceNames: v.uniqueSourceNames.toSet(),
-          sourceLatencies: {},
-          isInLibrary: libraryKeys.contains(key),
-          relevance: rel > 0 ? rel : 35,
-          popularity: _localIndex.popularityFor(
-            v.title,
-            year: v.year,
-            score: v.score,
-          ),
+      if (localOnly) {
+        final localDirect = await _db.getLibraryVideos(
+          query: keyword,
+          limit: 50,
         );
-      }
+        for (final v in localDirect) {
+          final key = v.normalizedKey.isNotEmpty
+              ? v.normalizedKey
+              : TextNormalizer.canonicalTitleKey(v.title);
+          final rel = computeRelevance(normQuery, v);
+          mergedByKey[key] = _MutableHit(
+            video: v,
+            sourceNames: v.uniqueSourceNames.toSet(),
+            sourceLatencies: {},
+            isInLibrary: true,
+            relevance: rel > 0 ? rel : 35,
+            popularity: _localIndex.popularityFor(
+              v.title,
+              year: v.year,
+              score: v.score,
+            ),
+          );
+        }
 
-      // 将本地模糊/拼音命中的已缓存片源也立即展示出来
-      for (final m in indexMatches) {
-        final vid = m.doc.videoId;
-        if (vid == null || mergedByKey.containsKey(m.doc.normalizedKey)) {
-          continue;
+        for (final m in indexMatches) {
+          final vid = m.doc.videoId;
+          if (!m.doc.inLibrary ||
+              vid == null ||
+              mergedByKey.containsKey(m.doc.normalizedKey)) {
+            continue;
+          }
+          final stored = await _db.getVideoById(vid);
+          if (stored == null || !stored.inLibrary) continue;
+          mergedByKey[m.doc.normalizedKey] = _MutableHit(
+            video: stored,
+            sourceNames: stored.uniqueSourceNames.toSet(),
+            sourceLatencies: {},
+            isInLibrary: true,
+            relevance: m.matchScore,
+            popularity: m.doc.popularity,
+          );
         }
-        final stored = await _db.getVideoById(vid);
-        if (stored == null || (stored.sources.isEmpty && !stored.inLibrary)) {
-          continue;
-        }
-        mergedByKey[m.doc.normalizedKey] = _MutableHit(
-          video: stored,
-          sourceNames: stored.uniqueSourceNames.toSet(),
-          sourceLatencies: {},
-          isInLibrary: libraryKeys.contains(m.doc.normalizedKey),
-          relevance: m.matchScore,
-          popularity: m.doc.popularity,
-        );
       }
 
       // 阶段 2：拼音 / 错字自动解析为标准中文片名，供远端资源站精准爬取
@@ -503,9 +511,6 @@ class MultiSourceSearchEngine {
         if (cancelToken?.isCancelled ?? false) break;
 
         final nextVideo = hit.video.copyWith(sources: testedLines);
-        if (hit.isInLibrary && nextVideo.id != null) {
-          unawaited(_db.updateVideoSourcesSpeed(nextVideo.id!, testedLines));
-        }
         updated[idx] = hit.copyWith(
           video: nextVideo,
           sourceNames: nextVideo.uniqueSourceNames,
@@ -746,38 +751,6 @@ class MultiSourceSearchEngine {
     void Function(int doneSources, int totalSources)? onProgress,
     void Function(VideoItem partial)? onPartial,
   }) async {
-    final existing = await _db.findVideoByTitleOrDouban(
-      title: entry.title,
-      doubanId: entry.doubanId,
-    );
-    if (existing != null &&
-        existing.sources.isNotEmpty &&
-        scoreChartCandidateMatch(
-              entry,
-              existing,
-              extraAliases: extraSearchTerms,
-            ) >
-            0) {
-      if (autoSpeedTest && !existing.sources.any((s) => s.hasSpeedResult)) {
-        final tested = await _speedTester.testAndSortLines(
-          existing.sources,
-          cancelToken: cancelToken,
-          stopOnExpectedSpeed: stopOnExpectedSpeed,
-          expectedSpeedKbps: expectedSpeedKbps,
-          expectedMaxTtfbMs: expectedMaxTtfbMs,
-        );
-        if (existing.id != null) {
-          await _db.updateVideoSourcesSpeed(existing.id!, tested);
-        }
-        final res = _mergeChartIdentity(entry, existing, tested);
-        onPartial?.call(res);
-        return res;
-      }
-      final res = _mergeChartIdentity(entry, existing, existing.sources);
-      onPartial?.call(res);
-      return res;
-    }
-
     final queryCandidates = <String>[entry.title, ...extraSearchTerms];
     // 带冒号副标题的作品，仅在完整标题搜不到时尝试用副标题（如 风雪山神庙）搜，
     // 不再用过泛的主前缀（如 林冲）以免拉出大量同名老片。
@@ -1009,6 +982,7 @@ class MultiSourceSearchEngine {
       typeName: entry.genres.isNotEmpty ? entry.genres : matched.typeName,
       coverUrl:
           entry.coverUrl.isNotEmpty ? entry.coverUrl : matched.coverUrl,
+      summary: HtmlCleaner.cleanSynopsis(matched.summary),
       primarySourceName: finalLines.isNotEmpty
           ? finalLines.first.sourceName
           : matched.primarySourceName,
@@ -1171,9 +1145,7 @@ class _MutableHit {
       actors: video.actors.isNotEmpty ? video.actors : incoming.actors,
       area: video.area.isNotEmpty ? video.area : incoming.area,
       remarks: incoming.remarks.isNotEmpty ? incoming.remarks : video.remarks,
-      summary: video.summary.length >= incoming.summary.length
-          ? video.summary
-          : incoming.summary,
+      summary: HtmlCleaner.pickBetterSynopsis(incoming.summary, video.summary),
       sources: combinedLines,
     );
     if (incomingRel > relevance) relevance = incomingRel;

@@ -477,6 +477,7 @@ class AppDatabase {
           incoming
               .copyWith(
                 normalizedKey: key,
+                summary: HtmlCleaner.cleanSynopsis(incoming.summary),
                 inLibrary: inLibrary ?? incoming.inLibrary,
                 updatedAt: now,
               )
@@ -509,7 +510,10 @@ class AppDatabase {
           score: _pickRicher(incoming.score, existing.score),
           doubanId: _pickRicher(incoming.doubanId, existing.doubanId),
           tags: _pickRicher(incoming.tags, existing.tags),
-          summary: _pickRicher(incoming.summary, existing.summary),
+          summary: HtmlCleaner.pickBetterSynopsis(
+            incoming.summary,
+            existing.summary,
+          ),
           primarySourceName: incoming.primarySourceName.isNotEmpty
               ? incoming.primarySourceName
               : existing.primarySourceName,
@@ -577,7 +581,13 @@ class AppDatabase {
         if (rows.isEmpty) {
           vid = await txn.insert(
             'videos',
-            incoming.copyWith(normalizedKey: key, updatedAt: now).toMap(),
+            incoming
+                .copyWith(
+                  normalizedKey: key,
+                  summary: HtmlCleaner.cleanSynopsis(incoming.summary),
+                  updatedAt: now,
+                )
+                .toMap(),
           );
         } else {
           final existing = VideoItem.fromMap(rows.first);
@@ -602,7 +612,10 @@ class AppDatabase {
               'score': _pickRicher(incoming.score, existing.score),
               'douban_id': _pickRicher(incoming.doubanId, existing.doubanId),
               'tags': _pickRicher(incoming.tags, existing.tags),
-              'summary': _pickRicher(incoming.summary, existing.summary),
+              'summary': HtmlCleaner.pickBetterSynopsis(
+                incoming.summary,
+                existing.summary,
+              ),
               'updated_at': now,
             },
             where: 'id = ?',
@@ -1063,6 +1076,63 @@ class AppDatabase {
     final db = await database;
     await db.delete('video_sources');
     await db.delete('videos');
+  }
+
+  /// 清理历史遗留的动态数据缓存（榜单缓存、后台静默预采影片、非离线下载影片的评论与弹幕缓存），
+  /// 完整保留用户手动入库影片、观影历史、追片订阅、想看同步与离线下载内容。
+  Future<void> purgeLegacyDynamicCache() async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('chart_items');
+
+      // 仅删除未入库且未被历史/下载/追片/想看引用的后台预采缓存影片（级联清理 video_sources）
+      await txn.execute('''
+        DELETE FROM videos
+        WHERE in_library = 0
+          AND id NOT IN (SELECT video_id FROM watch_history WHERE video_id IS NOT NULL)
+          AND id NOT IN (SELECT video_id FROM downloads WHERE video_id IS NOT NULL)
+          AND id NOT IN (SELECT video_id FROM series_subscriptions WHERE video_id IS NOT NULL)
+          AND id NOT IN (SELECT matched_video_id FROM platform_sync_items WHERE matched_video_id IS NOT NULL)
+      ''');
+
+      final dlRows = await txn.rawQuery(
+        'SELECT DISTINCT video_title FROM downloads',
+      );
+      if (dlRows.isEmpty) {
+        await txn.delete('video_comments');
+        await txn.delete('danmaku_cache');
+      } else {
+        final keepKeys = <String>{};
+        for (final row in dlRows) {
+          final rawTitle = (row['video_title'] as String?) ?? '';
+          final stripped = rawTitle
+              .replaceAll(RegExp(r'[（(][^）)]*[）)]'), '')
+              .replaceAll(RegExp(r'\[[^\]]*\]'), '')
+              .trim();
+          final k1 = TextNormalizer.canonicalTitleKey(rawTitle);
+          final k2 = TextNormalizer.canonicalTitleKey(stripped);
+          if (k1.isNotEmpty) keepKeys.add(k1);
+          if (k2.isNotEmpty) keepKeys.add(k2);
+        }
+        if (keepKeys.isEmpty) {
+          await txn.delete('video_comments');
+          await txn.delete('danmaku_cache');
+        } else {
+          final placeholders = List.filled(keepKeys.length, '?').join(',');
+          final args = keepKeys.toList();
+          await txn.delete(
+            'video_comments',
+            where: 'video_key NOT IN ($placeholders)',
+            whereArgs: args,
+          );
+          await txn.delete(
+            'danmaku_cache',
+            where: 'video_key NOT IN ($placeholders)',
+            whereArgs: args,
+          );
+        }
+      }
+    });
   }
 
   // ==================== Charts (权威榜单缓存) ====================

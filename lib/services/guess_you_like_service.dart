@@ -1,6 +1,7 @@
 import '../data/db/app_database.dart';
 import '../data/models/chart_models.dart';
 import '../data/models/video_models.dart';
+import 'douban_chart_service.dart';
 import 'local_search_index.dart';
 
 class GuessRecommendation {
@@ -28,10 +29,14 @@ class GuessYouLikeService {
   GuessYouLikeService({
     AppDatabase? db,
     LocalSearchIndex? searchIndex,
+    DoubanChartService? chartService,
   })  : _db = db ?? AppDatabase.instance,
-        _searchIndex = searchIndex ?? LocalSearchIndex(db: db);
+        _chartService = chartService ?? DoubanChartService(),
+        _searchIndex = searchIndex ??
+            LocalSearchIndex(db: db, chartService: chartService);
 
   final AppDatabase _db;
+  final DoubanChartService _chartService;
   final LocalSearchIndex _searchIndex;
 
   List<GuessRecommendation> _pool = const [];
@@ -65,7 +70,7 @@ class GuessYouLikeService {
   Future<List<GuessRecommendation>> _buildPool(
     List<String> recentSearches,
   ) async {
-    final allCharts = await _db.getAllChartEntries();
+    final allCharts = await _chartService.loadAllStaticEntries();
     if (allCharts.isEmpty) return const [];
 
     final history = await _db.getWatchHistory(limit: 10);

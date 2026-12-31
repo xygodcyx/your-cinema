@@ -7,10 +7,10 @@ import 'package:provider/provider.dart';
 import '../../core/theme/theme_controller.dart';
 import '../../core/ui/responsive.dart';
 import '../../data/db/app_database.dart';
-import '../../data/models/media_models.dart';
 import '../../data/models/source_models.dart';
 import '../../services/app_update_service.dart';
 import '../../services/crawler_service.dart';
+import '../../services/image_cache_service.dart';
 import '../../services/maccms_client.dart';
 import '../widgets/about_disclaimer_sheet.dart';
 import '../widgets/app_snack_bar.dart';
@@ -30,7 +30,7 @@ class SourcesPage extends StatefulWidget {
 class _SourcesPageState extends State<SourcesPage> {
   final MacCmsClient _client = MacCmsClient();
   List<CollectSource> _sources = const [];
-  LibraryStats? _stats;
+  int? _imageCacheBytes;
   bool _loading = true;
   bool _testingAll = false;
   int _testDone = 0;
@@ -54,11 +54,11 @@ class _SourcesPageState extends State<SourcesPage> {
     final db = AppDatabase.instance;
     await db.ensureDefaultSourcesSeeded();
     final list = await db.getCollectSources();
-    final stats = await db.getLibraryStats();
+    final imageBytes = await ImageCacheService.getDiskCacheBytes();
     if (!mounted) return;
     setState(() {
       _sources = list;
-      _stats = stats;
+      _imageCacheBytes = imageBytes;
       _loading = false;
     });
   }
@@ -567,13 +567,13 @@ class _SourcesPageState extends State<SourcesPage> {
                   dense: true,
                   visualDensity: VisualDensity.compact,
                   title: const Text(
-                    '本地缓存',
+                    '图片缓存',
                     style: TextStyle(fontWeight: FontWeight.w600),
                   ),
                   subtitle: Text(
-                    _stats == null
+                    _imageCacheBytes == null
                         ? '读取中'
-                        : '影片 ${_stats!.videoCount}  线路 ${_stats!.sourceLineCount}  离线 ${_stats!.downloadCount}',
+                        : ImageCacheService.formatBytes(_imageCacheBytes!),
                     style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
                   ),
                   trailing: TextButton(
@@ -581,10 +581,11 @@ class _SourcesPageState extends State<SourcesPage> {
                       visualDensity: VisualDensity.compact,
                     ),
                     onPressed: () async {
-                      await AppDatabase.instance.clearVideosCache();
+                      await ImageCacheService.clearAll();
+                      await AppDatabase.instance.purgeLegacyDynamicCache();
                       await _load();
                       if (!context.mounted) return;
-                      AppSnackBar.show(context, '已清空本地缓存');
+                      AppSnackBar.show(context, '已清空图片缓存');
                     },
                     child: const Text('清空'),
                   ),

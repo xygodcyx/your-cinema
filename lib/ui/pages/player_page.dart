@@ -14,7 +14,6 @@ import '../../data/db/app_database.dart';
 import '../../data/models/community_models.dart';
 import '../../data/models/media_models.dart';
 import '../../data/models/video_models.dart';
-import '../../services/background_chart_collector.dart';
 import '../../services/community_comment_service.dart';
 import '../../services/danmaku_service.dart';
 import '../../services/download_manager.dart';
@@ -117,7 +116,6 @@ class _PlayerPageState extends State<PlayerPage> {
   Timer? _bufferDebounceTimer;
   Timer? _historyTimer;
   bool _autoNextTriggered = false;
-  BackgroundChartCollector? _bgCollector;
 
   // 多平台合并弹幕 + 广告过滤与时间轴校准 + 分集标题状态
   DanmakuBundle? _danmakuBundle;
@@ -171,11 +169,9 @@ class _PlayerPageState extends State<PlayerPage> {
         : (_episodes.length > _episodeIdx
             ? _episodes[_episodeIdx].title
             : '正片');
-    _summary = widget.video?.summary.trim() ?? '';
+    _summary = HtmlCleaner.cleanSynopsis(widget.video?.summary);
     _doubanId = widget.video?.doubanId.trim() ?? '';
     NativeBridge.setKeepScreenOn(true);
-    _bgCollector = context.read<BackgroundChartCollector?>();
-    _bgCollector?.setUserBusy(true);
     _preloadDeviceMediaLevels();
     _loadEpisodeTitlesIfMulti();
     _hydrateVideoSynopsis();
@@ -184,28 +180,31 @@ class _PlayerPageState extends State<PlayerPage> {
 
   Future<void> _hydrateVideoSynopsis() async {
     if (_summary.isNotEmpty && _doubanId.isNotEmpty) return;
-    try {
-      VideoItem? stored;
-      if (widget.video?.id != null) {
-        stored = await AppDatabase.instance.getVideoById(widget.video!.id!);
-      }
-      stored ??= await AppDatabase.instance.findVideoByTitleOrDouban(
-        title: widget.title,
-        doubanId: _doubanId,
-      );
-      if (mounted && stored != null) {
-        final nextSummary =
-            _summary.isNotEmpty ? _summary : stored.summary.trim();
-        final nextDouban =
-            _doubanId.isNotEmpty ? _doubanId : stored.doubanId.trim();
-        if (nextSummary != _summary || nextDouban != _doubanId) {
-          setState(() {
-            _summary = nextSummary;
-            _doubanId = nextDouban;
-          });
+    if (widget.isLocalFile) {
+      try {
+        VideoItem? stored;
+        if (widget.video?.id != null) {
+          stored = await AppDatabase.instance.getVideoById(widget.video!.id!);
         }
-      }
-    } catch (_) {}
+        stored ??= await AppDatabase.instance.findVideoByTitleOrDouban(
+          title: widget.title,
+          doubanId: _doubanId,
+        );
+        if (mounted && stored != null) {
+          final nextSummary = _summary.isNotEmpty
+              ? _summary
+              : HtmlCleaner.cleanSynopsis(stored.summary);
+          final nextDouban =
+              _doubanId.isNotEmpty ? _doubanId : stored.doubanId.trim();
+          if (nextSummary != _summary || nextDouban != _doubanId) {
+            setState(() {
+              _summary = nextSummary;
+              _doubanId = nextDouban;
+            });
+          }
+        }
+      } catch (_) {}
+    }
 
     if (!mounted || _summary.isNotEmpty) return;
     final svc = context.read<CommunityCommentService?>();
@@ -216,10 +215,11 @@ class _PlayerPageState extends State<PlayerPage> {
     final fetched = await svc.fetchVideoSynopsis(
       title: widget.title,
       doubanId: _doubanId,
+      useOfflineCache: widget.isLocalFile,
       cancelToken: token,
     );
     if (!mounted || token.isCancelled || fetched.isEmpty) return;
-    setState(() => _summary = fetched);
+    setState(() => _summary = HtmlCleaner.cleanSynopsis(fetched));
   }
 
   Future<void> _bootstrapPlayback() async {
@@ -320,6 +320,8 @@ class _PlayerPageState extends State<PlayerPage> {
       doubanId: _doubanId,
       durationSeconds: durationSeconds,
       forceRefresh: forceRefresh,
+      useOfflineCache: widget.isLocalFile,
+      saveForOffline: widget.isLocalFile,
       cancelToken: token,
     );
     if (!mounted || token.isCancelled) return;
@@ -1068,7 +1070,6 @@ class _PlayerPageState extends State<PlayerPage> {
 
   @override
   void dispose() {
-    _bgCollector?.setUserBusy(false);
     _hideTimer?.cancel();
     _lockHideTimer?.cancel();
     _hudHideTimer?.cancel();
@@ -1486,6 +1487,7 @@ class _PlayerPageState extends State<PlayerPage> {
         CommunityReviewsSection(
           title: widget.title,
           doubanId: _doubanId,
+          useOfflineCache: widget.isLocalFile,
         ),
       ],
     );

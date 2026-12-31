@@ -14,10 +14,12 @@ class CommunityReviewsSection extends StatefulWidget {
     super.key,
     required this.title,
     this.doubanId = '',
+    this.useOfflineCache = false,
   });
 
   final String title;
   final String doubanId;
+  final bool useOfflineCache;
 
   @override
   State<CommunityReviewsSection> createState() =>
@@ -66,6 +68,7 @@ class _CommunityReviewsSectionState extends State<CommunityReviewsSection> {
     final list = await svc.fetchComments(
       title: widget.title,
       doubanId: widget.doubanId,
+      useOfflineCache: widget.useOfflineCache,
       cancelToken: token,
     );
     if (!mounted || token.isCancelled) return;
@@ -88,6 +91,7 @@ class _CommunityReviewsSectionState extends State<CommunityReviewsSection> {
       builder: (_) => _LongReviewReaderSheet(
         comment: comment,
         commentService: svc,
+        saveForOffline: widget.useOfflineCache,
         onFullTextLoaded: (full) {
           if (!mounted) return;
           setState(() {
@@ -361,11 +365,13 @@ class _LongReviewReaderSheet extends StatefulWidget {
     required this.comment,
     required this.commentService,
     required this.onFullTextLoaded,
+    this.saveForOffline = false,
   });
 
   final PublicComment comment;
   final CommunityCommentService commentService;
   final ValueChanged<String> onFullTextLoaded;
+  final bool saveForOffline;
 
   @override
   State<_LongReviewReaderSheet> createState() => _LongReviewReaderSheetState();
@@ -391,6 +397,7 @@ class _LongReviewReaderSheetState extends State<_LongReviewReaderSheet> {
     setState(() => _loadingFull = true);
     final full = await widget.commentService.fetchFullLongReview(
       widget.comment,
+      saveForOffline: widget.saveForOffline,
       cancelToken: _token,
     );
     if (!mounted || _token.isCancelled) return;

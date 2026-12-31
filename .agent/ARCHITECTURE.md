@@ -33,8 +33,10 @@
 ### 2.2 播放器、弹幕、去广告与评论
 - `lib/ui/pages/player_page.dart`：移动竖屏/全屏 + 桌面（`>= 920px`）左侧影院区/右侧信息分栏；支持手势（左亮右系统音量、横滑快进、长按倍速、右侧居中锁定）、键盘快捷键（`Space`/`←`/`→`/`↑`/`↓`/`L`/`F`/`Esc`）与鼠标悬停显控。
 - `lib/services/hls_ad_cleaner.dart` + `lib/services/local_media_server.dart`：自动识别并剔除 HLS 异源/不连续广告切片，通过本地回环虚拟 `.m3u8` 代理播放，并输出时间轴映射供弹幕校准。
-- `lib/services/danmaku_service.dart` + `lib/ui/widgets/danmaku_overlay.dart` + `danmaku_settings_panel.dart`：聚合 B站/爱奇艺/腾讯/芒果公开弹幕，zlib 压缩缓存于 SQLite，支持独立设置面板与时间偏移校准。
-- `lib/services/community_comment_service.dart`：拉取公开短评、长评全文、剧集单集标题与简介。
+- `lib/services/danmaku_service.dart` + `lib/ui/widgets/danmaku_overlay.dart` + `danmaku_settings_panel.dart`：聚合 B站/爱奇艺/腾讯/芒果公开弹幕，在线播放实时拉取不落盘，仅离线下载按需压缩保存于 SQLite，支持独立设置面板与时间偏移校准。
+- `lib/services/community_comment_service.dart`：实时拉取公开短评、长评全文、影片简介与剧集单集标题（仅离线下载按需保留本地备份）。
+- `lib/services/image_cache_service.dart`：仅管理静态图片资源（海报、头像）的磁盘与内存缓存统计与清理，不缓存动态业务数据。
+- `lib/data/models/video_models.dart` (`HtmlCleaner.cleanSynopsis` / `pickBetterSynopsis`)：统一清洗简介中的 HTML 实体、不可见控制符、装饰符号、占位刷屏与重复词句。
 - `lib/services/dlna_cast_service.dart`：纯 Dart SSDP 发现 + SOAP AVTransport 局域网投屏（兼容在线与本地离线文件）。
 
 ### 2.3 离线下载与追片自动下载
@@ -51,18 +53,18 @@
 ## 3. SQLite 数据库表（`_dbVersion = 6`）
 
 表定义均位于 `lib/data/db/app_database.dart`：
-1. `videos`（影片主表，含 `in_library` 区分手动入库与后台缓存）
-2. `video_sources`（多线路与测速字段 `speed_latency_ms`/`speed_kbps`/`speed_grade`）
+1. `videos`（影片主表，保存用户手动入库与离线/追片/历史关联元数据，不再做后台静默预采缓存）
+2. `video_sources`（已入库或同步影片的线路记录；详情页实时获取最新线路）
 3. `collect_sources`（自定义与预设苹果 CMS 源站）
-4. `chart_items`（33 个榜单缓存）
+4. `chart_items`（历史遗留表，启动时自动清理；榜单改为实时拉取，静态快照 `assets/data/curated_charts.json` 仅作离线兜底与拼音词库）
 5. `watch_history`（播放进度，按 `video_id` 唯一）
 6. `favorites`（收藏预留表）
 7. `search_history`（最近搜索）
 8. `downloads`（离线下载任务，按 `task_key` 唯一）
 9. `platform_accounts`（已绑定外部影视平台账号/Token）
 10. `platform_sync_items`（外部平台「想看」同步条目）
-11. `video_comments`（短评与长评缓存）
-12. `danmaku_cache`（zlib 压缩弹幕缓存）
+11. `video_comments`（仅保存离线下载影片的短评/长评备份，在线浏览实时拉取）
+12. `danmaku_cache`（仅保存离线下载影片的 zlib 压缩弹幕备份，在线播放实时拉取）
 13. `series_subscriptions`（追片自动下载订阅规则）
 
 > 升级表结构必须递增 `_dbVersion` 并在 `_onUpgrade` 中使用幂等/增量 SQL，严禁破坏已有本地数据。

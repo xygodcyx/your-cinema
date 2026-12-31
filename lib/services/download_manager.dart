@@ -537,24 +537,28 @@ class DownloadManager extends ChangeNotifier {
       } catch (_) {}
     }
 
-    // 1. 拉取并本地缓存该集多平台合并弹幕
+    // 1. 拉取并保存该集离线弹幕
     unawaited(() async {
       try {
         await _danmakuService.loadMergedDanmaku(
           title: task.videoTitle,
           episodeTitle: task.episodeTitle,
           doubanId: doubanId,
+          useOfflineCache: true,
+          saveForOffline: true,
         );
       } catch (_) {}
     }());
 
-    // 2. 同部影片短评每轮仅拉取一次
+    // 2. 同部影片短评每轮仅拉取一次供离线查看
     if (_commentsSyncedGroups.add(gKey)) {
       unawaited(() async {
         try {
           await _commentService.fetchComments(
             title: task.videoTitle,
             doubanId: doubanId,
+            useOfflineCache: true,
+            saveForOffline: true,
           );
         } catch (_) {}
       }());
@@ -587,6 +591,7 @@ class DownloadManager extends ChangeNotifier {
             title: group.videoTitle,
             doubanId: doubanId,
             forceRefresh: forceRefresh,
+            saveForOffline: true,
           )
           .catchError((_) => const <PublicComment>[]);
 
@@ -607,6 +612,7 @@ class DownloadManager extends ChangeNotifier {
               episodeTitle: t.episodeTitle,
               doubanId: doubanId,
               forceRefresh: forceRefresh,
+              saveForOffline: true,
             );
             totalDanmaku += bundle.totalCount;
             if (bundle.totalCount > 0) syncedEps++;

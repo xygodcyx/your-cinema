@@ -6,7 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/ui/responsive.dart';
 import '../../data/db/app_database.dart';
-import '../../services/background_chart_collector.dart';
+import '../../services/douban_chart_service.dart';
 import '../../services/guess_you_like_service.dart';
 import '../../services/hot_search_service.dart';
 import '../../services/search_engine.dart';
@@ -74,7 +74,11 @@ class _SearchPageState extends State<SearchPage> {
 
   void _loadInitialData() {
     final engine = context.read<MultiSourceSearchEngine>();
-    _guessService ??= GuessYouLikeService(searchIndex: engine.localIndex);
+    final chartSvc = context.read<DoubanChartService>();
+    _guessService ??= GuessYouLikeService(
+      searchIndex: engine.localIndex,
+      chartService: chartSvc,
+    );
 
     // 三个区块完全独立并发加载，互不阻塞，各自以骨架屏过渡
     unawaited(_loadHistoryAndGuess());
@@ -83,7 +87,11 @@ class _SearchPageState extends State<SearchPage> {
 
   Future<void> _loadHistoryAndGuess({bool silent = false}) async {
     final engine = context.read<MultiSourceSearchEngine>();
-    _guessService ??= GuessYouLikeService(searchIndex: engine.localIndex);
+    final chartSvc = context.read<DoubanChartService>();
+    _guessService ??= GuessYouLikeService(
+      searchIndex: engine.localIndex,
+      chartService: chartSvc,
+    );
 
     if (!silent && mounted) {
       setState(() {
@@ -126,7 +134,11 @@ class _SearchPageState extends State<SearchPage> {
   Future<void> _refreshGuessYouLike() async {
     if (_refreshingGuess) return;
     final engine = context.read<MultiSourceSearchEngine>();
-    _guessService ??= GuessYouLikeService(searchIndex: engine.localIndex);
+    final chartSvc = context.read<DoubanChartService>();
+    _guessService ??= GuessYouLikeService(
+      searchIndex: engine.localIndex,
+      chartService: chartSvc,
+    );
     setState(() => _refreshingGuess = true);
 
     final next = await _guessService!.getRecommendations(
@@ -189,9 +201,6 @@ class _SearchPageState extends State<SearchPage> {
     final token = CancelToken();
     _cancelToken = token;
 
-    final collector = context.read<BackgroundChartCollector?>();
-    collector?.setUserBusy(true);
-
     setState(() {
       _suggestions = const [];
       _selectedSourceFilter = null;
@@ -212,7 +221,6 @@ class _SearchPageState extends State<SearchPage> {
         _searchPending = false;
       });
       if (!event.isSearching) {
-        collector?.setUserBusy(false);
         unawaited(_loadHistoryAndGuess(silent: true));
       }
     });
@@ -377,7 +385,6 @@ class _SearchPageState extends State<SearchPage> {
 
   @override
   void dispose() {
-    context.read<BackgroundChartCollector?>()?.setUserBusy(false);
     _cancelToken?.cancel();
     _speedToken?.cancel();
     _suggestToken?.cancel();
@@ -654,10 +661,15 @@ class _SearchPageState extends State<SearchPage> {
                   icon: const Icon(Icons.library_add_outlined, size: 19),
                 ),
           onTap: () {
+            final needFreshSources =
+                _localOnly || res.isSearching || v.sources.isEmpty;
             Navigator.of(context)
                 .push(
               MaterialPageRoute<void>(
-                builder: (_) => VideoDetailPage.fromVideo(video: v),
+                builder: (_) => VideoDetailPage.fromVideo(
+                  video: v,
+                  fetchFreshSources: needFreshSources,
+                ),
               ),
             )
                 .then((_) async {

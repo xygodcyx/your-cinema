@@ -47,17 +47,8 @@ class HotSearchService {
   final Dio _dio;
   final DoubanChartService _chartService;
 
-  HotSearchSnapshot? _cached;
-  int _cachedAtMs = 0;
-
-  Future<HotSearchSnapshot> fetchHotSearches({bool forceRefresh = false}) async {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (!forceRefresh &&
-        _cached != null &&
-        _cached!.items.isNotEmpty &&
-        now - _cachedAtMs < 10 * 60 * 1000) {
-      return _cached!;
-    }
+  /// 每次实时从豆瓣与爱奇艺接口获取最新热搜（不做内存或本地缓存）
+  Future<HotSearchSnapshot> fetchHotSearches({bool forceRefresh = true}) async {
 
     final results = await Future.wait([
       _fetchDoubanRealtime('movie_real_time_hotest'),
@@ -115,10 +106,11 @@ class HotSearchService {
       }
     }
 
-    // 离线降级：使用本地缓存的实时热榜
+    // 离线降级：仅在实时接口全部不可用时回退内置静态快照
     if (merged.isEmpty) {
-      final localMovies = await _chartService.loadChart('hot_movie', limit: 8);
-      final localTvs = await _chartService.loadChart('hot_tv', limit: 8);
+      final localMovies =
+          await _chartService.loadStaticChart('hot_movie', limit: 8);
+      final localTvs = await _chartService.loadStaticChart('hot_tv', limit: 8);
       for (var i = 0; i < 8; i++) {
         if (i < localMovies.length) {
           addItem(
@@ -137,13 +129,10 @@ class HotSearchService {
     final timeStr =
         '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
 
-    final snapshot = HotSearchSnapshot(
+    return HotSearchSnapshot(
       items: merged.take(16).toList(),
       updatedLabel: timeStr,
     );
-    _cached = snapshot;
-    _cachedAtMs = now;
-    return snapshot;
   }
 
   Future<List<({String title, String score})>> _fetchDoubanRealtime(

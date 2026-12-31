@@ -5,15 +5,16 @@ import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 
 import '../data/charts/chart_catalog.dart';
-import '../data/db/app_database.dart';
 import '../data/models/chart_models.dart';
 
+/// 豆瓣权威榜单实时拉取服务：
+/// - 默认每次直接从豆瓣 Rexxar 官方接口实时拉取最新榜单，不写入 SQLite 动态缓存；
+/// - 应用内置静态快照 `assets/data/curated_charts.json` 仅用于无在线榜单接口的主题片单（如哲思）、
+///   离线兜底与本地拼音词库。
 class DoubanChartService {
   DoubanChartService({
-    AppDatabase? db,
     Dio? dio,
-  })  : _db = db ?? AppDatabase.instance,
-        _dio = dio ??
+  }) : _dio = dio ??
             Dio(
               BaseOptions(
                 connectTimeout: const Duration(seconds: 8),
@@ -32,30 +33,33 @@ class DoubanChartService {
         'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
   };
 
-  final AppDatabase _db;
   final Dio _dio;
-  bool _seeded = false;
+  Map<String, List<ChartEntry>>? _staticAssetCharts;
+  Future<Map<String, List<ChartEntry>>>? _loadingStatic;
 
-  Future<void> ensureSeededFromAsset() async {
-    if (_seeded) return;
-    final existingCount = await _db.getChartItemCount();
-    if (existingCount > 0) {
-      _seeded = true;
-      return;
-    }
-
-    final rawJson = await rootBundle.loadString(
-      'assets/data/curated_charts.json',
-    );
-    final parsed = await Isolate.run(() => _parseSeedJson(rawJson));
-    await _db.seedChartsBatch(parsed);
-    _seeded = true;
+  Future<Map<String, List<ChartEntry>>> _loadStaticAssetMap() async {
+    final existing = _staticAssetCharts;
+    if (existing != null) return existing;
+    _loadingStatic ??= () async {
+      try {
+        final rawJson = await rootBundle.loadString(
+          'assets/data/curated_charts.json',
+        );
+        final parsed = await Isolate.run(() => _parseSeedJson(rawJson));
+        _staticAssetCharts = parsed;
+        return parsed;
+      } catch (_) {
+        return const <String, List<ChartEntry>>{};
+      } finally {
+        _loadingStatic = null;
+      }
+    }();
+    return _loadingStatic!;
   }
 
   static Map<String, List<ChartEntry>> _parseSeedJson(String rawJson) {
     final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
-    final generatedAt =
-        (decoded['generatedAt'] as num?)?.toInt() ??
+    final generatedAt = (decoded['generatedAt'] as num?)?.toInt() ??
         DateTime.now().millisecondsSinceEpoch;
     final chartsRaw = decoded['charts'] as Map<String, dynamic>? ?? const {};
     final out = <String, List<ChartEntry>>{};
@@ -69,34 +73,84 @@ class DoubanChartService {
     return out;
   }
 
-  Future<List<ChartEntry>> loadChart(
+  /// 读取内置静态资源中的单榜快照（仅作静态主题榜或离线兜底，不涉及动态缓存）
+  Future<List<ChartEntry>> loadStaticChart(
     String chartKey, {
     int? limit,
   }) async {
-    await ensureSeededFromAsset();
-    return _db.getChartEntries(chartKey, limit: limit);
+    final map = await _loadStaticAssetMap();
+    final list = map[chartKey] ?? const <ChartEntry>[];
+    if (limit != null && list.length > limit) {
+      return list.take(limit).toList();
+    }
+    return list;
   }
 
-  /// 从豆瓣 Rexxar 官方榜单接口实时刷新，失败时保留本地缓存数据
-  Future<List<ChartEntry>> refreshChart(ChartDefinition def) async {
+  /// 读取内置静态资源中的全部榜单条目（用于拼音词库与推荐画像）
+  Future<List<ChartEntry>> loadAllStaticEntries() async {
+    final map = await _loadStaticAssetMap();
+    if (map.isEmpty) return const [];
+    final out = <ChartEntry>[];
+    for (final list in map.values) {
+      out.addAll(list);
+    }
+    return out;
+  }
+
+  /// 实时获取榜单数据（不读写 SQLite 动态缓存；仅无官方接口或离线失败时回退内置静态快照）
+  Future<List<ChartEntry>> loadChart(
+    String chartKey, {
+    int? limit,
+    CancelToken? cancelToken,
+    void Function(List<ChartEntry> partial)? onPartial,
+  }) async {
+    final def = ChartCatalog.byKey(chartKey);
+    if (def == null || def.rexxarIds.isEmpty) {
+      return loadStaticChart(chartKey, limit: limit);
+    }
+    return refreshChart(
+      def,
+      limit: limit,
+      cancelToken: cancelToken,
+      onPartial: onPartial,
+    );
+  }
+
+  /// 从豆瓣 Rexxar 官方榜单接口实时拉取最新条目
+  Future<List<ChartEntry>> refreshChart(
+    ChartDefinition def, {
+    int? limit,
+    CancelToken? cancelToken,
+    void Function(List<ChartEntry> partial)? onPartial,
+  }) async {
     if (def.rexxarIds.isEmpty) {
-      return loadChart(def.key);
+      return loadStaticChart(def.key, limit: limit);
     }
 
     final now = DateTime.now().millisecondsSinceEpoch;
     final seenIds = <String>{};
     final seenTitles = <String>{};
     final collected = <ChartEntry>[];
-    final maxPerCollection = def.key == 'douban_top250' ? 250 : 40;
+    final maxPerCollection = limit ?? (def.key == 'douban_top250' ? 250 : 40);
 
     for (final cid in def.rexxarIds) {
+      if (cancelToken?.isCancelled ?? false) break;
+      if (limit != null && collected.length >= limit) break;
+
       var start = 0;
       while (start < maxPerCollection) {
-        final count = (maxPerCollection - start).clamp(1, 50);
+        if (cancelToken?.isCancelled ?? false) break;
+        if (limit != null && collected.length >= limit) break;
+
+        final remaining = limit != null
+            ? (limit - collected.length + 4)
+            : (maxPerCollection - start);
+        final count = remaining.clamp(1, 50);
         try {
           final resp = await _dio.get<dynamic>(
             'https://m.douban.com/rexxar/api/v2/subject_collection/$cid/items',
             queryParameters: {'start': start, 'count': count},
+            cancelToken: cancelToken,
           );
           final data = resp.data;
           if (data is! Map<String, dynamic>) break;
@@ -104,6 +158,7 @@ class DoubanChartService {
               (data['subject_collection_items'] as List<dynamic>?) ?? const [];
           if (rawItems.isEmpty) break;
 
+          var addedThisPage = 0;
           for (final raw in rawItems) {
             if (raw is! Map<String, dynamic>) continue;
             final entry = parseRexxarItem(
@@ -121,6 +176,15 @@ class DoubanChartService {
             if (entry.doubanId.isNotEmpty) seenIds.add(entry.doubanId);
             seenTitles.add(entry.title);
             collected.add(entry);
+            addedThisPage++;
+            if (limit != null && collected.length >= limit) break;
+          }
+
+          if (addedThisPage > 0 && !(cancelToken?.isCancelled ?? false)) {
+            final snap = limit != null && collected.length > limit
+                ? collected.take(limit).toList()
+                : List<ChartEntry>.unmodifiable(collected);
+            onPartial?.call(snap);
           }
 
           final total = (data['total'] as num?)?.toInt() ?? 0;
@@ -132,32 +196,63 @@ class DoubanChartService {
       }
     }
 
-    if (collected.isNotEmpty) {
-      await _db.replaceChartEntries(def.key, collected);
-      return collected;
+    if (cancelToken?.isCancelled ?? false) {
+      return const [];
     }
-    return loadChart(def.key);
+    if (collected.isNotEmpty) {
+      return limit != null && collected.length > limit
+          ? collected.take(limit).toList()
+          : collected;
+    }
+    return loadStaticChart(def.key, limit: limit);
   }
 
-  Future<void> refreshGroup(
+  /// 并发实时拉取整组榜单（限制并发数防限流，每完成一榜即回调更新界面）
+  Future<Map<String, List<ChartEntry>>> fetchGroupLive(
     ChartGroup group, {
+    int? limit,
+    int concurrency = 4,
+    CancelToken? cancelToken,
+    void Function(String chartKey, List<ChartEntry> entries)? onChartLoaded,
     void Function(int done, int total)? onProgress,
   }) async {
-    final targets = ChartCatalog.byGroup(group).take(4).toList();
-    if (targets.isEmpty) return;
+    final targets = ChartCatalog.byGroup(group);
+    if (targets.isEmpty) return const {};
+
+    final result = <String, List<ChartEntry>>{};
     var done = 0;
+    var nextIdx = 0;
     onProgress?.call(0, targets.length);
-    await Future.wait(
-      targets.map((d) async {
+
+    Future<void> worker() async {
+      while (!(cancelToken?.isCancelled ?? false)) {
+        final idx = nextIdx++;
+        if (idx >= targets.length) break;
+        final def = targets[idx];
         try {
-          await refreshChart(d);
+          final entries = await refreshChart(
+            def,
+            limit: limit,
+            cancelToken: cancelToken,
+          );
+          if (!(cancelToken?.isCancelled ?? false)) {
+            result[def.key] = entries;
+            onChartLoaded?.call(def.key, entries);
+          }
         } catch (_) {
         } finally {
-          done++;
-          onProgress?.call(done, targets.length);
+          if (!(cancelToken?.isCancelled ?? false)) {
+            done++;
+            onProgress?.call(done, targets.length);
+          }
         }
-      }),
-    );
+      }
+    }
+
+    final workerCount =
+        targets.length < concurrency ? targets.length : concurrency;
+    await Future.wait(List.generate(workerCount, (_) => worker()));
+    return result;
   }
 
   static ChartEntry? parseRexxarItem({

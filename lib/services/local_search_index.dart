@@ -5,6 +5,7 @@ import 'package:pinyin/pinyin.dart';
 import '../data/db/app_database.dart';
 import '../data/models/chart_models.dart';
 import '../data/models/video_models.dart';
+import 'douban_chart_service.dart';
 
 class IndexedMediaDoc {
   const IndexedMediaDoc({
@@ -97,9 +98,14 @@ class _RawDocSeed {
 ///   跳字子序列（流浪球）与编辑距离容错（哈利伯特）；
 /// - 融合实时热榜/豆瓣高分/上映年份的热度优先智能排序。
 class LocalSearchIndex {
-  LocalSearchIndex({AppDatabase? db}) : _db = db ?? AppDatabase.instance;
+  LocalSearchIndex({
+    AppDatabase? db,
+    DoubanChartService? chartService,
+  })  : _db = db ?? AppDatabase.instance,
+        _chartService = chartService ?? DoubanChartService();
 
   final AppDatabase _db;
+  final DoubanChartService _chartService;
 
   List<IndexedMediaDoc> _docs = const [];
   final Map<String, int> _popularityByKey = {};
@@ -157,8 +163,8 @@ class LocalSearchIndex {
   }
 
   Future<void> _rebuildInternal() async {
-    final charts = await _db.getAllChartEntries();
-    final videos = await _db.getAllLocalVideosWithSources(limit: 2000);
+    final charts = await _chartService.loadAllStaticEntries();
+    final videos = await _db.getLibraryVideos(limit: 2000);
 
     final byKey = <String, _RawDocSeed>{};
 
