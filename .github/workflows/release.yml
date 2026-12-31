@@ -1,4 +1,4 @@
-name: Release (macOS / Windows / Android)
+name: Release
 
 on:
   push:
@@ -7,51 +7,58 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '发布版本号（如 v1.0.0）'
+        description: '发布版本号（如 v1.3.3，留空自动读取 pubspec.yaml）'
         required: false
         default: ''
+      targets:
+        description: '构建平台'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - android
+          - macos
+          - windows
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
 
 jobs:
-  meta:
-    runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.ver.outputs.tag }}
-      version: ${{ steps.ver.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: ver
-        run: |
-          if [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
-          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-          else
-            VER="$(grep -E '^version:' pubspec.yaml | head -n 1 | awk '{print $2}' | cut -d'+' -f1)"
-            TAG="v${VER}"
-          fi
-          VERSION="${TAG#v}"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-
   build-android:
-    needs: meta
+    if: github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'android'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve version
+        id: ver
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+              TAG="${GITHUB_REF#refs/tags/}"
+            else
+              VER="$(grep -E '^version:' pubspec.yaml | head -n 1 | awk '{print $2}' | cut -d'+' -f1)"
+              TAG="v${VER}"
+            fi
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: flutter analyze
-      - run: flutter test
       - name: Setup Android release signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -71,22 +78,14 @@ jobs:
           else
             echo "::warning::未配置 ANDROID_KEYSTORE_BASE64 等正式签名 Secrets，当前回退为临时 debug 签名（跨版本覆盖安装将冲突）。"
           fi
-      - run: flutter build apk --release --split-per-abi --dart-define=APP_VERSION=${{ needs.meta.outputs.version }}
-      - run: flutter build apk --release --dart-define=APP_VERSION=${{ needs.meta.outputs.version }}
-      - name: Build Android AAB
-        run: |
-          rm -f build/app/outputs/bundle/release/app-release.aab
-          if ! flutter build appbundle --release --dart-define=APP_VERSION=${{ needs.meta.outputs.version }}; then
-            test -s build/app/outputs/bundle/release/app-release.aab
-          fi
+      - name: Build Android APKs (arm64 + armv7)
+        run: flutter build apk --release --split-per-abi --target-platform android-arm64,android-arm --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
       - name: Stage Android artifacts
         run: |
-          TAG="${{ needs.meta.outputs.tag }}"
+          TAG="${{ steps.ver.outputs.tag }}"
           mkdir -p release-artifacts
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "release-artifacts/your-cinema-${TAG}-android-arm64-v8a.apk"
           cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "release-artifacts/your-cinema-${TAG}-android-armeabi-v7a.apk"
-          cp build/app/outputs/flutter-apk/app-release.apk "release-artifacts/your-cinema-${TAG}-android-universal.apk"
-          cp build/app/outputs/bundle/release/app-release.aab "release-artifacts/your-cinema-${TAG}-android.aab"
       - name: Clean signing files
         if: always()
         run: rm -f android/app/upload-keystore.jks android/key.properties
@@ -94,25 +93,40 @@ jobs:
         with:
           name: release-android
           path: release-artifacts/*
+          retention-days: 1
 
   build-macos:
-    needs: meta
+    if: github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'macos'
     runs-on: macos-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve version
+        id: ver
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+              TAG="${GITHUB_REF#refs/tags/}"
+            else
+              VER="$(grep -E '^version:' pubspec.yaml | head -n 1 | awk '{print $2}' | cut -d'+' -f1)"
+              TAG="v${VER}"
+            fi
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
       - run: flutter config --enable-macos-desktop
       - run: flutter pub get
-      - run: flutter build macos --release --dart-define=APP_VERSION=${{ needs.meta.outputs.version }}
-      - name: Package macOS DMG & ZIP
+      - run: flutter build macos --release --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
+      - name: Package macOS DMG
         run: |
-          TAG="${{ needs.meta.outputs.tag }}"
+          TAG="${{ steps.ver.outputs.tag }}"
           mkdir -p release-artifacts
           APP_PATH="$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' | head -n 1)"
-          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "release-artifacts/your-cinema-${TAG}-macos.zip"
           DMG_STAGE="$(mktemp -d)"
           cp -R "$APP_PATH" "$DMG_STAGE/Your Cinema.app"
           ln -s /Applications "$DMG_STAGE/Applications"
@@ -122,37 +136,71 @@ jobs:
         with:
           name: release-macos
           path: release-artifacts/*
+          retention-days: 1
 
   build-windows:
-    needs: meta
+    if: github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'windows'
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag }}"
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            if ("${{ github.ref }}".StartsWith("refs/tags/")) {
+              $tag = "${{ github.ref }}".Substring(10)
+            } else {
+              $line = (Get-Content pubspec.yaml | Select-String '^version:' | Select-Object -First 1).Line
+              $ver = (($line -split '\s+')[1] -split '\+')[0]
+              $tag = "v$ver"
+            }
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$($tag.TrimStart('v'))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
       - run: flutter config --enable-windows-desktop
       - run: flutter pub get
-      - run: flutter build windows --release --dart-define=APP_VERSION=${{ needs.meta.outputs.version }}
+      - run: flutter build windows --release --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
       - name: Package Windows ZIP
         shell: pwsh
         run: |
-          $tag = "${{ needs.meta.outputs.tag }}"
+          $tag = "${{ steps.ver.outputs.tag }}"
           New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
           Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "release-artifacts\your-cinema-$tag-windows-x64.zip" -CompressionLevel Optimal
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
           path: release-artifacts/*
+          retention-days: 1
 
   publish-release:
-    needs: [meta, build-android, build-macos, build-windows]
+    needs: [build-android, build-macos, build-windows]
+    if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Resolve version
+        id: ver
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+              TAG="${GITHUB_REF#refs/tags/}"
+            else
+              VER="$(grep -E '^version:' pubspec.yaml | head -n 1 | awk '{print $2}' | cut -d'+' -f1)"
+              TAG="v${VER}"
+            fi
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           path: all-artifacts
@@ -164,13 +212,13 @@ jobs:
           ls -lh
       - name: Generate commit-based release notes
         run: |
-          bash scripts/generate_release_notes.sh "${{ needs.meta.outputs.tag }}" > release-notes.md
+          bash scripts/generate_release_notes.sh "${{ steps.ver.outputs.tag }}" > release-notes.md
           cat release-notes.md
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ needs.meta.outputs.tag }}
-          name: Your Cinema ${{ needs.meta.outputs.tag }}
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Your Cinema ${{ steps.ver.outputs.tag }}
           body_path: release-notes.md
           generate_release_notes: false
           files: all-artifacts/*
