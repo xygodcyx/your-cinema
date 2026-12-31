@@ -1457,7 +1457,11 @@ class _LibraryPageState extends State<LibraryPage>
                   if (localGroup != null) break;
                 }
                 if (localGroup != null && localTask != null) {
-                  await _playOfflineGroup(localGroup, localTask);
+                  await _playOfflineGroup(
+                    localGroup,
+                    localTask,
+                    initialPositionMs: h.positionMs,
+                  );
                   return;
                 }
                 if (!mounted) return;
@@ -1559,14 +1563,17 @@ class _LibraryPageState extends State<LibraryPage>
 
   Future<void> _playOfflineGroup(
     DownloadVideoGroup group,
-    DownloadTask target,
-  ) async {
+    DownloadTask target, {
+    bool preferHistoryEpisode = false,
+    int? initialPositionMs,
+  }) async {
     final completed = group.tasks
         .where((t) => t.status == DownloadStatus.completed)
         .toList();
-    final epIdx = completed.indexWhere((t) => t.taskKey == target.taskKey);
+    if (completed.isEmpty) return;
 
     VideoItem? stored;
+    WatchHistoryEntry? history;
     try {
       if (group.videoId != null) {
         stored = await AppDatabase.instance.getVideoById(group.videoId!);
@@ -1574,8 +1581,37 @@ class _LibraryPageState extends State<LibraryPage>
       stored ??= await AppDatabase.instance.findVideoByTitleOrDouban(
         title: group.videoTitle,
       );
+      final historyVideoId = stored?.id ?? group.videoId;
+      if (historyVideoId != null) {
+        history =
+            await AppDatabase.instance.getWatchHistoryForVideo(historyVideoId);
+      }
     } catch (_) {}
     if (!mounted) return;
+
+    var selected = target;
+    if (preferHistoryEpisode &&
+        history != null &&
+        history.episodeTitle.trim().isNotEmpty) {
+      final matchedHistoryTask = completed
+          .where(
+            (t) => t.episodeTitle.trim() == history!.episodeTitle.trim(),
+          )
+          .firstOrNull;
+      if (matchedHistoryTask != null) {
+        selected = matchedHistoryTask;
+      }
+    }
+    if (!completed.any((t) => t.taskKey == selected.taskKey)) {
+      selected = completed.first;
+    }
+    final epIdx = completed.indexWhere((t) => t.taskKey == selected.taskKey);
+    var resumePositionMs = initialPositionMs ?? 0;
+    if (initialPositionMs == null &&
+        history != null &&
+        history.episodeTitle.trim() == selected.episodeTitle.trim()) {
+      resumePositionMs = history.positionMs;
+    }
 
     final now = DateTime.now().millisecondsSinceEpoch;
     final canBundleEpisodes = completed.isNotEmpty &&
@@ -1612,11 +1648,12 @@ class _LibraryPageState extends State<LibraryPage>
       SmoothPageRoute<void>(
         builder: (_) => PlayerPage(
           title: group.videoTitle,
-          mediaUrl: target.localPath,
+          mediaUrl: selected.localPath,
           video: offlineVideo,
-          episodeTitle: target.episodeTitle,
+          episodeTitle: selected.episodeTitle,
           sourceIndex: 0,
           episodeIndex: epIdx >= 0 ? epIdx : 0,
+          initialPositionMs: resumePositionMs,
           isLocalFile: true,
         ),
       ),
@@ -1773,7 +1810,11 @@ class _LibraryPageState extends State<LibraryPage>
         children: [
           InkWell(
             onTap: firstCompleted != null
-                ? () => _playOfflineGroup(group, firstCompleted)
+                ? () => _playOfflineGroup(
+                      group,
+                      firstCompleted,
+                      preferHistoryEpisode: true,
+                    )
                 : (isMulti
                     ? () {
                         setState(() {
@@ -1872,7 +1913,11 @@ class _LibraryPageState extends State<LibraryPage>
                           borderRadius: BorderRadius.circular(2),
                         ),
                         const SizedBox(height: 6),
-                        Wrap(
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(
+                              child: Wrap(
                           spacing: 6,
                           runSpacing: 4,
                           crossAxisAlignment: WrapCrossAlignment.center,
@@ -1888,8 +1933,11 @@ class _LibraryPageState extends State<LibraryPage>
                                   tapTargetSize:
                                       MaterialTapTargetSize.shrinkWrap,
                                 ),
-                                onPressed: () =>
-                                    _playOfflineGroup(group, firstCompleted),
+                                onPressed: () => _playOfflineGroup(
+                                  group,
+                                  firstCompleted,
+                                  preferHistoryEpisode: true,
+                                ),
                                 child: const Text('播放'),
                               ),
                             OutlinedButton(
@@ -2011,6 +2059,10 @@ class _LibraryPageState extends State<LibraryPage>
                                   ],
                                 ),
                               ),
+                          ],
+                              ),
+                            ),
+                            const SizedBox(width: 4),
                             IconButton(
                               tooltip: isMulti ? '删除全部' : '删除',
                               visualDensity: VisualDensity.compact,
