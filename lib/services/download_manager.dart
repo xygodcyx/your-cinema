@@ -10,6 +10,75 @@ import 'package:path_provider/path_provider.dart';
 
 import '../data/db/app_database.dart';
 import '../data/models/media_models.dart';
+import '../data/models/video_models.dart';
+
+class DownloadEnqueueResult {
+  const DownloadEnqueueResult({
+    this.task,
+    this.blockedBySource,
+    this.alreadyExists = false,
+  });
+
+  final DownloadTask? task;
+  final String? blockedBySource;
+  final bool alreadyExists;
+
+  bool get isBlocked => blockedBySource != null;
+  bool get accepted => task != null && !isBlocked;
+}
+
+class DownloadVideoGroup {
+  const DownloadVideoGroup({
+    required this.groupKey,
+    required this.videoId,
+    required this.videoTitle,
+    required this.coverUrl,
+    required this.sourceName,
+    required this.tasks,
+  });
+
+  final String groupKey;
+  final int? videoId;
+  final String videoTitle;
+  final String coverUrl;
+  final String sourceName;
+  final List<DownloadTask> tasks;
+
+  int get totalCount => tasks.length;
+
+  int get completedCount =>
+      tasks.where((t) => t.status == DownloadStatus.completed).length;
+
+  bool get isAllCompleted =>
+      tasks.isNotEmpty && completedCount == tasks.length;
+
+  bool get hasRunning => tasks.any(
+        (t) =>
+            t.status == DownloadStatus.downloading ||
+            t.status == DownloadStatus.queued,
+      );
+
+  bool get hasPausedOrFailed => tasks.any(
+        (t) =>
+            t.status == DownloadStatus.paused ||
+            t.status == DownloadStatus.failed,
+      );
+
+  double get overallProgress {
+    if (tasks.isEmpty) return 0.0;
+    final sum = tasks.fold<double>(
+      0.0,
+      (acc, t) =>
+          acc + (t.status == DownloadStatus.completed ? 1.0 : t.progress),
+    );
+    return (sum / tasks.length).clamp(0.0, 1.0);
+  }
+
+  int get latestUpdatedAt => tasks.fold<int>(
+        0,
+        (best, t) => t.updatedAt > best ? t.updatedAt : best,
+      );
+}
 
 class HlsPlaylistParseResult {
   const HlsPlaylistParseResult({
@@ -172,6 +241,110 @@ class DownloadManager extends ChangeNotifier {
   List<DownloadTask> get tasks => _tasks.values.toList()
     ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
 
+  /// 按影片自动合并分组（组内按集数自然升序，组间按最新更新倒序）
+  List<DownloadVideoGroup> get groupedTasks => groupTasks(_tasks.values);
+
+  static String buildVideoGroupKey({
+    required String videoTitle,
+    int? videoId,
+  }) {
+    final norm = TextNormalizer.canonicalTitleKey(videoTitle);
+    if (norm.isNotEmpty) return norm;
+    if (videoId != null) return 'id:$videoId';
+    return videoTitle.trim().toLowerCase();
+  }
+
+  static int compareEpisodeOrder(DownloadTask a, DownloadTask b) {
+    final numA = _extractFirstNumber(a.episodeTitle);
+    final numB = _extractFirstNumber(b.episodeTitle);
+    if (numA != null && numB != null && numA != numB) {
+      return numA.compareTo(numB);
+    }
+    if (numA != null && numB == null) return -1;
+    if (numA == null && numB != null) return 1;
+    final createdCmp = a.createdAt.compareTo(b.createdAt);
+    if (createdCmp != 0) return createdCmp;
+    return a.episodeTitle.compareTo(b.episodeTitle);
+  }
+
+  static int? _extractFirstNumber(String text) {
+    final m = RegExp(r'(\d+)').firstMatch(text);
+    return m != null ? int.tryParse(m.group(1)!) : null;
+  }
+
+  static List<DownloadVideoGroup> groupTasks(Iterable<DownloadTask> allTasks) {
+    final byKey = <String, List<DownloadTask>>{};
+    for (final t in allTasks) {
+      final gk = buildVideoGroupKey(
+        videoTitle: t.videoTitle,
+        videoId: t.videoId,
+      );
+      byKey.putIfAbsent(gk, () => []).add(t);
+    }
+
+    final groups = <DownloadVideoGroup>[];
+    for (final entry in byKey.entries) {
+      final list = List<DownloadTask>.from(entry.value)
+        ..sort(compareEpisodeOrder);
+      final rep = list.first;
+      final cover = list
+          .firstWhere(
+            (t) => t.coverUrl.isNotEmpty,
+            orElse: () => rep,
+          )
+          .coverUrl;
+      final vid = list
+          .firstWhere(
+            (t) => t.videoId != null,
+            orElse: () => rep,
+          )
+          .videoId;
+      groups.add(
+        DownloadVideoGroup(
+          groupKey: entry.key,
+          videoId: vid,
+          videoTitle: rep.videoTitle,
+          coverUrl: cover,
+          sourceName: rep.sourceName,
+          tasks: list,
+        ),
+      );
+    }
+
+    groups.sort((a, b) => b.latestUpdatedAt.compareTo(a.latestUpdatedAt));
+    return groups;
+  }
+
+  /// 查询某部影片当前已锁定的下载片源名（若尚未下载返回 null）
+  String? lockedSourceForVideo({
+    int? videoId,
+    required String videoTitle,
+  }) {
+    final gKey = buildVideoGroupKey(videoTitle: videoTitle, videoId: videoId);
+    for (final t in _tasks.values) {
+      if (buildVideoGroupKey(videoTitle: t.videoTitle, videoId: t.videoId) ==
+              gKey &&
+          t.sourceName.trim().isNotEmpty) {
+        return t.sourceName.trim();
+      }
+    }
+    return null;
+  }
+
+  /// 查询某部影片已在下载列表中的集数名称集合
+  Set<String> existingEpisodeTitlesForVideo({
+    int? videoId,
+    required String videoTitle,
+  }) {
+    final gKey = buildVideoGroupKey(videoTitle: videoTitle, videoId: videoId);
+    return {
+      for (final t in _tasks.values)
+        if (buildVideoGroupKey(videoTitle: t.videoTitle, videoId: t.videoId) ==
+            gKey)
+          t.episodeTitle.trim(),
+    };
+  }
+
   Future<void> init() async {
     final stored = await _db.getDownloads();
     for (final t in stored) {
@@ -199,7 +372,7 @@ class DownloadManager extends ChangeNotifier {
     return dir;
   }
 
-  Future<DownloadTask> enqueue({
+  Future<DownloadEnqueueResult> enqueue({
     int? videoId,
     required String videoTitle,
     String coverUrl = '',
@@ -207,14 +380,43 @@ class DownloadManager extends ChangeNotifier {
     required String sourceName,
     required String sourceUrl,
   }) async {
+    final cleanSource = sourceName.trim();
+    final cleanEp = episodeTitle.trim();
+    final gKey = buildVideoGroupKey(videoTitle: videoTitle, videoId: videoId);
+
+    // 同一部影片禁止跨片源重复下载，避免连贯性与完整性受损
+    final locked = lockedSourceForVideo(
+      videoId: videoId,
+      videoTitle: videoTitle,
+    );
+    if (locked != null && cleanSource.isNotEmpty && locked != cleanSource) {
+      return DownloadEnqueueResult(blockedBySource: locked);
+    }
+
     final key = buildTaskKey(sourceUrl);
-    final existing = _tasks[key];
-    if (existing != null) {
-      if (existing.status == DownloadStatus.paused ||
-          existing.status == DownloadStatus.failed) {
+    final existingByKey = _tasks[key];
+    if (existingByKey != null) {
+      if (existingByKey.status == DownloadStatus.paused ||
+          existingByKey.status == DownloadStatus.failed) {
         await resume(key);
       }
-      return _tasks[key]!;
+      return DownloadEnqueueResult(task: _tasks[key], alreadyExists: true);
+    }
+
+    // 同片源同集去重（避免相同集数因链接变动重复入列）
+    for (final t in _tasks.values) {
+      if (buildVideoGroupKey(videoTitle: t.videoTitle, videoId: t.videoId) ==
+              gKey &&
+          t.episodeTitle.trim() == cleanEp) {
+        if (t.status == DownloadStatus.paused ||
+            t.status == DownloadStatus.failed) {
+          await resume(t.taskKey);
+        }
+        return DownloadEnqueueResult(
+          task: _tasks[t.taskKey],
+          alreadyExists: true,
+        );
+      }
     }
 
     final root = await _getDownloadsRoot();
@@ -229,8 +431,8 @@ class DownloadManager extends ChangeNotifier {
       videoId: videoId,
       videoTitle: videoTitle,
       coverUrl: coverUrl,
-      episodeTitle: episodeTitle,
-      sourceName: sourceName,
+      episodeTitle: cleanEp.isNotEmpty ? cleanEp : episodeTitle,
+      sourceName: cleanSource.isNotEmpty ? cleanSource : sourceName,
       sourceUrl: sourceUrl,
       mediaFormat: isHls ? 'hls' : 'mp4',
       localPath: localPath,
@@ -243,7 +445,62 @@ class DownloadManager extends ChangeNotifier {
     await _db.upsertDownload(task);
     notifyListeners();
     _pumpQueue();
-    return task;
+    return DownloadEnqueueResult(task: task);
+  }
+
+  Future<void> pauseGroup(String groupKey) async {
+    final targets = _tasks.values
+        .where(
+          (t) =>
+              buildVideoGroupKey(
+                    videoTitle: t.videoTitle,
+                    videoId: t.videoId,
+                  ) ==
+                  groupKey &&
+              (t.status == DownloadStatus.downloading ||
+                  t.status == DownloadStatus.queued),
+        )
+        .map((t) => t.taskKey)
+        .toList();
+    for (final k in targets) {
+      await pause(k);
+    }
+  }
+
+  Future<void> resumeGroup(String groupKey) async {
+    final targets = _tasks.values
+        .where(
+          (t) =>
+              buildVideoGroupKey(
+                    videoTitle: t.videoTitle,
+                    videoId: t.videoId,
+                  ) ==
+                  groupKey &&
+              (t.status == DownloadStatus.paused ||
+                  t.status == DownloadStatus.failed),
+        )
+        .map((t) => t.taskKey)
+        .toList();
+    for (final k in targets) {
+      await resume(k);
+    }
+  }
+
+  Future<void> deleteGroup(String groupKey) async {
+    final targets = _tasks.values
+        .where(
+          (t) =>
+              buildVideoGroupKey(
+                videoTitle: t.videoTitle,
+                videoId: t.videoId,
+              ) ==
+              groupKey,
+        )
+        .map((t) => t.taskKey)
+        .toList();
+    for (final k in targets) {
+      await delete(k);
+    }
   }
 
   Future<void> pause(String taskKey) async {

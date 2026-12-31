@@ -653,17 +653,29 @@ class _PlayerPageState extends State<PlayerPage> {
   Future<void> _enqueueDownload() async {
     if (widget.isLocalFile) return;
     final dm = context.read<DownloadManager>();
-    await dm.enqueue(
+    final res = await dm.enqueue(
       videoId: widget.video?.id,
       videoTitle: widget.title,
       coverUrl: widget.video?.coverUrl ?? '',
       episodeTitle: _currentEpisodeTitle,
-      sourceName: _activeSource?.sourceName ?? '网络流',
+      sourceName: _activeSource?.sourceName ?? '网络源',
       sourceUrl: _currentUrl,
     );
     if (!mounted) return;
+    if (res.isBlocked) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已使用「${res.blockedBySource}」下载，请先删除旧下载后再切换片源'),
+        ),
+      );
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已加入下载 $_currentEpisodeTitle')),
+      SnackBar(
+        content: Text(
+          res.alreadyExists ? '已在下载列表' : '已加入下载 $_currentEpisodeTitle',
+        ),
+      ),
     );
   }
 

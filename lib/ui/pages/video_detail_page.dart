@@ -336,27 +336,18 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   }
 
   Future<void> _downloadEpisode(EpisodeItem ep) async {
-    final dm = context.read<DownloadManager>();
-    await dm.enqueue(
-      videoId: _video?.id,
-      videoTitle: _title,
-      coverUrl: _coverUrl,
-      episodeTitle: ep.title,
-      sourceName: _activeSource?.sourceName ?? '网络源',
-      sourceUrl: ep.url,
-    );
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已加入下载 ${ep.title}')),
-    );
+    await _downloadEpisodesBatch([ep]);
   }
 
   Future<void> _downloadEpisodesBatch(List<EpisodeItem> eps) async {
     if (eps.isEmpty) return;
     final dm = context.read<DownloadManager>();
     final srcName = _activeSource?.sourceName ?? '网络源';
+    var added = 0;
+    String? blockedBy;
+
     for (final ep in eps) {
-      await dm.enqueue(
+      final res = await dm.enqueue(
         videoId: _video?.id,
         videoTitle: _title,
         coverUrl: _coverUrl,
@@ -364,14 +355,27 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
         sourceName: srcName,
         sourceUrl: ep.url,
       );
+      if (res.isBlocked) {
+        blockedBy = res.blockedBySource;
+        break;
+      }
+      if (!res.alreadyExists) added++;
     }
     if (!mounted) return;
+    if (blockedBy != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已使用「$blockedBy」下载，请先删除旧下载后再切换片源'),
+        ),
+      );
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          eps.length == 1
-              ? '已加入下载 ${eps.first.title}'
-              : '已加入下载 ${eps.length} 集',
+          added == 0
+              ? '所选集数已在下载列表'
+              : (added == 1 ? '已加入下载 ${eps.first.title}' : '已加入下载 $added 集'),
         ),
       ),
     );
@@ -706,14 +710,60 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   }
 
   void _showBatchDownloadSheet(List<EpisodeItem> episodes) {
-    final existingUrls = context
-        .read<DownloadManager>()
-        .tasks
-        .map((t) => t.sourceUrl)
-        .toSet();
+    final dm = context.read<DownloadManager>();
+    final activeSourceName = (_activeSource?.sourceName ?? '').trim();
+    final lockedSource = dm.lockedSourceForVideo(
+      videoId: _video?.id,
+      videoTitle: _title,
+    );
+
+    if (lockedSource != null &&
+        activeSourceName.isNotEmpty &&
+        lockedSource != activeSourceName) {
+      final lockedIdx =
+          _sources.indexWhere((s) => s.sourceName.trim() == lockedSource);
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('已有其他片源下载'),
+          content: Text(
+            '当前已使用「$lockedSource」下载本片，请先删除原有下载再切换其他片源。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('知道了'),
+            ),
+            if (lockedIdx >= 0)
+              FilledButton(
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  setState(() => _selectedSourceIdx = lockedIdx);
+                  final lockedEps = _sources[lockedIdx].episodes;
+                  if (lockedEps.isNotEmpty) {
+                    _showBatchDownloadSheet(lockedEps);
+                  }
+                },
+                child: Text('切回 $lockedSource'),
+              ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    final existingUrls = dm.tasks.map((t) => t.sourceUrl).toSet();
+    final existingTitles = dm.existingEpisodeTitlesForVideo(
+      videoId: _video?.id,
+      videoTitle: _title,
+    );
+    bool isAlreadyQueued(EpisodeItem ep) =>
+        existingUrls.contains(ep.url) ||
+        existingTitles.contains(ep.title.trim());
+
     final selectableIndices = <int>[
       for (var i = 0; i < episodes.length; i++)
-        if (!existingUrls.contains(episodes[i].url)) i,
+        if (!isAlreadyQueued(episodes[i])) i,
     ];
     final selected = <int>{};
     final cols = _episodeGridColumns(episodes);
@@ -746,8 +796,17 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                           fontWeight: FontWeight.w700,
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      if (selected.isNotEmpty)
+                      if (activeSourceName.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          activeSourceName,
+                          style: tt.labelMedium?.copyWith(
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                      if (selected.isNotEmpty) ...[
+                        const SizedBox(width: 8),
                         Text(
                           '已选 ${selected.length}',
                           style: tt.labelMedium?.copyWith(
@@ -755,6 +814,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                             fontWeight: FontWeight.w600,
                           ),
                         ),
+                      ],
                       const Spacer(),
                       if (selectableIndices.isNotEmpty)
                         TextButton(
@@ -790,7 +850,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                       ),
                       itemBuilder: (_, i) {
                         final ep = episodes[i];
-                        final isQueued = existingUrls.contains(ep.url);
+                        final isQueued = isAlreadyQueued(ep);
                         final isSelected = selected.contains(i);
 
                         return Material(
@@ -878,7 +938,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                           },
                     child: Text(
                       selected.isEmpty
-                          ? '选择下载集数'
+                          ? (selectableIndices.isEmpty ? '全部集数已下载' : '选择下载集数')
                           : '下载所选 (${selected.length})',
                     ),
                   ),

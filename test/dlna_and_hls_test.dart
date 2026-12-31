@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:your_cinema/data/models/media_models.dart';
 import 'package:your_cinema/services/dlna_cast_service.dart';
 import 'package:your_cinema/services/download_manager.dart';
 
@@ -110,6 +111,54 @@ high/index.m3u8
       expect(rewritten, contains('URI="key_0.bin"'));
       expect(rewritten, contains('seg_00000.ts'));
       expect(rewritten, contains('seg_00001.ts'));
+    });
+  });
+
+  group('Download grouping & natural episode sorting', () {
+    DownloadTask mkTask(
+      String key,
+      String title,
+      String ep,
+      String source,
+      DownloadStatus status,
+      double progress,
+      int updatedAt,
+    ) {
+      return DownloadTask(
+        taskKey: key,
+        videoTitle: title,
+        episodeTitle: ep,
+        sourceName: source,
+        sourceUrl: 'https://cdn.example/$key.m3u8',
+        mediaFormat: 'hls',
+        localPath: '/tmp/$key/index.m3u8',
+        status: status,
+        progress: progress,
+        createdAt: updatedAt,
+        updatedAt: updatedAt,
+      );
+    }
+
+    test('merges same video episodes into one group sorted naturally by episode number', () {
+      final groups = DownloadManager.groupTasks([
+        mkTask('k10', '美顺与长生', '第10集', '红牛资源', DownloadStatus.queued, 0.0, 100),
+        mkTask('k2', '美顺与长生', '第2集', '红牛资源', DownloadStatus.downloading, 0.5, 500),
+        mkTask('k1', '美顺与长生', '第1集', '红牛资源', DownloadStatus.completed, 1.0, 300),
+        mkTask('k8', '美顺与长生', '第8集', '红牛资源', DownloadStatus.queued, 0.0, 200),
+        mkTask('m1', '沙丘3', '正片', '金鹰资源', DownloadStatus.completed, 1.0, 400),
+      ]);
+
+      expect(groups.length, 2);
+      // 美顺与长生最新更新时间 500 排第一
+      expect(groups.first.videoTitle, '美顺与长生');
+      expect(groups.first.sourceName, '红牛资源');
+      expect(
+        groups.first.tasks.map((e) => e.episodeTitle).toList(),
+        equals(['第1集', '第2集', '第8集', '第10集']),
+      );
+      expect(groups.first.completedCount, 1);
+      expect(groups.first.overallProgress, closeTo(1.5 / 4.0, 0.001));
+      expect(groups.last.videoTitle, '沙丘3');
     });
   });
 }
