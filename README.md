@@ -12,13 +12,31 @@
 
 ## 环境与构建
 
-需要 Flutter SDK（Dart `^3.14.0`）、Android SDK（`minSdk 24`）及 JDK 17+。
+支持 Android（`minSdk 24`）、macOS 与 Windows 桌面端；需要 Flutter SDK（Dart `^3.14.0`）。
 
 ```bash
 flutter pub get
 flutter analyze
 flutter test
-flutter build apk --release
+```
+
+### 一键打包发布（macOS / Windows / Android）
+
+```bash
+# 本地打包（macOS 自动打 Android APK/AAB + macOS DMG/ZIP）
+./scripts/release.sh
+
+# 仅打 Android Release（arm64 APK / universal APK / AAB）
+./scripts/release.sh --targets android
+
+# 更新版本号并推送 tag，自动触发 GitHub Actions 并行打包 macOS + Windows + Android 并发布 GitHub Release
+./scripts/release.sh --version 1.1.0 --publish
+```
+
+Windows 本地打包：
+
+```powershell
+.\scripts\release.ps1 -Targets windows
 ```
 
 如需重新拉取豆瓣公开接口更新内置榜单快照（`assets/data/curated_charts.json`）：

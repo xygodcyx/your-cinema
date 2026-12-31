@@ -22,6 +22,7 @@ android/key.properties
 *.db-wal
 *.db-shm
 outputs/
+dist/
 
 # IntelliJ related
 *.iml
