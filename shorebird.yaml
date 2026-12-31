@@ -1,7 +1,13 @@
-# Shorebird Code Push 配置（Android / macOS / Windows 三端热更新）
-# 首次启用请在本机执行：
-#   shorebird login
-#   shorebird init --force
-# 将生成的 app_id 提交到仓库，并在 GitHub Secrets 配置 SHOREBIRD_TOKEN
-app_id: REPLACE_WITH_SHOREBIRD_APP_ID
+# This file is used to configure the Shorebird updater used by your app.
+# Learn more at https://docs.shorebird.dev
+# This file does not contain any sensitive information and should be checked into version control.
+
+# Your app_id is the unique identifier assigned to your app.
+# It is used to identify your app when requesting patches from Shorebird's servers.
+# It is not a secret and can be shared publicly.
+app_id: 98f9da6b-8521-423a-a183-161d25d5b25c
+
+# auto_update controls if Shorebird should automatically update in the background on launch.
+# If auto_update: false, you will need to use package:shorebird_code_push to trigger updates.
+# https://pub.dev/packages/shorebird_code_push
 auto_update: false

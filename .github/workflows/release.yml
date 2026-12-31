@@ -97,7 +97,7 @@ jobs:
         env:
           SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         run: |
-          shorebird release android --artifact apk -- --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
+          shorebird release android --artifact apk --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
       - name: Build Android APKs (fallback)
         if: steps.ver.outputs.shorebird != 'true'
         run: |
@@ -175,7 +175,7 @@ jobs:
         env:
           SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         run: |
-          shorebird release macos -- --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
+          shorebird release macos --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
       - name: Build macOS Release (fallback)
         if: steps.ver.outputs.shorebird != 'true'
         run: |
@@ -246,7 +246,7 @@ jobs:
         env:
           SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         run: |
-          shorebird release windows -- --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
+          shorebird release windows --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
       - name: Build Windows Release (fallback)
         if: steps.ver.outputs.shorebird != 'true'
         shell: pwsh
