@@ -771,8 +771,9 @@ class _ChartRailSection extends StatelessWidget {
               ],
             ),
           ),
+          // 横向视频列表始终只负责自身滚动：即使滑到边界也停住，
+          // 不参与切页手势，避免切换分类后再次滑动列表时误触页面切换。
           HorizontalSwipeExclusion(
-            allowEdgePageSwitch: true,
             child: SizedBox(
               height: railH,
               child: entries.isEmpty
