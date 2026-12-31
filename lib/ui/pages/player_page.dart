@@ -48,6 +48,7 @@ class _PlayerPageState extends State<PlayerPage> {
   final FocusNode _keyboardFocus = FocusNode();
 
   bool _loading = true;
+  bool _isBuffering = false;
   String? _error;
   bool _showControls = true;
   bool _isFullscreen = false;
@@ -94,6 +95,7 @@ class _PlayerPageState extends State<PlayerPage> {
   Timer? _hideTimer;
   Timer? _lockHideTimer;
   Timer? _hudHideTimer;
+  Timer? _bufferDebounceTimer;
   Timer? _historyTimer;
   bool _autoNextTriggered = false;
   BackgroundChartCollector? _bgCollector;
@@ -145,8 +147,10 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   Future<void> _initPlayer(String url, {int seekMs = 0}) async {
+    _bufferDebounceTimer?.cancel();
     setState(() {
       _loading = true;
+      _isBuffering = false;
       _error = null;
       _autoNextTriggered = false;
       _sliderDragMs = null;
@@ -209,20 +213,55 @@ class _PlayerPageState extends State<PlayerPage> {
     if (c == null || !mounted) return;
     final v = c.value;
     if (v.hasError && _error == null) {
-      setState(() => _error = '播放中断，请切换线路或重试');
+      _bufferDebounceTimer?.cancel();
+      setState(() {
+        _isBuffering = false;
+        _error = '播放中断，请切换线路或重试';
+      });
       return;
     }
-    if (v.isInitialized &&
-        !_autoNextTriggered &&
-        v.duration.inSeconds > 10 &&
-        v.position >= v.duration - const Duration(milliseconds: 500) &&
-        !v.isPlaying) {
+
+    // 播放中卡顿 / 缓冲检测（180ms 防抖，过滤瞬时 seek 抖动）
+    final isAtEnd = v.duration.inSeconds > 10 &&
+        v.position >= v.duration - const Duration(milliseconds: 500);
+    final rawBuffering = v.isInitialized && v.isBuffering && !isAtEnd;
+    if (rawBuffering) {
+      if (!_isBuffering && !(_bufferDebounceTimer?.isActive ?? false)) {
+        _bufferDebounceTimer = Timer(const Duration(milliseconds: 180), () {
+          if (!mounted) return;
+          final latest = _controller?.value;
+          if (latest != null && latest.isInitialized && latest.isBuffering) {
+            setState(() => _isBuffering = true);
+          }
+        });
+      }
+    } else {
+      _bufferDebounceTimer?.cancel();
+      if (_isBuffering) _isBuffering = false;
+    }
+
+    if (v.isInitialized && !_autoNextTriggered && isAtEnd && !v.isPlaying) {
       if (_hasNextEpisode) {
         _autoNextTriggered = true;
         _switchEpisode(_episodeIdx + 1);
       }
     }
     setState(() {});
+  }
+
+  double _bufferedEndMs(VideoPlayerValue? v, double maxMs) {
+    if (v == null || v.buffered.isEmpty) return 0.0;
+    final posMs = v.position.inMilliseconds;
+    var best = 0;
+    for (final range in v.buffered) {
+      final end = range.end.inMilliseconds;
+      if (range.start.inMilliseconds <= posMs && end >= best) {
+        best = end;
+      } else if (end > best) {
+        best = end;
+      }
+    }
+    return best.toDouble().clamp(0.0, maxMs);
   }
 
   void _startHistoryTicker() {
@@ -696,6 +735,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _hideTimer?.cancel();
     _lockHideTimer?.cancel();
     _hudHideTimer?.cancel();
+    _bufferDebounceTimer?.cancel();
     _historyTimer?.cancel();
     unawaited(_saveWatchHistory());
     _controller?.removeListener(_onVideoTick);
@@ -768,8 +808,6 @@ class _PlayerPageState extends State<PlayerPage> {
                           ),
                         ),
                       ),
-                    if (_loading)
-                      const CircularProgressIndicator(color: Colors.white),
                     if (_error != null)
                       Padding(
                         padding: const EdgeInsets.all(20),
@@ -789,39 +827,61 @@ class _PlayerPageState extends State<PlayerPage> {
                           ],
                         ),
                       ),
-                    if (!_isLocked && _showControls) _buildOverlayControls(),
-                    if (_isLocked && _showLockHint ||
-                        (!_isLocked && _showControls))
-                      Positioned(
-                        right: _isFullscreen ? 20 : 10,
-                        child: _buildLockButton(),
+                    _buildOverlayControls(visible: !_isLocked && _showControls),
+                    _buildAnimatedLoadingHud(
+                      controlsVisible: !_isLocked && _showControls,
+                    ),
+                    Positioned(
+                      right: _isFullscreen ? 20 : 10,
+                      child: _buildAnimatedLockButton(
+                        visible: (_isLocked && _showLockHint) ||
+                            (!_isLocked && _showControls),
                       ),
-                    if (_isLongPressBoosting)
-                      Positioned(
-                        top: 12,
-                        child: _HudPill(
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(
-                                Icons.fast_forward_rounded,
-                                color: Colors.white,
-                                size: 16,
-                              ),
-                              const SizedBox(width: 5),
-                              Text(
-                                '${PlayerGestureMath.formatSpeedLabel(_activeBoostSpeed)} 快进中',
-                                style: const TextStyle(
+                    ),
+                    Positioned(
+                      top: 12,
+                      child: IgnorePointer(
+                        child: AnimatedOpacity(
+                          opacity: _isLongPressBoosting ? 1.0 : 0.0,
+                          duration: const Duration(milliseconds: 160),
+                          curve: Curves.easeOut,
+                          child: _HudPill(
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.fast_forward_rounded,
                                   color: Colors.white,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
+                                  size: 16,
                                 ),
-                              ),
-                            ],
+                                const SizedBox(width: 5),
+                                Text(
+                                  '${PlayerGestureMath.formatSpeedLabel(_activeBoostSpeed)} 快进中',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                    if (_hudMode != _PlayerHudMode.none) _buildGestureHud(),
+                    ),
+                    IgnorePointer(
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 160),
+                        switchInCurve: Curves.easeOut,
+                        switchOutCurve: Curves.easeIn,
+                        child: _hudMode == _PlayerHudMode.none
+                            ? const SizedBox.shrink(key: ValueKey('hud_none'))
+                            : KeyedSubtree(
+                                key: ValueKey('hud_${_hudMode.name}'),
+                                child: _buildGestureHud(),
+                              ),
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -964,6 +1024,63 @@ class _PlayerPageState extends State<PlayerPage> {
         }
       },
       child: bodyContent,
+    );
+  }
+
+  Widget _buildAnimatedLockButton({required bool visible}) {
+    return IgnorePointer(
+      ignoring: !visible,
+      child: AnimatedSlide(
+        offset: visible ? Offset.zero : const Offset(0.35, 0),
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOutCubic,
+        child: AnimatedOpacity(
+          opacity: visible ? 1.0 : 0.0,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          child: _buildLockButton(),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAnimatedLoadingHud({required bool controlsVisible}) {
+    // 控件隐藏或初次加载时居中显示缓冲胶囊；控件显示且处于播放中缓冲时由中部播放键位置承接，避免重叠
+    final showCenterPill = _error == null &&
+        (_loading || (_isBuffering && !controlsVisible && _hudMode == _PlayerHudMode.none));
+    final label = _loading ? '加载中' : '缓冲中';
+
+    return IgnorePointer(
+      child: AnimatedOpacity(
+        opacity: showCenterPill ? 1.0 : 0.0,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+        child: _HudPill(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.2,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(width: 9),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -1170,218 +1287,287 @@ class _PlayerPageState extends State<PlayerPage> {
       thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5.5),
       overlayShape: const RoundSliderOverlayShape(overlayRadius: 11),
       activeTrackColor: Colors.white,
-      inactiveTrackColor: Colors.white30,
+      secondaryActiveTrackColor: Colors.white54,
+      inactiveTrackColor: Colors.white24,
       thumbColor: Colors.white,
     );
   }
 
-  Widget _buildOverlayControls() {
+  Widget _buildOverlayControls({required bool visible}) {
     final c = _controller;
     final pos = c?.value.position ?? Duration.zero;
     final dur = c?.value.duration ?? Duration.zero;
     final maxMs = dur.inMilliseconds > 0 ? dur.inMilliseconds.toDouble() : 1.0;
     final displayMs =
         (_sliderDragMs ?? pos.inMilliseconds.toDouble()).clamp(0.0, maxMs);
+    final bufferedMs = _bufferedEndMs(c?.value, maxMs);
     final displayPos = Duration(milliseconds: displayMs.round());
 
+    const animDur = Duration(milliseconds: 220);
+    const animCurve = Curves.easeOutCubic;
+
     return Positioned.fill(
-      child: Container(
-        color: Colors.black.withValues(alpha: 0.36),
-        padding: EdgeInsets.symmetric(
-          horizontal: _isFullscreen ? 14 : 6,
-          vertical: _isFullscreen ? 8 : 2,
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            // 顶部栏
-            SizedBox(
-              height: 38,
-              child: Row(
+      child: IgnorePointer(
+        ignoring: !visible,
+        child: AnimatedOpacity(
+          opacity: visible ? 1.0 : 0.0,
+          duration: animDur,
+          curve: animCurve,
+          child: ClipRect(
+            child: Container(
+              color: Colors.black.withValues(alpha: 0.36),
+              padding: EdgeInsets.symmetric(
+                horizontal: _isFullscreen ? 14 : 6,
+                vertical: _isFullscreen ? 8 : 2,
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    color: Colors.white,
-                    onPressed: () {
-                      if (_isFullscreen) {
-                        _toggleFullscreen();
-                      } else {
-                        Navigator.of(context).pop();
-                      }
-                    },
-                    icon: const Icon(Icons.arrow_back_rounded, size: 20),
-                  ),
-                  Expanded(
-                    child: Text(
-                      '${widget.title} · $_currentEpisodeTitle',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
+                  // 顶部栏：滑入滑出
+                  AnimatedSlide(
+                    offset: visible ? Offset.zero : const Offset(0, -0.35),
+                    duration: animDur,
+                    curve: animCurve,
+                    child: SizedBox(
+                      height: 38,
+                      child: Row(
+                        children: [
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            color: Colors.white,
+                            onPressed: () {
+                              if (_isFullscreen) {
+                                _toggleFullscreen();
+                              } else {
+                                Navigator.of(context).pop();
+                              }
+                            },
+                            icon: const Icon(
+                              Icons.arrow_back_rounded,
+                              size: 20,
+                            ),
+                          ),
+                          Expanded(
+                            child: Text(
+                              '${widget.title} · $_currentEpisodeTitle',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: '投屏',
+                            color: Colors.white,
+                            onPressed: () => CastSheet.show(
+                              context,
+                              title: '${widget.title} $_currentEpisodeTitle',
+                              mediaUrl: _currentUrl,
+                              isLocalFile: widget.isLocalFile,
+                            ),
+                            icon: const Icon(Icons.cast_rounded, size: 19),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: '投屏',
-                    color: Colors.white,
-                    onPressed: () => CastSheet.show(
-                      context,
-                      title: '${widget.title} $_currentEpisodeTitle',
-                      mediaUrl: _currentUrl,
-                      isLocalFile: widget.isLocalFile,
-                    ),
-                    icon: const Icon(Icons.cast_rounded, size: 19),
-                  ),
-                ],
-              ),
-            ),
 
-            // 中部播放控制或快捷调节条
-            if (_quickPanel != _QuickPanelMode.none)
-              _buildQuickPanel()
-            else
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: '快退 10 秒',
-                    color: Colors.white,
-                    iconSize: 28,
-                    onPressed: () => _seekRelative(-10),
-                    icon: const Icon(Icons.replay_10_rounded),
+                  // 中部播放控制或快捷调节条：轻微缩放淡入淡出
+                  AnimatedScale(
+                    scale: visible ? 1.0 : 0.94,
+                    duration: const Duration(milliseconds: 200),
+                    curve: animCurve,
+                    child: _quickPanel != _QuickPanelMode.none
+                        ? _buildQuickPanel()
+                        : (_loading
+                            ? const SizedBox.shrink()
+                            : Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    tooltip: '快退 10 秒',
+                                    color: Colors.white,
+                                    iconSize: 28,
+                                    onPressed: () => _seekRelative(-10),
+                                    icon: const Icon(Icons.replay_10_rounded),
+                                  ),
+                                  const SizedBox(width: 14),
+                                  SizedBox(
+                                    width: 48,
+                                    height: 48,
+                                    child: Center(
+                                      child: AnimatedSwitcher(
+                                        duration: const Duration(
+                                          milliseconds: 160,
+                                        ),
+                                        child: _isBuffering
+                                            ? const SizedBox(
+                                                key: ValueKey('center_buf'),
+                                                width: 28,
+                                                height: 28,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                  strokeWidth: 2.6,
+                                                  color: Colors.white,
+                                                ),
+                                              )
+                                            : IconButton(
+                                                key: const ValueKey(
+                                                  'center_play',
+                                                ),
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                color: Colors.white,
+                                                iconSize: 40,
+                                                onPressed: _togglePlayPause,
+                                                icon: Icon(
+                                                  (c?.value.isPlaying ?? false)
+                                                      ? Icons
+                                                          .pause_circle_filled_rounded
+                                                      : Icons
+                                                          .play_circle_filled_rounded,
+                                                ),
+                                              ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 14),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    tooltip: '快进 10 秒',
+                                    color: Colors.white,
+                                    iconSize: 28,
+                                    onPressed: () => _seekRelative(10),
+                                    icon: const Icon(Icons.forward_10_rounded),
+                                  ),
+                                  if (_hasNextEpisode) ...[
+                                    const SizedBox(width: 6),
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      tooltip: '下一集',
+                                      color: Colors.white,
+                                      iconSize: 26,
+                                      onPressed: () =>
+                                          _switchEpisode(_episodeIdx + 1),
+                                      icon:
+                                          const Icon(Icons.skip_next_rounded),
+                                    ),
+                                  ],
+                                ],
+                              )),
                   ),
-                  const SizedBox(width: 14),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    color: Colors.white,
-                    iconSize: 40,
-                    onPressed: _togglePlayPause,
-                    icon: Icon(
-                      (c?.value.isPlaying ?? false)
-                          ? Icons.pause_circle_filled_rounded
-                          : Icons.play_circle_filled_rounded,
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: '快进 10 秒',
-                    color: Colors.white,
-                    iconSize: 28,
-                    onPressed: () => _seekRelative(10),
-                    icon: const Icon(Icons.forward_10_rounded),
-                  ),
-                  if (_hasNextEpisode) ...[
-                    const SizedBox(width: 6),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: '下一集',
-                      color: Colors.white,
-                      iconSize: 26,
-                      onPressed: () => _switchEpisode(_episodeIdx + 1),
-                      icon: const Icon(Icons.skip_next_rounded),
-                    ),
-                  ],
-                ],
-              ),
 
-            // 底部进度条 + 快捷功能栏
-            Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(
-                  height: 24,
-                  child: Row(
-                    children: [
-                      const SizedBox(width: 6),
-                      Text(
-                        _formatTime(displayPos),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
-                        ),
-                      ),
-                      Expanded(
-                        child: SliderTheme(
-                          data: _miniSliderTheme(context),
-                          child: Slider(
-                            value: displayMs,
-                            max: maxMs,
-                            onChangeStart: (v) {
-                              _hideTimer?.cancel();
-                              setState(() => _sliderDragMs = v);
-                            },
-                            onChanged: (v) =>
-                                setState(() => _sliderDragMs = v),
-                            onChangeEnd: (v) {
-                              _controller?.seekTo(
-                                Duration(milliseconds: v.round()),
-                              );
-                              setState(() => _sliderDragMs = null);
-                              _scheduleControlsHide();
-                            },
+                  // 底部进度条 + 快捷功能栏：滑入滑出
+                  AnimatedSlide(
+                    offset: visible ? Offset.zero : const Offset(0, 0.35),
+                    duration: animDur,
+                    curve: animCurve,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          height: 24,
+                          child: Row(
+                            children: [
+                              const SizedBox(width: 6),
+                              Text(
+                                _formatTime(displayPos),
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                ),
+                              ),
+                              Expanded(
+                                child: SliderTheme(
+                                  data: _miniSliderTheme(context),
+                                  child: Slider(
+                                    value: displayMs,
+                                    secondaryTrackValue: bufferedMs,
+                                    max: maxMs,
+                                    onChangeStart: (v) {
+                                      _hideTimer?.cancel();
+                                      setState(() => _sliderDragMs = v);
+                                    },
+                                    onChanged: (v) =>
+                                        setState(() => _sliderDragMs = v),
+                                    onChangeEnd: (v) {
+                                      _controller?.seekTo(
+                                        Duration(milliseconds: v.round()),
+                                      );
+                                      setState(() => _sliderDragMs = null);
+                                      _scheduleControlsHide();
+                                    },
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                _formatTime(dur),
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                            ],
                           ),
                         ),
-                      ),
-                      Text(
-                        _formatTime(dur),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
+                        SizedBox(
+                          height: 32,
+                          child: Row(
+                            children: [
+                              const Spacer(),
+                              _OverlayActionChip(
+                                label: _speed == 1.0
+                                    ? '倍速'
+                                    : PlayerGestureMath.formatSpeedLabel(
+                                        _speed,
+                                      ),
+                                active: _quickPanel == _QuickPanelMode.speed ||
+                                    _speed != 1.0,
+                                onTap: () =>
+                                    _openQuickPanel(_QuickPanelMode.speed),
+                              ),
+                              const SizedBox(width: 6),
+                              _OverlayActionChip(
+                                icon: _volumeIcon(_systemVolume),
+                                label: '声音',
+                                active: _quickPanel == _QuickPanelMode.volume,
+                                onTap: () =>
+                                    _openQuickPanel(_QuickPanelMode.volume),
+                              ),
+                              const SizedBox(width: 4),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 32,
+                                  minHeight: 32,
+                                ),
+                                tooltip: _isFullscreen ? '退出全屏' : '全屏',
+                                color: Colors.white,
+                                onPressed: _toggleFullscreen,
+                                icon: Icon(
+                                  _isFullscreen
+                                      ? Icons.fullscreen_exit_rounded
+                                      : Icons.fullscreen_rounded,
+                                  size: 20,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                SizedBox(
-                  height: 32,
-                  child: Row(
-                    children: [
-                      const Spacer(),
-                      _OverlayActionChip(
-                        label: _speed == 1.0
-                            ? '倍速'
-                            : PlayerGestureMath.formatSpeedLabel(_speed),
-                        active: _quickPanel == _QuickPanelMode.speed ||
-                            _speed != 1.0,
-                        onTap: () => _openQuickPanel(_QuickPanelMode.speed),
-                      ),
-                      const SizedBox(width: 6),
-                      _OverlayActionChip(
-                        icon: _volumeIcon(_systemVolume),
-                        label: '声音',
-                        active: _quickPanel == _QuickPanelMode.volume,
-                        onTap: () => _openQuickPanel(_QuickPanelMode.volume),
-                      ),
-                      const SizedBox(width: 4),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(
-                          minWidth: 32,
-                          minHeight: 32,
-                        ),
-                        tooltip: _isFullscreen ? '退出全屏' : '全屏',
-                        color: Colors.white,
-                        onPressed: _toggleFullscreen,
-                        icon: Icon(
-                          _isFullscreen
-                              ? Icons.fullscreen_exit_rounded
-                              : Icons.fullscreen_rounded,
-                          size: 20,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ],
+          ),
         ),
       ),
     );
