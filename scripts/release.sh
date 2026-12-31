@@ -12,6 +12,7 @@ TARGETS="auto"
 NEW_VERSION=""
 SKIP_TESTS=false
 PUBLISH_TAG=false
+PUBLISH_PATCH=false
 
 usage() {
   cat <<'EOF'
@@ -19,9 +20,10 @@ usage() {
 
 选项:
   --targets <auto|all|android|macos|windows>  指定构建目标（默认 auto：自动构建当前系统支持的目标）
-  --version <X.Y.Z>                         更新 pubspec.yaml 版本号并打包（例如 1.1.0）
+  --version <X.Y.Z>                         更新 pubspec.yaml 版本号并打包（例如 1.5.0）
   --skip-tests                              跳过 flutter analyze / test
-  --publish                                 提交版本改动并推送 git tag v<version>，触发 GitHub Actions 三端自动打包发布
+  --publish                                 提交版本改动并推送 git tag v<version>，触发 GitHub Actions 三端整包发布
+  --patch                                   推送热更新 tag（patch-*），触发 GitHub Actions 三端 Shorebird 静默热更新
   -h, --help                                显示帮助
 EOF
 }
@@ -42,6 +44,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --publish)
       PUBLISH_TAG=true
+      shift
+      ;;
+    --patch)
+      PUBLISH_PATCH=true
       shift
       ;;
     -h|--help)
@@ -140,6 +146,23 @@ detect_android_env
 
 echo "[release] 版本: ${RAW_VERSION} (${TAG_NAME})"
 echo "[release] 输出目录: ${OUT_DIR}"
+
+if [[ "$PUBLISH_PATCH" == true ]]; then
+  if [[ ! -f shorebird.yaml ]] || grep -q "REPLACE_WITH_SHOREBIRD_APP_ID" shorebird.yaml; then
+    echo "[hotfix] shorebird.yaml 尚未初始化真实 app_id，请先运行 shorebird login && shorebird init --force" >&2
+    exit 1
+  fi
+  if [[ -n "$(git status --porcelain)" ]]; then
+    echo "[hotfix] 检测到未提交改动，请先提交并推送后再发布热更新补丁。" >&2
+    exit 1
+  fi
+  PATCH_TAG="patch-${TAG_NAME}-$(date +%Y%m%d%H%M%S)"
+  git push
+  git tag -a "$PATCH_TAG" -m "Hotfix patch for ${RAW_VERSION}"
+  git push origin "$PATCH_TAG"
+  echo "[hotfix] 已推送 ${PATCH_TAG}，GitHub Actions 将为底座 ${RAW_VERSION} 并行下发 Android / macOS / Windows 热更新补丁。"
+  exit 0
+fi
 
 if [[ "$PUBLISH_TAG" == true ]]; then
   if [[ -n "$(git status --porcelain)" ]]; then
@@ -260,19 +283,19 @@ if [[ "$BUILD_MACOS" == true ]]; then
     fi
 
     ZIP_OUT="$OUT_DIR/your-cinema-${TAG_NAME}-macos.zip"
-    ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$ZIP_OUT"
+    STAGE_DIR="$(mktemp -d)"
+    ditto "$APP_PATH" "$STAGE_DIR/Your Cinema.app"
+    ditto -c -k --sequesterRsrc --keepParent "$STAGE_DIR/Your Cinema.app" "$ZIP_OUT"
     BUILT_COUNT=$((BUILT_COUNT + 1))
 
     if command -v hdiutil >/dev/null 2>&1; then
-      DMG_STAGE="$(mktemp -d)"
-      cp -R "$APP_PATH" "$DMG_STAGE/Your Cinema.app"
-      ln -s /Applications "$DMG_STAGE/Applications"
+      ln -s /Applications "$STAGE_DIR/Applications"
       DMG_OUT="$OUT_DIR/your-cinema-${TAG_NAME}-macos.dmg"
       rm -f "$DMG_OUT"
-      hdiutil create -volname "Your Cinema ${TAG_NAME}" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT" >/dev/null
-      rm -rf "$DMG_STAGE"
+      hdiutil create -volname "Your Cinema ${TAG_NAME}" -srcfolder "$STAGE_DIR" -ov -format UDZO "$DMG_OUT" >/dev/null
       BUILT_COUNT=$((BUILT_COUNT + 1))
     fi
+    rm -rf "$STAGE_DIR"
   fi
 fi
 

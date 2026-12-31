@@ -2,7 +2,8 @@
   [string]$Targets = "windows",
   [string]$Version = "",
   [switch]$SkipTests,
-  [switch]$Publish
+  [switch]$Publish,
+  [switch]$Patch
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,6 +40,21 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 Write-Host "[release] 版本: $rawVersion ($tagName)"
 Write-Host "[release] 输出目录: $outDir"
+
+if ($Patch) {
+  if (-not (Test-Path "shorebird.yaml") -or ((Get-Content "shorebird.yaml" -Raw) -match "REPLACE_WITH_SHOREBIRD_APP_ID")) {
+    throw "shorebird.yaml 尚未配置真实 app_id，请先执行 shorebird login && shorebird init --force"
+  }
+  if (git status --porcelain) {
+    throw "检测到未提交改动，请先提交后再发布热更新补丁"
+  }
+  $patchTag = "patch-$tagName-$(Get-Date -Format 'yyyyMMddHHmmss')"
+  git push
+  git tag -a $patchTag -m "Hotfix patch for $rawVersion"
+  git push origin $patchTag
+  Write-Host "[hotfix] 已推送 $patchTag，GitHub Actions 将为底座 $rawVersion 并行下发 Android / macOS / Windows 热更新补丁。"
+  exit 0
+}
 
 if ($Publish) {
   git add pubspec.yaml

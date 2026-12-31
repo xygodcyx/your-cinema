@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '发布版本号（如 v1.3.3，留空自动读取 pubspec.yaml）'
+        description: '发布版本号（如 v1.5.0，留空自动读取 pubspec.yaml）'
         required: false
         default: ''
       targets:
@@ -32,11 +32,13 @@ jobs:
   build-android:
     if: github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'android'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
-      - name: Resolve version
+      - name: Resolve version & Shorebird mode
         id: ver
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         run: |
           TAG="${{ inputs.tag }}"
           if [ -z "$TAG" ]; then
@@ -49,16 +51,28 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          if [ -n "$SHOREBIRD_TOKEN" ] && [ -f shorebird.yaml ] && ! grep -q "REPLACE_WITH_SHOREBIRD_APP_ID" shorebird.yaml; then
+            echo "shorebird=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "shorebird=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::未配置 SHOREBIRD_TOKEN 或 shorebird.yaml 的真实 app_id，回退为普通 Flutter 构建（不含热更新引擎）。"
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - uses: subosito/flutter-action@v2
+      - name: Setup Shorebird
+        if: steps.ver.outputs.shorebird == 'true'
+        uses: shorebirdtech/setup-shorebird@v1
+        with:
+          cache: true
+      - name: Setup Flutter (fallback)
+        if: steps.ver.outputs.shorebird != 'true'
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
-      - run: flutter pub get
       - name: Setup Android release signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -78,14 +92,37 @@ jobs:
           else
             echo "::warning::未配置 ANDROID_KEYSTORE_BASE64 等正式签名 Secrets，当前回退为临时 debug 签名（跨版本覆盖安装将冲突）。"
           fi
-      - name: Build Android APKs (arm64 + armv7)
-        run: flutter build apk --release --split-per-abi --target-platform android-arm64,android-arm --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
+      - name: Build Android Release with Shorebird
+        if: steps.ver.outputs.shorebird == 'true'
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: |
+          shorebird release android --artifact apk -- --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
+      - name: Build Android APKs (fallback)
+        if: steps.ver.outputs.shorebird != 'true'
+        run: |
+          flutter pub get
+          flutter build apk --release --split-per-abi --target-platform android-arm64,android-arm --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
       - name: Stage Android artifacts
         run: |
           TAG="${{ steps.ver.outputs.tag }}"
           mkdir -p release-artifacts
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "release-artifacts/your-cinema-${TAG}-android-arm64-v8a.apk"
-          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "release-artifacts/your-cinema-${TAG}-android-armeabi-v7a.apk"
+          if [ "${{ steps.ver.outputs.shorebird }}" = "true" ]; then
+            APK_SRC=""
+            if [ -f build/app/outputs/flutter-apk/app-release.apk ]; then
+              APK_SRC="build/app/outputs/flutter-apk/app-release.apk"
+            elif [ -f build/app/outputs/apk/release/app-release.apk ]; then
+              APK_SRC="build/app/outputs/apk/release/app-release.apk"
+            fi
+            if [ -z "$APK_SRC" ]; then
+              echo "未找到 Shorebird 构建生成的 APK 产物" >&2
+              exit 1
+            fi
+            cp "$APK_SRC" "release-artifacts/your-cinema-${TAG}-android-universal.apk"
+          else
+            cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "release-artifacts/your-cinema-${TAG}-android-arm64-v8a.apk"
+            cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "release-artifacts/your-cinema-${TAG}-android-armeabi-v7a.apk"
+          fi
       - name: Clean signing files
         if: always()
         run: rm -f android/app/upload-keystore.jks android/key.properties
@@ -98,11 +135,13 @@ jobs:
   build-macos:
     if: github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'macos'
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
-      - name: Resolve version
+      - name: Resolve version & Shorebird mode
         id: ver
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         run: |
           TAG="${{ inputs.tag }}"
           if [ -z "$TAG" ]; then
@@ -115,23 +154,49 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
-      - uses: subosito/flutter-action@v2
+          if [ -n "$SHOREBIRD_TOKEN" ] && [ -f shorebird.yaml ] && ! grep -q "REPLACE_WITH_SHOREBIRD_APP_ID" shorebird.yaml; then
+            echo "shorebird=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "shorebird=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Setup Shorebird
+        if: steps.ver.outputs.shorebird == 'true'
+        uses: shorebirdtech/setup-shorebird@v1
+        with:
+          cache: true
+      - name: Setup Flutter (fallback)
+        if: steps.ver.outputs.shorebird != 'true'
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
-      - run: flutter config --enable-macos-desktop
-      - run: flutter pub get
-      - run: flutter build macos --release --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
-      - name: Package macOS DMG
+      - name: Build macOS Release with Shorebird
+        if: steps.ver.outputs.shorebird == 'true'
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: |
+          shorebird release macos -- --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
+      - name: Build macOS Release (fallback)
+        if: steps.ver.outputs.shorebird != 'true'
+        run: |
+          flutter config --enable-macos-desktop
+          flutter pub get
+          flutter build macos --release --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
+      - name: Package macOS ZIP & DMG
         run: |
           TAG="${{ steps.ver.outputs.tag }}"
           mkdir -p release-artifacts
           APP_PATH="$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' | head -n 1)"
-          DMG_STAGE="$(mktemp -d)"
-          cp -R "$APP_PATH" "$DMG_STAGE/Your Cinema.app"
-          ln -s /Applications "$DMG_STAGE/Applications"
-          hdiutil create -volname "Your Cinema ${TAG}" -srcfolder "$DMG_STAGE" -ov -format UDZO "release-artifacts/your-cinema-${TAG}-macos.dmg"
-          rm -rf "$DMG_STAGE"
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "未找到 macOS .app 产物" >&2
+            exit 1
+          fi
+          STAGE_DIR="$(mktemp -d)"
+          ditto "$APP_PATH" "$STAGE_DIR/Your Cinema.app"
+          ditto -c -k --sequesterRsrc --keepParent "$STAGE_DIR/Your Cinema.app" "release-artifacts/your-cinema-${TAG}-macos.zip"
+          ln -s /Applications "$STAGE_DIR/Applications"
+          hdiutil create -volname "Your Cinema ${TAG}" -srcfolder "$STAGE_DIR" -ov -format UDZO "release-artifacts/your-cinema-${TAG}-macos.dmg"
+          rm -rf "$STAGE_DIR"
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos
@@ -141,12 +206,14 @@ jobs:
   build-windows:
     if: github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'windows'
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
-      - name: Resolve version
+      - name: Resolve version & Shorebird mode
         id: ver
         shell: pwsh
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         run: |
           $tag = "${{ inputs.tag }}"
           if ([string]::IsNullOrWhiteSpace($tag)) {
@@ -160,13 +227,33 @@ jobs:
           }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "version=$($tag.TrimStart('v'))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-      - uses: subosito/flutter-action@v2
+          $hasSb = (-not [string]::IsNullOrWhiteSpace($env:SHOREBIRD_TOKEN)) -and (Test-Path "shorebird.yaml") -and (-not ((Get-Content "shorebird.yaml" -Raw) -match "REPLACE_WITH_SHOREBIRD_APP_ID"))
+          "shorebird=$($hasSb.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Setup Shorebird
+        if: steps.ver.outputs.shorebird == 'true'
+        uses: shorebirdtech/setup-shorebird@v1
+        with:
+          cache: true
+      - name: Setup Flutter (fallback)
+        if: steps.ver.outputs.shorebird != 'true'
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
-      - run: flutter config --enable-windows-desktop
-      - run: flutter pub get
-      - run: flutter build windows --release --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
+      - name: Build Windows Release with Shorebird
+        if: steps.ver.outputs.shorebird == 'true'
+        shell: pwsh
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: |
+          shorebird release windows -- --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
+      - name: Build Windows Release (fallback)
+        if: steps.ver.outputs.shorebird != 'true'
+        shell: pwsh
+        run: |
+          flutter config --enable-windows-desktop
+          flutter pub get
+          flutter build windows --release --dart-define=APP_VERSION=${{ steps.ver.outputs.version }}
       - name: Package Windows ZIP
         shell: pwsh
         run: |

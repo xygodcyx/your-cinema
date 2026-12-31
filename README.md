@@ -24,7 +24,7 @@ flutter analyze
 flutter test
 ```
 
-### 一键打包发布（macOS / Windows / Android）
+### 一键打包发布与三端热更新（Android / macOS / Windows）
 
 ```bash
 # 本地打包（macOS 自动打 Android APK/AAB + macOS DMG/ZIP）
@@ -33,8 +33,25 @@ flutter test
 # 仅打 Android Release（arm64 APK / universal APK / AAB）
 ./scripts/release.sh --targets android
 
-# 更新版本号并推送 tag，自动触发 GitHub Actions 并行打包 macOS + Windows + Android 并发布 GitHub Release
-./scripts/release.sh --version 1.1.0 --publish
+# 发布整包底座版本（推送 vX.Y.Z 触发 GitHub Actions 三端打包；配置 SHOREBIRD_TOKEN 后自动内置热更新引擎）
+./scripts/release.sh --version 1.5.0 --publish
+
+# 日常改动 Dart / UI / 资源后，直接推送三端 Shorebird 增量热更新补丁（免重装，重启生效）
+./scripts/release.sh --patch
+```
+
+首次启用 Shorebird 三端热更新：
+
+```bash
+# 1. 安装并登录 Shorebird CLI
+curl --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/shorebirdtech/install/main/install.sh -sSf | bash
+shorebird login
+
+# 2. 在仓库根目录初始化真实 app_id（写入 shorebird.yaml 后提交）
+shorebird init --force
+
+# 3. 生成 CI Token 并写入 GitHub Repository Secrets -> SHOREBIRD_TOKEN
+shorebird login:ci
 ```
 
 Android 正式签名（确保跨版本覆盖安装与端内自动更新不断签名；未配置时自动回退 debug 签名）：

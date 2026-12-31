@@ -1,0 +1,159 @@
+name: Hotfix Patch (Shorebird)
+
+on:
+  push:
+    tags:
+      - 'patch-*'
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: '目标底座版本（如 1.5.0+9，留空自动读取 pubspec.yaml）'
+        required: false
+        default: ''
+      targets:
+        description: '热更新目标平台'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - android
+          - macos
+          - windows
+
+concurrency:
+  group: hotfix-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  patch-android:
+    if: github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'android'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve release version & check Shorebird config
+        id: ver
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: |
+          if [ -z "$SHOREBIRD_TOKEN" ]; then
+            echo "::error::缺少 GitHub Secret: SHOREBIRD_TOKEN（请运行 shorebird login:ci 获取）"
+            exit 1
+          fi
+          if [ ! -f shorebird.yaml ] || grep -q "REPLACE_WITH_SHOREBIRD_APP_ID" shorebird.yaml; then
+            echo "::error::shorebird.yaml 尚未配置真实 app_id（请运行 shorebird init --force）"
+            exit 1
+          fi
+          REL_VER="${{ inputs.release_version }}"
+          if [ -z "$REL_VER" ]; then
+            REL_VER="$(grep -E '^version:' pubspec.yaml | head -n 1 | awk '{print $2}')"
+          fi
+          APP_VER="${REL_VER%%+*}"
+          echo "release_version=${REL_VER}" >> "$GITHUB_OUTPUT"
+          echo "app_version=${APP_VER}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: shorebirdtech/setup-shorebird@v1
+        with:
+          cache: true
+      - name: Setup Android release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_STORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > android/app/upload-keystore.jks
+            cat > android/key.properties <<EOF
+          storePassword=$ANDROID_STORE_PASSWORD
+          keyPassword=$ANDROID_KEY_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          storeFile=upload-keystore.jks
+          EOF
+          fi
+      - name: Push Android Shorebird Patch
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: |
+          shorebird patch android --release-version="${{ steps.ver.outputs.release_version }}" -- --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }}
+      - name: Clean signing files
+        if: always()
+        run: rm -f android/app/upload-keystore.jks android/key.properties
+
+  patch-macos:
+    if: github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'macos'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve release version & check Shorebird config
+        id: ver
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: |
+          if [ -z "$SHOREBIRD_TOKEN" ]; then
+            echo "::error::缺少 GitHub Secret: SHOREBIRD_TOKEN"
+            exit 1
+          fi
+          if [ ! -f shorebird.yaml ] || grep -q "REPLACE_WITH_SHOREBIRD_APP_ID" shorebird.yaml; then
+            echo "::error::shorebird.yaml 尚未配置真实 app_id"
+            exit 1
+          fi
+          REL_VER="${{ inputs.release_version }}"
+          if [ -z "$REL_VER" ]; then
+            REL_VER="$(grep -E '^version:' pubspec.yaml | head -n 1 | awk '{print $2}')"
+          fi
+          APP_VER="${REL_VER%%+*}"
+          echo "release_version=${REL_VER}" >> "$GITHUB_OUTPUT"
+          echo "app_version=${APP_VER}" >> "$GITHUB_OUTPUT"
+      - uses: shorebirdtech/setup-shorebird@v1
+        with:
+          cache: true
+      - name: Push macOS Shorebird Patch
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: |
+          shorebird patch macos --release-version="${{ steps.ver.outputs.release_version }}" -- --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }}
+
+  patch-windows:
+    if: github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'windows'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve release version & check Shorebird config
+        id: ver
+        shell: pwsh
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SHOREBIRD_TOKEN)) {
+            Write-Error "缺少 GitHub Secret: SHOREBIRD_TOKEN"
+            exit 1
+          }
+          if (-not (Test-Path "shorebird.yaml") -or ((Get-Content "shorebird.yaml" -Raw) -match "REPLACE_WITH_SHOREBIRD_APP_ID")) {
+            Write-Error "shorebird.yaml 尚未配置真实 app_id"
+            exit 1
+          }
+          $relVer = "${{ inputs.release_version }}"
+          if ([string]::IsNullOrWhiteSpace($relVer)) {
+            $line = (Get-Content pubspec.yaml | Select-String '^version:' | Select-Object -First 1).Line
+            $relVer = ($line -split '\s+')[1].Trim()
+          }
+          $appVer = ($relVer -split '\+')[0]
+          "release_version=$relVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "app_version=$appVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - uses: shorebirdtech/setup-shorebird@v1
+        with:
+          cache: true
+      - name: Push Windows Shorebird Patch
+        shell: pwsh
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: |
+          shorebird patch windows --release-version="${{ steps.ver.outputs.release_version }}" -- --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }}
