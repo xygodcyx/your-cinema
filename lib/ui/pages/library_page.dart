@@ -11,6 +11,7 @@ import '../../services/platforms/platform_sync_service.dart';
 import '../../services/stream_speed_tester.dart';
 import '../widgets/cast_sheet.dart';
 import '../widgets/poster_image.dart';
+import '../widgets/skeleton.dart';
 import '../widgets/video_meta_card.dart';
 import 'player_page.dart';
 import 'video_detail_page.dart';
@@ -263,7 +264,7 @@ class _LibraryPageState extends State<LibraryPage>
         ),
         Expanded(
           child: _loading
-              ? const Center(child: CircularProgressIndicator())
+              ? const SkeletonVideoCardList(count: 5)
               : _localVideos.isEmpty
                   ? Center(
                       child: Text(
@@ -698,10 +699,29 @@ class _LibraryPageState extends State<LibraryPage>
     return switch (t.status) {
       DownloadStatus.completed => '已完成',
       DownloadStatus.failed => '下载失败',
-      DownloadStatus.queued => '等待中',
+      DownloadStatus.queued =>
+        t.errorMessage == '重试中' ? '自动重试中' : '等待中',
       DownloadStatus.paused => '已暂停 $pct%',
       DownloadStatus.downloading => '下载中 $pct%',
     };
+  }
+
+  Future<void> _syncExtrasForGroup(
+    DownloadManager dm,
+    DownloadVideoGroup group,
+  ) async {
+    final res = await dm.syncOfflineExtrasForGroup(group);
+    if (!mounted) return;
+    final parts = <String>[];
+    if (res.danmakuCount > 0) parts.add('${res.danmakuCount} 条弹幕');
+    if (res.commentCount > 0) parts.add('${res.commentCount} 条短评');
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          parts.isEmpty ? '未找到可补充的弹幕与短评' : '已补全 ${parts.join('  ')}',
+        ),
+      ),
+    );
   }
 
   void _playOfflineGroup(DownloadVideoGroup group, DownloadTask target) {
@@ -941,6 +961,22 @@ class _LibraryPageState extends State<LibraryPage>
                                   ),
                                 ],
                                 const Spacer(),
+                                TextButton(
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                    ),
+                                  ),
+                                  onPressed: dm.isSyncingExtras(group.groupKey)
+                                      ? null
+                                      : () => _syncExtrasForGroup(dm, group),
+                                  child: Text(
+                                    dm.isSyncingExtras(group.groupKey)
+                                        ? '补全中'
+                                        : '补弹评',
+                                  ),
+                                ),
                                 if (isMulti)
                                   TextButton.icon(
                                     style: TextButton.styleFrom(

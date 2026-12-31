@@ -9,8 +9,11 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../data/db/app_database.dart';
+import '../data/models/community_models.dart';
 import '../data/models/media_models.dart';
 import '../data/models/video_models.dart';
+import 'community_comment_service.dart';
+import 'danmaku_service.dart';
 
 class DownloadEnqueueResult {
   const DownloadEnqueueResult({
@@ -215,6 +218,8 @@ class DownloadManager extends ChangeNotifier {
   DownloadManager({
     AppDatabase? db,
     Dio? dio,
+    DanmakuService? danmakuService,
+    CommunityCommentService? commentService,
   })  : _db = db ?? AppDatabase.instance,
         _dio = dio ??
             Dio(
@@ -226,17 +231,35 @@ class DownloadManager extends ChangeNotifier {
                       'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
                 },
               ),
-            );
+            ),
+        _danmakuService = danmakuService ?? DanmakuService(db: db),
+        _commentService = commentService ?? CommunityCommentService(db: db);
 
   static const int _hlsWorkers = 6;
   static const int _maxConcurrentTasks = 2;
+  static const int maxAutoRetries = 3;
+  static const List<int> retryBackoffSeconds = [3, 8, 15];
 
   final AppDatabase _db;
   final Dio _dio;
+  final DanmakuService _danmakuService;
+  final CommunityCommentService _commentService;
 
   final Map<String, DownloadTask> _tasks = {};
   final Map<String, CancelToken> _tokens = {};
   final Set<String> _runningKeys = {};
+  final Map<String, int> _retryAttempts = {};
+  final Map<String, Timer> _retryTimers = {};
+  final Set<String> _commentsSyncedGroups = {};
+  final Set<String> _syncingExtrasGroups = {};
+
+  bool isSyncingExtras(String groupKey) =>
+      _syncingExtrasGroups.contains(groupKey);
+
+  static int computeRetryDelaySeconds(int failedAttemptIndex) {
+    final idx = failedAttemptIndex.clamp(0, retryBackoffSeconds.length - 1);
+    return retryBackoffSeconds[idx];
+  }
 
   List<DownloadTask> get tasks => _tasks.values.toList()
     ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
@@ -445,7 +468,116 @@ class DownloadManager extends ChangeNotifier {
     await _db.upsertDownload(task);
     notifyListeners();
     _pumpQueue();
+    // 后台静默附带下载当前集弹幕与影片短评，离线播放同样完整
+    unawaited(_prefetchExtrasForTask(task));
     return DownloadEnqueueResult(task: task);
+  }
+
+  Future<void> _prefetchExtrasForTask(DownloadTask task) async {
+    final gKey = buildVideoGroupKey(
+      videoTitle: task.videoTitle,
+      videoId: task.videoId,
+    );
+    var doubanId = '';
+    if (task.videoId != null) {
+      try {
+        final v = await _db.getVideoById(task.videoId!);
+        doubanId = v?.doubanId ?? '';
+      } catch (_) {}
+    }
+
+    // 1. 拉取并本地缓存该集多平台合并弹幕
+    unawaited(() async {
+      try {
+        await _danmakuService.loadMergedDanmaku(
+          title: task.videoTitle,
+          episodeTitle: task.episodeTitle,
+          doubanId: doubanId,
+        );
+      } catch (_) {}
+    }());
+
+    // 2. 同部影片短评每轮仅拉取一次
+    if (_commentsSyncedGroups.add(gKey)) {
+      unawaited(() async {
+        try {
+          await _commentService.fetchComments(
+            title: task.videoTitle,
+            doubanId: doubanId,
+          );
+        } catch (_) {}
+      }());
+    }
+  }
+
+  /// 对已下载影片手动补充下载 / 更新全部集数的弹幕与公开短评
+  Future<({int danmakuCount, int commentCount, int episodesSynced})>
+      syncOfflineExtrasForGroup(
+    DownloadVideoGroup group, {
+    bool forceRefresh = true,
+  }) async {
+    if (_syncingExtrasGroups.contains(group.groupKey)) {
+      return (danmakuCount: 0, commentCount: 0, episodesSynced: 0);
+    }
+    _syncingExtrasGroups.add(group.groupKey);
+    notifyListeners();
+
+    try {
+      var doubanId = '';
+      if (group.videoId != null) {
+        try {
+          final v = await _db.getVideoById(group.videoId!);
+          doubanId = v?.doubanId ?? '';
+        } catch (_) {}
+      }
+
+      final commentsFuture = _commentService
+          .fetchComments(
+            title: group.videoTitle,
+            doubanId: doubanId,
+            forceRefresh: forceRefresh,
+          )
+          .catchError((_) => const <PublicComment>[]);
+
+      var totalDanmaku = 0;
+      var syncedEps = 0;
+      final epList = group.tasks;
+      var nextIdx = 0;
+
+      Future<void> worker() async {
+        while (true) {
+          final i = nextIdx++;
+          if (i >= epList.length) break;
+          final t = epList[i];
+          try {
+            final bundle = await _danmakuService.loadMergedDanmaku(
+              title: t.videoTitle,
+              episodeIndex: i,
+              episodeTitle: t.episodeTitle,
+              doubanId: doubanId,
+              forceRefresh: forceRefresh,
+            );
+            totalDanmaku += bundle.totalCount;
+            if (bundle.totalCount > 0) syncedEps++;
+          } catch (_) {}
+        }
+      }
+
+      await Future.wait([
+        commentsFuture,
+        Future.wait(List.generate(epList.length < 2 ? 1 : 2, (_) => worker())),
+      ]);
+      final comments = await commentsFuture;
+      _commentsSyncedGroups.add(group.groupKey);
+      return (
+        danmakuCount: totalDanmaku,
+        commentCount: comments.length,
+        episodesSynced: syncedEps,
+      );
+    } finally {
+      _syncingExtrasGroups.remove(group.groupKey);
+      notifyListeners();
+    }
   }
 
   Future<void> pauseGroup(String groupKey) async {
@@ -504,6 +636,8 @@ class DownloadManager extends ChangeNotifier {
   }
 
   Future<void> pause(String taskKey) async {
+    _retryTimers.remove(taskKey)?.cancel();
+    _retryAttempts.remove(taskKey);
     _tokens[taskKey]?.cancel('paused');
     _tokens.remove(taskKey);
     _runningKeys.remove(taskKey);
@@ -511,6 +645,7 @@ class DownloadManager extends ChangeNotifier {
     if (t == null) return;
     final next = t.copyWith(
       status: DownloadStatus.paused,
+      errorMessage: '',
       updatedAt: DateTime.now().millisecondsSinceEpoch,
     );
     _tasks[taskKey] = next;
@@ -520,6 +655,8 @@ class DownloadManager extends ChangeNotifier {
   }
 
   Future<void> resume(String taskKey) async {
+    _retryTimers.remove(taskKey)?.cancel();
+    _retryAttempts.remove(taskKey);
     final t = _tasks[taskKey];
     if (t == null || t.status == DownloadStatus.completed) return;
     final next = t.copyWith(
@@ -534,6 +671,8 @@ class DownloadManager extends ChangeNotifier {
   }
 
   Future<void> delete(String taskKey) async {
+    _retryTimers.remove(taskKey)?.cancel();
+    _retryAttempts.remove(taskKey);
     _tokens[taskKey]?.cancel('deleted');
     _tokens.remove(taskKey);
     _runningKeys.remove(taskKey);
@@ -559,7 +698,11 @@ class DownloadManager extends ChangeNotifier {
   void _pumpQueue() {
     while (_runningKeys.length < _maxConcurrentTasks) {
       final next = _tasks.values
-          .where((t) => t.status == DownloadStatus.queued)
+          .where(
+            (t) =>
+                t.status == DownloadStatus.queued &&
+                !_retryTimers.containsKey(t.taskKey),
+          )
           .firstOrNull;
       if (next == null) break;
       _runningKeys.add(next.taskKey);
@@ -594,33 +737,70 @@ class DownloadManager extends ChangeNotifier {
         await _downloadDirectFile(task, token);
       }
       if (!token.isCancelled) {
+        _retryAttempts.remove(task.taskKey);
+        _retryTimers.remove(task.taskKey)?.cancel();
         final latest = _tasks[task.taskKey] ?? task;
         await _updateTask(
           latest.copyWith(
             status: DownloadStatus.completed,
             progress: 1.0,
+            errorMessage: '',
             updatedAt: DateTime.now().millisecondsSinceEpoch,
           ),
           persist: true,
         );
       }
     } catch (e) {
-      if (!token.isCancelled) {
+      if (!token.isCancelled && _tasks.containsKey(task.taskKey)) {
+        final attempt = _retryAttempts[task.taskKey] ?? 0;
         final latest = _tasks[task.taskKey] ?? task;
-        await _updateTask(
-          latest.copyWith(
-            status: DownloadStatus.failed,
-            errorMessage: '下载失败，请重试',
-            updatedAt: DateTime.now().millisecondsSinceEpoch,
-          ),
-          persist: true,
-        );
+        if (attempt < maxAutoRetries) {
+          _retryAttempts[task.taskKey] = attempt + 1;
+          final delaySec = computeRetryDelaySeconds(attempt);
+          await _updateTask(
+            latest.copyWith(
+              status: DownloadStatus.queued,
+              errorMessage: '重试中',
+              updatedAt: DateTime.now().millisecondsSinceEpoch,
+            ),
+            persist: true,
+          );
+          _retryTimers[task.taskKey]?.cancel();
+          _retryTimers[task.taskKey] = Timer(Duration(seconds: delaySec), () {
+            _retryTimers.remove(task.taskKey);
+            if (_tasks[task.taskKey]?.status == DownloadStatus.queued) {
+              _pumpQueue();
+            }
+          });
+        } else {
+          await _updateTask(
+            latest.copyWith(
+              status: DownloadStatus.failed,
+              errorMessage: '下载失败',
+              updatedAt: DateTime.now().millisecondsSinceEpoch,
+            ),
+            persist: true,
+          );
+        }
       }
     } finally {
       _tokens.remove(task.taskKey);
       _runningKeys.remove(task.taskKey);
       _pumpQueue();
     }
+  }
+
+  @override
+  void dispose() {
+    for (final timer in _retryTimers.values) {
+      timer.cancel();
+    }
+    _retryTimers.clear();
+    for (final token in _tokens.values) {
+      token.cancel('disposed');
+    }
+    _tokens.clear();
+    super.dispose();
   }
 
   Future<void> _downloadDirectFile(DownloadTask task, CancelToken token) async {
@@ -799,6 +979,9 @@ class DownloadManager extends ChangeNotifier {
               }
             } catch (_) {
               if (attempt == 2) rethrow;
+              await Future<void>.delayed(
+                Duration(milliseconds: 350 * (attempt + 1)),
+              );
             }
           }
           if (ok) completed++;

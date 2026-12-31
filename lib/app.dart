@@ -48,13 +48,16 @@ class _YourCinemaAppState extends State<YourCinemaApp>
     _searchEngine = MultiSourceSearchEngine();
     _crawlerService = SourceCrawlerService();
     _castService = DlnaCastService();
-    _downloadManager = DownloadManager();
+    _commentService = CommunityCommentService();
+    _danmakuService = DanmakuService();
+    _downloadManager = DownloadManager(
+      danmakuService: _danmakuService,
+      commentService: _commentService,
+    );
     _platformSyncService = PlatformSyncService(searchEngine: _searchEngine);
     _backgroundCollector = BackgroundChartCollector(
       chartService: _chartService,
     );
-    _commentService = CommunityCommentService();
-    _danmakuService = DanmakuService();
 
     if (widget.bootstrap) {
       _initAsync();
