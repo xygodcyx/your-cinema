@@ -63,6 +63,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
     );
     _seriesAutoDownloadService = SeriesAutoDownloadService(
       downloadManager: _downloadManager,
+      searchEngine: _searchEngine,
     );
     _noticeSub = _seriesAutoDownloadService.notices.listen((notice) {
       AppSnackBar.showWithMessenger(

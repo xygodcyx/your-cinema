@@ -580,13 +580,12 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     if (!enable) {
       await svc.unsubscribe(groupKey);
       if (mounted) {
-        AppSnackBar.show(context, '已关闭自动下载最新集');
+        AppSnackBar.show(context, '已关闭追片下载');
       }
       return true;
     }
 
     final activeLine = _activeSource;
-    if (activeLine == null) return false;
 
     var baseVideo = _video ??
         VideoItem(
@@ -605,16 +604,30 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
           updatedAt: DateTime.now().millisecondsSinceEpoch,
           sources: _sources,
         );
-    if (baseVideo.id == null) {
-      try {
-        baseVideo = await AppDatabase.instance.upsertVideoWithSources(
-          baseVideo.copyWith(summary: _summary),
-          baseVideo.sources,
-          inLibrary: _isInLibrary,
-        );
-        if (mounted) _video = baseVideo;
-      } catch (_) {}
-    }
+    // 落盘影片完整元数据（年份/导演/主演/豆瓣ID，保持 inLibrary 原值），便于无片源追片后台精准核验
+    try {
+      baseVideo = await AppDatabase.instance.upsertVideoWithSources(
+        baseVideo.copyWith(
+          summary: _summary,
+          year: baseVideo.year.isNotEmpty
+              ? baseVideo.year
+              : (widget.chartEntry?.year ?? ''),
+          releaseDate: baseVideo.releaseDate.isNotEmpty
+              ? baseVideo.releaseDate
+              : (widget.chartEntry?.releaseDate ?? ''),
+          director: baseVideo.director.isNotEmpty
+              ? baseVideo.director
+              : _director,
+          actors: baseVideo.actors.isNotEmpty ? baseVideo.actors : _actors,
+          doubanId: baseVideo.doubanId.isNotEmpty
+              ? baseVideo.doubanId
+              : (widget.chartEntry?.doubanId ?? ''),
+        ),
+        baseVideo.sources,
+        inLibrary: _isInLibrary,
+      );
+      if (mounted) _video = baseVideo;
+    } catch (_) {}
 
     final res = await svc.subscribe(video: baseVideo, sourceLine: activeLine);
     if (!mounted) return false;
@@ -627,7 +640,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     }
     AppSnackBar.show(
       context,
-      '已加入追片 $_title',
+      '已开启追片下载 $_title',
       actionLabel: '去查看',
       onAction: () => HomeShell.jumpToLibrary(LibrarySection.following),
     );
@@ -661,6 +674,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       typeName: _genres,
       episodeCount: episodes.length,
     );
+    final showAutoDownloadWhenEmpty =
+        !_hydrating && !_resolvingSources && _sources.isEmpty;
     final showAutoDownloadBar =
         _sources.isNotEmpty && (isOngoingSeries || activeSub != null);
 
@@ -805,7 +820,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
               padding: EdgeInsets.zero,
             ),
           ],
-          if (!_hydrating && !_resolvingSources && _sources.isEmpty) ...[
+          if (showAutoDownloadWhenEmpty) ...[
             const SizedBox(height: 16),
             Card(
               child: Padding(
@@ -827,6 +842,13 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                   ],
                 ),
               ),
+            ),
+            const SizedBox(height: 10),
+            _buildAutoDownloadToggleCard(
+              cs: cs,
+              tt: tt,
+              isOn: isAutoDownloadOn,
+              sourceName: activeSub?.sourceName ?? '',
             ),
           ],
           if (_sources.isNotEmpty) ...[
@@ -910,54 +932,11 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
             ),
             if (showAutoDownloadBar) ...[
               const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: cs.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: isAutoDownloadOn
-                        ? cs.primary.withValues(alpha: 0.45)
-                        : cs.outlineVariant.withValues(alpha: 0.55),
-                    width: 0.8,
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      isAutoDownloadOn
-                          ? Icons.notifications_active_rounded
-                          : Icons.autorenew_rounded,
-                      size: 18,
-                      color: isAutoDownloadOn ? cs.primary : cs.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '更新自动下载最新集',
-                        style: tt.labelLarge?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    if (isAutoDownloadOn && activeSub.sourceName.isNotEmpty) ...[
-                      Text(
-                        activeSub.sourceName,
-                        style: tt.labelSmall?.copyWith(
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                    ],
-                    Switch(
-                      value: isAutoDownloadOn,
-                      onChanged: (v) => unawaited(_toggleAutoDownloadLatest(v)),
-                    ),
-                  ],
-                ),
+              _buildAutoDownloadToggleCard(
+                cs: cs,
+                tt: tt,
+                isOn: isAutoDownloadOn,
+                sourceName: activeSub?.sourceName ?? '',
               ),
             ],
           ],
@@ -985,6 +964,54 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                   : (widget.chartEntry?.doubanId ?? ''),
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAutoDownloadToggleCard({
+    required ColorScheme cs,
+    required TextTheme tt,
+    required bool isOn,
+    required String sourceName,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: isOn
+              ? cs.primary.withValues(alpha: 0.45)
+              : cs.outlineVariant.withValues(alpha: 0.55),
+          width: 0.8,
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            isOn ? Icons.notifications_active_rounded : Icons.autorenew_rounded,
+            size: 18,
+            color: isOn ? cs.primary : cs.onSurfaceVariant,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '追片下载',
+              style: tt.labelLarge?.copyWith(fontWeight: FontWeight.w600),
+            ),
+          ),
+          if (isOn && sourceName.isNotEmpty) ...[
+            Text(
+              sourceName,
+              style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
+            ),
+            const SizedBox(width: 6),
+          ],
+          Switch(
+            value: isOn,
+            onChanged: (v) => unawaited(_toggleAutoDownloadLatest(v)),
+          ),
         ],
       ),
     );
@@ -1248,7 +1275,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              '更新自动下载最新集',
+                              '追片下载',
                               style: tt.labelLarge?.copyWith(
                                 fontWeight: FontWeight.w600,
                               ),

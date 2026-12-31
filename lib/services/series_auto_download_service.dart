@@ -5,11 +5,13 @@ import 'package:flutter/foundation.dart';
 
 import '../core/platform/native_bridge.dart';
 import '../data/db/app_database.dart';
+import '../data/models/chart_models.dart';
 import '../data/models/media_models.dart';
 import '../data/models/source_models.dart';
 import '../data/models/video_models.dart';
 import 'download_manager.dart';
 import 'maccms_client.dart';
+import 'search_engine.dart';
 
 class SeriesUpdateNotice {
   const SeriesUpdateNotice({
@@ -24,7 +26,13 @@ class SeriesUpdateNotice {
 
   String get message {
     if (newEpisodeTitles.length == 1) {
-      return '$videoTitle 更新 ${newEpisodeTitles.first}，已开始自动下载';
+      final cleanEp = DownloadManager.cleanDisplayEpisodeName(
+        newEpisodeTitles.first,
+      );
+      if (cleanEp.isNotEmpty) {
+        return '$videoTitle 更新 $cleanEp，已开始自动下载';
+      }
+      return '$videoTitle 已上线，已开始自动下载';
     }
     return '$videoTitle 新增 ${newEpisodeTitles.length} 集（至 ${newEpisodeTitles.last}），已开始自动下载';
   }
@@ -40,6 +48,7 @@ class SeriesAutoDownloadService extends ChangeNotifier {
     required this.downloadManager,
     AppDatabase? db,
     MacCmsClient? client,
+    MultiSourceSearchEngine? searchEngine,
     this.pollInterval = const Duration(minutes: 15),
     this.resumeCooldown = const Duration(minutes: 3),
     Future<bool> Function({
@@ -49,11 +58,13 @@ class SeriesAutoDownloadService extends ChangeNotifier {
     })? notifySender,
   })  : _db = db ?? AppDatabase.instance,
         _client = client ?? MacCmsClient(),
+        _searchEngine = searchEngine ?? MultiSourceSearchEngine(db: db),
         _notifySender = notifySender ?? NativeBridge.showLocalNotification;
 
   final DownloadManager downloadManager;
   final AppDatabase _db;
   final MacCmsClient _client;
+  final MultiSourceSearchEngine _searchEngine;
   final Duration pollInterval;
   final Duration resumeCooldown;
   final Future<bool> Function({
@@ -139,12 +150,12 @@ class SeriesAutoDownloadService extends ChangeNotifier {
     });
   }
 
-  /// 订阅连载剧集自动下载最新集
+  /// 订阅连载剧集或待上线影片自动下载（无片源时传 `sourceLine: null`，上线后自动匹配最快源并下载）
   Future<({SeriesAutoDownloadRule? rule, String? blockedBySource})> subscribe({
     required VideoItem video,
-    required VideoSourceLine sourceLine,
+    VideoSourceLine? sourceLine,
   }) async {
-    final cleanSource = sourceLine.sourceName.trim();
+    final cleanSource = (sourceLine?.sourceName ?? '').trim();
     final locked = downloadManager.lockedSourceForVideo(
       videoId: video.id,
       videoTitle: video.title,
@@ -153,25 +164,27 @@ class SeriesAutoDownloadService extends ChangeNotifier {
       return (rule: null, blockedBySource: locked);
     }
 
-    // 首次开启追更时请求系统通知权限
+    // 首次开启追片时请求系统通知权限
     unawaited(NativeBridge.requestNotificationPermission());
 
     final groupKey = DownloadManager.buildVideoGroupKey(
       videoTitle: video.title,
       videoId: video.id,
     );
-    final eps = sourceLine.episodes;
+    final eps = sourceLine?.episodes ?? const <EpisodeItem>[];
     var apiUrl = '';
-    try {
-      final allSources = await _db.getCollectSources();
-      for (final s in allSources) {
-        if ((sourceLine.sourceId != null && s.id == sourceLine.sourceId) ||
-            s.name.trim() == cleanSource) {
-          apiUrl = s.apiUrl;
-          break;
+    if (sourceLine != null) {
+      try {
+        final allSources = await _db.getCollectSources();
+        for (final s in allSources) {
+          if ((sourceLine.sourceId != null && s.id == sourceLine.sourceId) ||
+              s.name.trim() == cleanSource) {
+            apiUrl = s.apiUrl;
+            break;
+          }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
 
     final now = DateTime.now().millisecondsSinceEpoch;
     final existing = _rules[groupKey];
@@ -184,20 +197,27 @@ class SeriesAutoDownloadService extends ChangeNotifier {
       groupKey: groupKey,
       videoId: video.id ?? existing?.videoId,
       videoTitle: video.title,
-      coverUrl:
-          video.coverUrl.isNotEmpty ? video.coverUrl : (existing?.coverUrl ?? ''),
-      sourceName: cleanSource.isNotEmpty ? cleanSource : sourceLine.sourceName,
-      playFrom: sourceLine.playFrom,
-      sourceApiUrl: apiUrl.isNotEmpty ? apiUrl : (existing?.sourceApiUrl ?? ''),
-      remoteVodId: sourceLine.remoteVodId.isNotEmpty
+      coverUrl: video.coverUrl.isNotEmpty
+          ? video.coverUrl
+          : (existing?.coverUrl ?? ''),
+      sourceName: sourceLine != null
+          ? (cleanSource.isNotEmpty ? cleanSource : sourceLine.sourceName)
+          : '',
+      playFrom: sourceLine?.playFrom ?? '',
+      sourceApiUrl:
+          sourceLine != null ? (apiUrl.isNotEmpty ? apiUrl : (existing?.sourceApiUrl ?? '')) : '',
+      remoteVodId: sourceLine != null && sourceLine.remoteVodId.isNotEmpty
           ? sourceLine.remoteVodId
-          : (existing?.remoteVodId ?? ''),
+          : (sourceLine != null ? (existing?.remoteVodId ?? '') : ''),
       lastEpisodeCount: eps.length,
       lastEpisodeTitle: eps.isNotEmpty ? eps.last.title : '',
       knownEpisodeTitles: knownTitles,
-      remarks: video.remarks,
+      remarks: video.remarks.isNotEmpty
+          ? video.remarks
+          : (sourceLine == null ? '待上线' : ''),
       enabled: true,
-      completed: SeriesAutoDownloadRule.isCompletedRemarks(video.remarks),
+      completed: sourceLine != null &&
+          SeriesAutoDownloadRule.isCompletedRemarks(video.remarks),
       lastCheckedAt: now,
       lastUpdatedAt: now,
       createdAt: existing?.createdAt ?? now,
@@ -299,6 +319,15 @@ class SeriesAutoDownloadService extends ChangeNotifier {
     required Map<String, CollectSource> byUrl,
     required CancelToken cancelToken,
   }) async {
+    // 暂无片源的待上线追片：全源严格匹配（含年份/主创校验），上线后锁定最快源并自动下载
+    if (rule.sourceName.trim().isEmpty && rule.sourceApiUrl.trim().isEmpty) {
+      return _checkPendingWithoutSource(
+        rule,
+        byName: byName,
+        cancelToken: cancelToken,
+      );
+    }
+
     CollectSource? source = byUrl[rule.sourceApiUrl.trim()] ??
         byName[rule.sourceName.trim()];
     if (source == null && rule.sourceApiUrl.trim().isNotEmpty) {
@@ -443,6 +472,144 @@ class SeriesAutoDownloadService extends ChangeNotifier {
             body: queuedTitles.length == 1
                 ? '${queuedTitles.first} 已开始自动下载'
                 : '新增 ${queuedTitles.length} 集（至 ${queuedTitles.last}），已开始自动下载',
+          ),
+        );
+      }
+    }
+
+    return queuedTitles.length;
+  }
+
+  /// 检查「暂无片源」的待上线追片：严格身份匹配，命中后自动测速锁定最快源并入列下载
+  Future<int> _checkPendingWithoutSource(
+    SeriesAutoDownloadRule rule, {
+    required Map<String, CollectSource> byName,
+    required CancelToken cancelToken,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    VideoItem? stored;
+    try {
+      if (rule.videoId != null) {
+        stored = await _db.getVideoById(rule.videoId!);
+      }
+      stored ??= await _db.findVideoByTitleOrDouban(title: rule.videoTitle);
+    } catch (_) {}
+
+    final entry = ChartEntry(
+      chartKey: '',
+      rank: 0,
+      doubanId: stored?.doubanId ?? '',
+      title: rule.videoTitle,
+      coverUrl: stored?.coverUrl.isNotEmpty == true
+          ? stored!.coverUrl
+          : rule.coverUrl,
+      score: stored?.score ?? '',
+      year: stored?.year ?? '',
+      releaseDate: stored?.releaseDate ?? '',
+      region: stored?.area ?? '',
+      genres: stored?.typeName ?? '',
+      director: stored?.director ?? '',
+      actors: stored?.actors ?? '',
+      updatedAt: now,
+    );
+
+    final matched = await _searchEngine.resolvePlayableForChartEntry(
+      entry,
+      cancelToken: cancelToken,
+      autoSave: false,
+      autoSpeedTest: true,
+    );
+
+    if (matched == null || matched.sources.isEmpty) {
+      final touched = rule.copyWith(lastCheckedAt: now);
+      _rules[rule.groupKey] = await _db.upsertSeriesSubscription(touched);
+      return 0;
+    }
+
+    final bestLine = matched.sources.first;
+    final eps = bestLine.episodes;
+    if (eps.isEmpty) {
+      final touched = rule.copyWith(lastCheckedAt: now);
+      _rules[rule.groupKey] = await _db.upsertSeriesSubscription(touched);
+      return 0;
+    }
+
+    var videoId = stored?.id ?? rule.videoId;
+    try {
+      final saved = await _db.upsertVideoWithSources(
+        matched,
+        matched.sources,
+        inLibrary: stored?.inLibrary ?? false,
+      );
+      videoId = saved.id;
+    } catch (_) {}
+
+    final queuedTitles = <String>[];
+    for (final ep in eps) {
+      final res = await downloadManager.enqueue(
+        videoId: videoId,
+        videoTitle: rule.videoTitle,
+        coverUrl: matched.coverUrl.isNotEmpty ? matched.coverUrl : rule.coverUrl,
+        episodeTitle: ep.title,
+        sourceName: bestLine.sourceName,
+        sourceUrl: ep.url,
+      );
+      if (res.accepted && !res.alreadyExists) {
+        queuedTitles.add(ep.title);
+      }
+    }
+
+    final srcApiUrl = byName[bestLine.sourceName.trim()]?.apiUrl ?? '';
+    final nextRemarks = matched.remarks;
+    final isStillOngoing = SeriesAutoDownloadRule.isOngoingSeries(
+      remarks: nextRemarks,
+      typeName: matched.typeName,
+      episodeCount: eps.length,
+    );
+
+    final updated = rule.copyWith(
+      videoId: videoId,
+      coverUrl: matched.coverUrl.isNotEmpty ? matched.coverUrl : rule.coverUrl,
+      sourceName: bestLine.sourceName,
+      playFrom: bestLine.playFrom,
+      sourceApiUrl: srcApiUrl,
+      remoteVodId: bestLine.remoteVodId,
+      lastEpisodeCount: eps.length,
+      lastEpisodeTitle: eps.last.title,
+      knownEpisodeTitles: [for (final e in eps) e.title.trim()],
+      remarks: nextRemarks,
+      // 若是单部电影或已完结剧集，首次上线下载完即标记完结；连载剧集继续追踪后续更新
+      completed: !isStillOngoing,
+      lastCheckedAt: now,
+      lastUpdatedAt: now,
+    );
+    _rules[rule.groupKey] = await _db.upsertSeriesSubscription(updated);
+    notifyListeners();
+
+    if (queuedTitles.isNotEmpty) {
+      final sig = buildNotificationSignature(rule.groupKey, queuedTitles);
+      if (_notifiedSignatures.add(sig)) {
+        final notice = SeriesUpdateNotice(
+          groupKey: rule.groupKey,
+          videoTitle: rule.videoTitle,
+          newEpisodeTitles: queuedTitles,
+        );
+        if (!_noticeController.isClosed) {
+          _noticeController.add(notice);
+        }
+        final cleanSingle = queuedTitles.length == 1
+            ? DownloadManager.cleanDisplayEpisodeName(queuedTitles.first)
+            : '';
+        final body = queuedTitles.length == 1
+            ? (cleanSingle.isNotEmpty
+                ? '$cleanSingle 已开始自动下载'
+                : '已上线，开始自动下载')
+            : '已上线 ${queuedTitles.length} 集（至 ${queuedTitles.last}），开始自动下载';
+        unawaited(
+          _notifySender(
+            id: rule.groupKey.hashCode.abs() % 100000 + 1000,
+            title: '${rule.videoTitle} 已上线',
+            body: body,
           ),
         );
       }

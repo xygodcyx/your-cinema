@@ -727,12 +727,19 @@ class _LibraryPageState extends State<LibraryPage> {
                           .where((t) => t.status == DownloadStatus.completed)
                           .firstOrNull;
 
+                      final isPendingSource = sub.sourceName.trim().isEmpty;
                       final statusLabel = sub.completed
                           ? '已完结'
-                          : (sub.enabled ? '自动追更' : '已暂停');
+                          : (!sub.enabled
+                              ? '已暂停'
+                              : (isPendingSource ? '待上线' : '追片中'));
+                      final cleanLatestEp = DownloadManager
+                          .cleanDisplayEpisodeName(sub.lastEpisodeTitle);
                       final metaParts = <String>[
-                        if (sub.lastEpisodeTitle.isNotEmpty)
-                          '最新 ${sub.lastEpisodeTitle}'
+                        if (isPendingSource)
+                          '等待片源'
+                        else if (cleanLatestEp.isNotEmpty)
+                          '最新 $cleanLatestEp'
                         else if (sub.remarks.isNotEmpty)
                           sub.remarks,
                         if (sub.sourceName.isNotEmpty) sub.sourceName,

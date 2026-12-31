@@ -157,6 +157,14 @@ void main() {
         newEpisodeTitles: ['第3集', '第4集'],
       );
       expect(multiNotice.message, '哈利·波特与魔法石 新增 2 集（至 第4集），已开始自动下载');
+
+      // 待上线单部电影（无真实集名时）文案不暴露源站代号
+      const movieOnlineNotice = SeriesUpdateNotice(
+        groupKey: 'linchong2026',
+        videoTitle: '林冲：风雪山神庙',
+        newEpisodeTitles: ['HD中字'],
+      );
+      expect(movieOnlineNotice.message, '林冲：风雪山神庙 已上线，已开始自动下载');
     });
   });
 
