@@ -23,11 +23,13 @@ class _SearchPageState extends State<SearchPage> {
 
   StreamSubscription<SearchProgressEvent>? _sub;
   CancelToken? _cancelToken;
+  CancelToken? _speedToken;
 
   List<String> _history = const [];
   List<String> _hotTerms = const [];
   SearchProgressEvent? _result;
   bool _localOnly = false;
+  bool _speedTesting = false;
   String? _selectedSourceFilter;
 
   @override
@@ -59,12 +61,14 @@ class _SearchPageState extends State<SearchPage> {
     _focusNode.unfocus();
 
     _cancelToken?.cancel();
+    _speedToken?.cancel();
     _sub?.cancel();
     final token = CancelToken();
     _cancelToken = token;
 
     setState(() {
       _selectedSourceFilter = null;
+      _speedTesting = false;
     });
 
     final engine = context.read<MultiSourceSearchEngine>();
@@ -79,13 +83,81 @@ class _SearchPageState extends State<SearchPage> {
     });
   }
 
+  Future<void> _runSpeedTest() async {
+    final current = _result;
+    if (current == null || current.hits.isEmpty || _speedTesting) return;
+
+    _speedToken?.cancel();
+    final token = CancelToken();
+    _speedToken = token;
+    setState(() => _speedTesting = true);
+
+    final engine = context.read<MultiSourceSearchEngine>();
+    final sorted = await engine.speedTestHits(
+      current.hits,
+      cancelToken: token,
+      onProgress: (partial) {
+        if (!mounted || token.isCancelled) return;
+        setState(() {
+          _result = SearchProgressEvent(
+            keyword: current.keyword,
+            hits: partial,
+            sourceStatuses: current.sourceStatuses,
+            isSearching: false,
+          );
+        });
+      },
+    );
+
+    if (!mounted || token.isCancelled) return;
+    setState(() {
+      _speedTesting = false;
+      _result = SearchProgressEvent(
+        keyword: current.keyword,
+        hits: sorted,
+        sourceStatuses: current.sourceStatuses,
+        isSearching: false,
+      );
+    });
+  }
+
+  Future<void> _addHitToLibrary(SearchHit hit) async {
+    if (hit.isInLibrary) return;
+    final engine = context.read<MultiSourceSearchEngine>();
+    final saved = await engine.saveVideoToLibrary(hit.video);
+    if (!mounted) return;
+
+    final cur = _result;
+    if (cur != null) {
+      final updatedHits = cur.hits.map((h) {
+        if (h.video.normalizedKey == hit.video.normalizedKey) {
+          return h.copyWith(video: saved, isInLibrary: true);
+        }
+        return h;
+      }).toList();
+      setState(() {
+        _result = SearchProgressEvent(
+          keyword: cur.keyword,
+          hits: updatedHits,
+          sourceStatuses: cur.sourceStatuses,
+          isSearching: cur.isSearching,
+        );
+      });
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已加入片库 · ${saved.title}')),
+    );
+  }
+
   void _clearQuery() {
     _cancelToken?.cancel();
+    _speedToken?.cancel();
     _sub?.cancel();
     _controller.clear();
     setState(() {
       _result = null;
       _selectedSourceFilter = null;
+      _speedTesting = false;
     });
   }
 
@@ -93,8 +165,8 @@ class _SearchPageState extends State<SearchPage> {
     final hits = _result?.hits ?? const <SearchHit>[];
     final f = _selectedSourceFilter;
     if (f == null) return hits;
-    if (f == '本地库') {
-      return hits.where((h) => h.fromLocalCache).toList();
+    if (f == '本地片库') {
+      return hits.where((h) => h.isInLibrary).toList();
     }
     return hits.where((h) => h.sourceNames.contains(f)).toList();
   }
@@ -102,6 +174,7 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void dispose() {
     _cancelToken?.cancel();
+    _speedToken?.cancel();
     _sub?.cancel();
     _controller.dispose();
     _focusNode.dispose();
@@ -122,7 +195,7 @@ class _SearchPageState extends State<SearchPage> {
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: FilterChip(
-              label: const Text('仅本地'),
+              label: const Text('仅片库'),
               selected: _localOnly,
               onSelected: (v) {
                 setState(() => _localOnly = v);
@@ -168,7 +241,7 @@ class _SearchPageState extends State<SearchPage> {
               ],
             ),
           ),
-          if (res != null && res.isSearching)
+          if ((res != null && res.isSearching) || _speedTesting)
             const LinearProgressIndicator(minHeight: 2),
           if (res != null && res.sourceStatuses.isNotEmpty)
             SizedBox(
@@ -210,20 +283,21 @@ class _SearchPageState extends State<SearchPage> {
             ),
           if (res != null)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+              padding: const EdgeInsets.fromLTRB(16, 2, 12, 4),
               child: Row(
                 children: [
                   Text(
                     res.isSearching
-                        ? '已命中 ${hits.length} 条 · 多源并发检索中'
+                        ? '已命中 ${hits.length} 条'
                         : '共 ${hits.length} 条',
                     style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
                   ),
                   const Spacer(),
-                  if (res.savedCount > 0)
-                    Text(
-                      '已入库 ${res.savedCount} 条',
-                      style: tt.labelSmall?.copyWith(color: cs.primary),
+                  if (hits.isNotEmpty && !res.isSearching)
+                    TextButton.icon(
+                      onPressed: _speedTesting ? null : _runSpeedTest,
+                      icon: const Icon(Icons.speed_rounded, size: 16),
+                      label: Text(_speedTesting ? '测速中' : '测速排序'),
                     ),
                 ],
               ),
@@ -246,14 +320,17 @@ class _SearchPageState extends State<SearchPage> {
                           final hit = hits[idx];
                           final v = hit.video;
                           final badges = <String>[
-                            for (final name in hit.sourceNames)
-                              hit.sourceLatencies[name] != null
-                                  ? '$name · ${hit.sourceLatencies[name]}ms'
-                                  : name,
-                            if (hit.fromLocalCache &&
-                                !hit.sourceNames.contains('本地库'))
-                              '本地缓存',
+                            for (final line in v.sources.take(4))
+                              line.hasSpeedResult
+                                  ? '${line.sourceName} · ${line.speedBadgeText}'
+                                  : (hit.sourceLatencies[line.sourceName] != null
+                                      ? '${line.sourceName} · ${hit.sourceLatencies[line.sourceName]}ms'
+                                      : line.sourceName),
                           ];
+                          if (badges.isEmpty) {
+                            badges.addAll(hit.sourceNames);
+                          }
+
                           return VideoMetaCard(
                             title: v.title,
                             coverUrl: v.coverUrl,
@@ -265,13 +342,56 @@ class _SearchPageState extends State<SearchPage> {
                             actors: v.actors,
                             remarks: v.remarks,
                             sourceBadges: badges,
+                            trailing: hit.isInLibrary
+                                ? IconButton(
+                                    tooltip: '已在片库',
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: null,
+                                    icon: Icon(
+                                      Icons.library_add_check_rounded,
+                                      size: 20,
+                                      color: cs.primary,
+                                    ),
+                                  )
+                                : IconButton(
+                                    tooltip: '加入片库',
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () => _addHitToLibrary(hit),
+                                    icon: const Icon(
+                                      Icons.library_add_outlined,
+                                      size: 20,
+                                    ),
+                                  ),
                             onTap: () {
-                              Navigator.of(context).push(
+                              Navigator.of(context)
+                                  .push(
                                 MaterialPageRoute<void>(
                                   builder: (_) =>
                                       VideoDetailPage.fromVideo(video: v),
                                 ),
-                              );
+                              )
+                                  .then((_) async {
+                                // 若在详情页手动加入片库，同步刷新徽标状态
+                                final keys = await AppDatabase.instance
+                                    .getLibraryNormalizedKeys();
+                                if (!mounted || _result == null) return;
+                                setState(() {
+                                  _result = SearchProgressEvent(
+                                    keyword: _result!.keyword,
+                                    hits: _result!.hits
+                                        .map(
+                                          (h) => h.copyWith(
+                                            isInLibrary: keys.contains(
+                                              h.video.normalizedKey,
+                                            ),
+                                          ),
+                                        )
+                                        .toList(),
+                                    sourceStatuses: _result!.sourceStatuses,
+                                    isSearching: _result!.isSearching,
+                                  );
+                                });
+                              });
                             },
                           );
                         },

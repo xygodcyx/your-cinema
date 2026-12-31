@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -8,6 +10,7 @@ import '../../data/models/media_models.dart';
 import '../../data/models/video_models.dart';
 import '../../services/download_manager.dart';
 import '../../services/search_engine.dart';
+import '../../services/stream_speed_tester.dart';
 import '../widgets/cast_sheet.dart';
 import '../widgets/poster_image.dart';
 import 'player_page.dart';
@@ -34,10 +37,12 @@ class VideoDetailPage extends StatefulWidget {
 class _VideoDetailPageState extends State<VideoDetailPage> {
   VideoItem? _video;
   WatchHistoryEntry? _history;
-  bool _isFavorite = false;
+  bool _isInLibrary = false;
   bool _resolvingSources = false;
+  bool _speedTesting = false;
   int _selectedSourceIdx = 0;
   CancelToken? _cancelToken;
+  CancelToken? _speedToken;
 
   String get _title => _video?.title ?? widget.chartEntry?.title ?? '';
   String get _coverUrl {
@@ -88,14 +93,6 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     return widget.chartEntry?.quote ?? '';
   }
 
-  String get _favoriteKey {
-    final did = _video?.doubanId.isNotEmpty == true
-        ? _video!.doubanId
-        : (widget.chartEntry?.doubanId ?? '');
-    if (did.isNotEmpty) return 'db_$did';
-    return 'title_${TextNormalizer.canonicalTitleKey(_title)}';
-  }
-
   List<VideoSourceLine> get _sources => _video?.sources ?? const [];
 
   VideoSourceLine? get _activeSource =>
@@ -113,17 +110,34 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   Future<void> _hydrate() async {
     final db = AppDatabase.instance;
 
+    VideoItem? stored;
     if (_video?.id != null) {
-      final fresh = await db.getVideoById(_video!.id!);
-      if (fresh != null) _video = fresh;
-    } else if (_video == null && widget.chartEntry != null) {
-      _video = await db.findVideoByTitleOrDouban(
-        title: widget.chartEntry!.title,
-        doubanId: widget.chartEntry!.doubanId,
+      stored = await db.getVideoById(_video!.id!);
+    } else if (_title.isNotEmpty) {
+      stored = await db.findVideoByTitleOrDouban(
+        title: _title,
+        doubanId: _video?.doubanId.isNotEmpty == true
+            ? _video!.doubanId
+            : widget.chartEntry?.doubanId,
       );
     }
 
-    final fav = await db.isFavorite(_favoriteKey);
+    if (stored != null) {
+      // 保留内存中新搜到的未入库线路，与库中已有线路合并
+      final incomingLines = _video?.sources ?? const <VideoSourceLine>[];
+      final existingKeys = stored.sources
+          .map((s) => '${s.sourceName}|${s.playFrom}')
+          .toSet();
+      final merged = StreamSpeedTester.sortLinesBySpeed([
+        ...stored.sources,
+        ...incomingLines.where(
+          (l) => !existingKeys.contains('${l.sourceName}|${l.playFrom}'),
+        ),
+      ]);
+      _video = stored.copyWith(sources: merged);
+      _isInLibrary = true;
+    }
+
     WatchHistoryEntry? hist;
     if (_video?.id != null) {
       hist = await db.getWatchHistoryForVideo(_video!.id!);
@@ -131,12 +145,13 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
 
     if (!mounted) return;
     setState(() {
-      _isFavorite = fav;
       _history = hist;
     });
 
     if (_sources.isEmpty) {
       await _matchRemoteSources();
+    } else if (!_sources.any((s) => s.hasSpeedResult)) {
+      unawaited(_runSpeedTest());
     }
   }
 
@@ -149,70 +164,138 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     setState(() => _resolvingSources = true);
     final engine = context.read<MultiSourceSearchEngine>();
 
-    VideoItem? matched;
-    if (widget.chartEntry != null) {
-      matched = await engine.resolvePlayableForChartEntry(
-        widget.chartEntry!,
-        cancelToken: token,
-      );
-    } else if (_title.isNotEmpty) {
-      final fakeEntry = ChartEntry(
-        chartKey: '',
-        rank: 0,
-        doubanId: _video?.doubanId ?? '',
-        title: _title,
-        coverUrl: _coverUrl,
-        score: _score,
-        year: _video?.year ?? '',
-        releaseDate: _video?.releaseDate ?? '',
-        region: _region,
-        genres: _genres,
-        director: _director,
-        actors: _actors,
-        updatedAt: DateTime.now().millisecondsSinceEpoch,
-      );
-      matched = await engine.resolvePlayableForChartEntry(
-        fakeEntry,
-        cancelToken: token,
-      );
-    }
+    final entry = widget.chartEntry ??
+        ChartEntry(
+          chartKey: '',
+          rank: 0,
+          doubanId: _video?.doubanId ?? '',
+          title: _title,
+          coverUrl: _coverUrl,
+          score: _score,
+          year: _video?.year ?? '',
+          releaseDate: _video?.releaseDate ?? '',
+          region: _region,
+          genres: _genres,
+          director: _director,
+          actors: _actors,
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+        );
 
-    WatchHistoryEntry? hist;
-    if (matched?.id != null) {
-      hist = await AppDatabase.instance.getWatchHistoryForVideo(matched!.id!);
-    }
+    final matched = await engine.resolvePlayableForChartEntry(
+      entry,
+      cancelToken: token,
+      autoSave: false,
+      autoSpeedTest: false,
+    );
 
-    if (!mounted) return;
+    if (!mounted || token.isCancelled) return;
     setState(() {
       if (matched != null) {
-        _video = matched;
+        _video = matched.copyWith(id: _video?.id ?? matched.id);
         _selectedSourceIdx = 0;
       }
-      _history = hist ?? _history;
       _resolvingSources = false;
     });
+
+    if (_sources.isNotEmpty) {
+      unawaited(_runSpeedTest());
+    }
   }
 
-  Future<void> _toggleFavorite() async {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final added = await AppDatabase.instance.toggleFavorite(
-      FavoriteEntry(
-        uniqueKey: _favoriteKey,
-        videoId: _video?.id,
-        doubanId: _video?.doubanId.isNotEmpty == true
-            ? _video!.doubanId
-            : (widget.chartEntry?.doubanId ?? ''),
-        title: _title,
-        coverUrl: _coverUrl,
-        score: _score,
-        year: _displayDate,
-        director: _director,
-        actors: _actors,
-        addedAt: now,
-      ),
+  Future<void> _runSpeedTest() async {
+    if (_sources.isEmpty || _speedTesting) return;
+    _speedToken?.cancel();
+    final token = CancelToken();
+    _speedToken = token;
+
+    setState(() => _speedTesting = true);
+    final tester = context.read<MultiSourceSearchEngine>().speedTester;
+    final sorted = await tester.testAndSortLines(
+      _sources,
+      cancelToken: token,
+      onProgress: (partial) {
+        if (!mounted || token.isCancelled) return;
+        setState(() {
+          _video = _video?.copyWith(sources: partial);
+          _selectedSourceIdx = 0;
+        });
+      },
     );
+
+    if (!mounted || token.isCancelled) return;
+    setState(() {
+      _video = _video?.copyWith(sources: sorted);
+      _selectedSourceIdx = 0;
+      _speedTesting = false;
+    });
+
+    if (_isInLibrary && _video?.id != null) {
+      unawaited(AppDatabase.instance.updateVideoSourcesSpeed(_video!.id!, sorted));
+    }
+  }
+
+  Future<void> _toggleLibrary() async {
+    final db = AppDatabase.instance;
+    if (_isInLibrary && _video?.id != null) {
+      await db.deleteVideo(_video!.id!);
+      if (!mounted) return;
+      setState(() {
+        _isInLibrary = false;
+        _video = VideoItem(
+          normalizedKey: _video!.normalizedKey,
+          title: _video!.title,
+          subtitle: _video!.subtitle,
+          coverUrl: _video!.coverUrl,
+          typeName: _video!.typeName,
+          year: _video!.year,
+          releaseDate: _video!.releaseDate,
+          area: _video!.area,
+          director: _video!.director,
+          actors: _video!.actors,
+          remarks: _video!.remarks,
+          score: _video!.score,
+          doubanId: _video!.doubanId,
+          tags: _video!.tags,
+          summary: _video!.summary,
+          primarySourceName: _video!.primarySourceName,
+          updatedAt: _video!.updatedAt,
+          sources: _video!.sources,
+        );
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已移出片库')),
+      );
+      return;
+    }
+
+    final base = _video ??
+        VideoItem(
+          normalizedKey: TextNormalizer.canonicalTitleKey(_title),
+          title: _title,
+          coverUrl: _coverUrl,
+          typeName: _genres,
+          year: widget.chartEntry?.year ?? '',
+          releaseDate: widget.chartEntry?.releaseDate ?? '',
+          area: _region,
+          director: _director,
+          actors: _actors,
+          score: _score,
+          doubanId: widget.chartEntry?.doubanId ?? '',
+          summary: _summary,
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+        );
+
+    final saved = await context
+        .read<MultiSourceSearchEngine>()
+        .saveVideoToLibrary(base);
     if (!mounted) return;
-    setState(() => _isFavorite = added);
+    setState(() {
+      _video = saved;
+      _isInLibrary = true;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已加入片库 · ${saved.title}')),
+    );
   }
 
   void _openPlayer({
@@ -294,6 +377,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   @override
   void dispose() {
     _cancelToken?.cancel();
+    _speedToken?.cancel();
     super.dispose();
   }
 
@@ -308,13 +392,13 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
         title: Text(_title),
         actions: [
           IconButton(
-            tooltip: _isFavorite ? '取消收藏' : '收藏',
-            onPressed: _toggleFavorite,
+            tooltip: _isInLibrary ? '移出片库' : '加入片库',
+            onPressed: _toggleLibrary,
             icon: Icon(
-              _isFavorite
-                  ? Icons.bookmark_rounded
-                  : Icons.bookmark_outline_rounded,
-              color: _isFavorite ? cs.primary : null,
+              _isInLibrary
+                  ? Icons.library_add_check_rounded
+                  : Icons.library_add_outlined,
+              color: _isInLibrary ? cs.primary : null,
             ),
           ),
           IconButton(
@@ -364,10 +448,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                       runSpacing: 6,
                       children: [
                         if (_score.isNotEmpty && _score != '0.0')
-                          _MetaPill(
-                            text: '评分 $_score',
-                            highlighted: true,
-                          ),
+                          _MetaPill(text: '评分 $_score', highlighted: true),
                         if (_displayDate.isNotEmpty)
                           _MetaPill(text: _displayDate),
                         if (_region.isNotEmpty) _MetaPill(text: _region),
@@ -404,18 +485,23 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                 ),
               ),
               const SizedBox(width: 8),
-              FilledButton.tonalIcon(
-                onPressed: episodes.isEmpty ? null : _openCastDefault,
-                icon: const Icon(Icons.cast_rounded, size: 18),
-                label: const Text('投屏'),
+              FilledButton.tonal(
+                onPressed: _toggleLibrary,
+                child: Text(_isInLibrary ? '已入库' : '加入片库'),
               ),
               const SizedBox(width: 8),
-              FilledButton.tonalIcon(
+              IconButton.filledTonal(
+                tooltip: '投屏',
+                onPressed: episodes.isEmpty ? null : _openCastDefault,
+                icon: const Icon(Icons.cast_rounded, size: 20),
+              ),
+              const SizedBox(width: 6),
+              IconButton.filledTonal(
+                tooltip: '下载',
                 onPressed: episodes.isEmpty
                     ? null
                     : () => _downloadEpisode(episodes.first),
-                icon: const Icon(Icons.download_rounded, size: 18),
-                label: const Text('下载'),
+                icon: const Icon(Icons.download_rounded, size: 20),
               ),
             ],
           ),
@@ -424,7 +510,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
             const LinearProgressIndicator(minHeight: 2),
             const SizedBox(height: 8),
             Text(
-              '并发检索自定义资源站中',
+              '并发检索资源站中',
               style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
             ),
           ],
@@ -453,12 +539,23 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
             ),
           ],
           if (_sources.isNotEmpty) ...[
-            const SizedBox(height: 20),
-            Text(
-              '来源 (${_sources.length})',
-              style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                Text(
+                  '来源 (${_sources.length})',
+                  style: tt.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const Spacer(),
+                TextButton.icon(
+                  onPressed: _speedTesting ? null : _runSpeedTest,
+                  icon: const Icon(Icons.speed_rounded, size: 16),
+                  label: Text(_speedTesting ? '测速中' : '测速排序'),
+                ),
+              ],
             ),
-            const SizedBox(height: 8),
+            if (_speedTesting) const LinearProgressIndicator(minHeight: 2),
+            const SizedBox(height: 6),
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
@@ -467,7 +564,11 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
                       child: ChoiceChip(
-                        label: Text(_sources[i].displayLabel),
+                        label: Text(
+                          _sources[i].hasSpeedResult
+                              ? '${_sources[i].displayLabel} · ${_sources[i].speedBadgeText}'
+                              : _sources[i].displayLabel,
+                        ),
                         selected: i == _selectedSourceIdx,
                         onSelected: (_) =>
                             setState(() => _selectedSourceIdx = i),
@@ -487,7 +588,10 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                 if (episodes.isNotEmpty)
                   TextButton.icon(
                     onPressed: () => _showBatchDownloadSheet(episodes),
-                    icon: const Icon(Icons.download_for_offline_outlined, size: 18),
+                    icon: const Icon(
+                      Icons.download_for_offline_outlined,
+                      size: 18,
+                    ),
                     label: const Text('选集下载'),
                   ),
               ],
@@ -556,7 +660,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                     children: episodes
                         .map(
                           (ep) => ActionChip(
-                            avatar: const Icon(Icons.download_rounded, size: 16),
+                            avatar:
+                                const Icon(Icons.download_rounded, size: 16),
                             label: Text(ep.title),
                             onPressed: () {
                               Navigator.of(ctx).pop();

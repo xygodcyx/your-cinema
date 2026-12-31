@@ -7,6 +7,7 @@ import '../data/models/chart_models.dart';
 import '../data/models/source_models.dart';
 import '../data/models/video_models.dart';
 import 'maccms_client.dart';
+import 'stream_speed_tester.dart';
 
 enum SourceQueryState { searching, done, error }
 
@@ -31,15 +32,39 @@ class SearchHit {
     required this.video,
     required this.sourceNames,
     required this.sourceLatencies,
-    required this.fromLocalCache,
+    required this.isInLibrary,
     required this.relevanceScore,
   });
 
   final VideoItem video;
   final List<String> sourceNames;
   final Map<String, int> sourceLatencies;
-  final bool fromLocalCache;
+  final bool isInLibrary;
   final int relevanceScore;
+
+  VideoSourceLine? get fastestLine =>
+      video.sources.isNotEmpty ? video.sources.first : null;
+
+  bool get hasSpeedTested => video.sources.any((s) => s.hasSpeedResult);
+
+  int get bestSpeedSortScore =>
+      fastestLine != null ? fastestLine!.speedSortScore : -999999;
+
+  SearchHit copyWith({
+    VideoItem? video,
+    List<String>? sourceNames,
+    Map<String, int>? sourceLatencies,
+    bool? isInLibrary,
+    int? relevanceScore,
+  }) {
+    return SearchHit(
+      video: video ?? this.video,
+      sourceNames: sourceNames ?? this.sourceNames,
+      sourceLatencies: sourceLatencies ?? this.sourceLatencies,
+      isInLibrary: isInLibrary ?? this.isInLibrary,
+      relevanceScore: relevanceScore ?? this.relevanceScore,
+    );
+  }
 }
 
 class SearchProgressEvent {
@@ -48,30 +73,32 @@ class SearchProgressEvent {
     required this.hits,
     required this.sourceStatuses,
     required this.isSearching,
-    required this.savedCount,
   });
 
   final String keyword;
   final List<SearchHit> hits;
   final List<SourceSearchStatus> sourceStatuses;
   final bool isSearching;
-  final int savedCount;
 }
 
 class MultiSourceSearchEngine {
   MultiSourceSearchEngine({
     AppDatabase? db,
     MacCmsClient? client,
+    StreamSpeedTester? speedTester,
   })  : _db = db ?? AppDatabase.instance,
-        _client = client ?? MacCmsClient();
+        _client = client ?? MacCmsClient(),
+        _speedTester = speedTester ?? StreamSpeedTester();
 
   final AppDatabase _db;
   final MacCmsClient _client;
+  final StreamSpeedTester _speedTester;
 
-  /// 多线程并发极速搜索 + 即搜即存：
-  /// 1) 毫秒级返回本地 SQLite 命中；
-  /// 2) 并发请求全部已启用自定义资源站，每返回一个源立即流式合并并推送 UI；
-  /// 3) 每个结果附带来源站名与耗时，并异步落库至 SQLite（即搜即存）。
+  StreamSpeedTester get speedTester => _speedTester;
+
+  /// 多线程并发极速搜索（不再自动落库，由用户手动加入片库）：
+  /// 1) 毫秒级匹配本地片库已有条目并标记 `isInLibrary = true`；
+  /// 2) 并发请求全部已启用资源站，Isolate 解析并流式推送命中结果及来源耗时。
   Stream<SearchProgressEvent> search(
     String rawKeyword, {
     CancelToken? cancelToken,
@@ -88,7 +115,6 @@ class MultiSourceSearchEngine {
             hits: [],
             sourceStatuses: [],
             isSearching: false,
-            savedCount: 0,
           ),
         );
         await controller.close();
@@ -99,9 +125,9 @@ class MultiSourceSearchEngine {
 
       final mergedByKey = <String, _MutableHit>{};
       final normQuery = TextNormalizer.normalize(keyword);
-      var savedCount = 0;
+      final libraryKeys = await _db.getLibraryNormalizedKeys();
 
-      // 阶段 1：秒级本地数据库检索
+      // 阶段 1：本地片库检索
       final localVideos = await _db.searchLocalVideos(keyword, limit: 60);
       for (final v in localVideos) {
         final key = v.normalizedKey.isNotEmpty
@@ -111,7 +137,7 @@ class MultiSourceSearchEngine {
           video: v,
           sourceNames: v.uniqueSourceNames.toSet(),
           sourceLatencies: {},
-          fromLocalCache: true,
+          isInLibrary: true,
           relevance: _computeRelevance(normQuery, v),
         );
       }
@@ -122,8 +148,8 @@ class MultiSourceSearchEngine {
 
       final statuses = <String, SourceSearchStatus>{
         if (localVideos.isNotEmpty)
-          '本地库': SourceSearchStatus(
-            sourceName: '本地库',
+          '本地片库': SourceSearchStatus(
+            sourceName: '本地片库',
             state: SourceQueryState.done,
             hitCount: localVideos.length,
             latencyMs: 1,
@@ -149,7 +175,6 @@ class MultiSourceSearchEngine {
             hits: list,
             sourceStatuses: statuses.values.toList(),
             isSearching: isSearching,
-            savedCount: savedCount,
           ),
         );
       }
@@ -161,7 +186,7 @@ class MultiSourceSearchEngine {
         return;
       }
 
-      // 阶段 2：多线程（Isolate 解析 + 并发网络）全源同时搜索
+      // 阶段 2：全源并发搜索（仅内存聚合，不自动入库）
       final token = cancelToken ?? CancelToken();
       await Future.wait(
         sources.map((src) async {
@@ -174,9 +199,7 @@ class MultiSourceSearchEngine {
             );
             if (token.isCancelled) return;
 
-            final toPersist = <(VideoItem, List<VideoSourceLine>)>[];
             for (final rec in pageRes.records) {
-              toPersist.add((rec.video, rec.lines));
               final key = rec.video.normalizedKey;
               final existing = mergedByKey[key];
               if (existing == null) {
@@ -184,7 +207,7 @@ class MultiSourceSearchEngine {
                   video: rec.video.copyWith(sources: rec.lines),
                   sourceNames: {src.name},
                   sourceLatencies: {src.name: pageRes.latencyMs},
-                  fromLocalCache: false,
+                  isInLibrary: libraryKeys.contains(key),
                   relevance: _computeRelevance(normQuery, rec.video),
                 );
               } else {
@@ -205,25 +228,6 @@ class MultiSourceSearchEngine {
               latencyMs: pageRes.latencyMs,
             );
 
-            // 即搜即存：后台批量写入本地 SQLite，并更新源延迟
-            if (toPersist.isNotEmpty) {
-              await _db.upsertVideosBatch(toPersist);
-              savedCount += toPersist.length;
-              // 回填数据库 ID 以便点击直接命中本地详情
-              for (final rec in pageRes.records) {
-                final stored = await _db.findVideoByTitleOrDouban(
-                  title: rec.video.title,
-                  doubanId: rec.video.doubanId,
-                );
-                if (stored != null) {
-                  final hit = mergedByKey[rec.video.normalizedKey];
-                  if (hit != null) {
-                    hit.video = stored;
-                    hit.sourceNames.addAll(stored.uniqueSourceNames);
-                  }
-                }
-              }
-            }
             if (src.id != null) {
               unawaited(
                 _db.updateCollectSourceStatus(
@@ -235,7 +239,7 @@ class MultiSourceSearchEngine {
             }
 
             emit(isSearching: true);
-          } catch (e) {
+          } catch (_) {
             if (token.isCancelled) return;
             statuses[src.name] = SourceSearchStatus(
               sourceName: src.name,
@@ -254,48 +258,137 @@ class MultiSourceSearchEngine {
     return controller.stream;
   }
 
-  /// 为榜单影片快速并发检索全源片源，自动入库并返回最匹配结果
+  /// 手动将影片及其全部来源线路写入本地 SQLite 片库
+  Future<VideoItem> saveVideoToLibrary(VideoItem video) async {
+    final sortedLines = StreamSpeedTester.sortLinesBySpeed(video.sources);
+    return _db.upsertVideoWithSources(video, sortedLines);
+  }
+
+  /// 对搜索命中的多个结果并发测速：
+  /// - 每个结果内部按最快、最不易卡顿的线路排最前；
+  /// - 外部列表也将高速流畅、高相关度的结果排到前面。
+  Future<List<SearchHit>> speedTestHits(
+    List<SearchHit> hits, {
+    int maxHitsToTest = 20,
+    CancelToken? cancelToken,
+    void Function(List<SearchHit> updated)? onProgress,
+  }) async {
+    if (hits.isEmpty) return const [];
+    final updated = List<SearchHit>.from(hits);
+    final count = hits.length < maxHitsToTest ? hits.length : maxHitsToTest;
+
+    List<SearchHit> sortedSnapshot() {
+      final copy = List<SearchHit>.from(updated);
+      copy.sort((a, b) {
+        final aTested = a.hasSpeedTested ? 1 : 0;
+        final bTested = b.hasSpeedTested ? 1 : 0;
+        if (aTested != bTested) return bTested.compareTo(aTested);
+        final aValid = a.bestSpeedSortScore > -50000 ? 1 : 0;
+        final bValid = b.bestSpeedSortScore > -50000 ? 1 : 0;
+        if (aValid != bValid) return bValid.compareTo(aValid);
+        final spd = b.bestSpeedSortScore.compareTo(a.bestSpeedSortScore);
+        if (spd != 0) return spd;
+        return b.relevanceScore.compareTo(a.relevanceScore);
+      });
+      return copy;
+    }
+
+    var nextIdx = 0;
+    Future<void> worker() async {
+      while (!(cancelToken?.isCancelled ?? false)) {
+        final idx = nextIdx++;
+        if (idx >= count) break;
+        final hit = updated[idx];
+        if (hit.video.sources.isEmpty) continue;
+        final testedLines = await _speedTester.testAndSortLines(
+          hit.video.sources,
+          concurrency: 3,
+          cancelToken: cancelToken,
+        );
+        if (cancelToken?.isCancelled ?? false) break;
+
+        final nextVideo = hit.video.copyWith(sources: testedLines);
+        if (hit.isInLibrary && nextVideo.id != null) {
+          unawaited(
+            _db.updateVideoSourcesSpeed(nextVideo.id!, testedLines),
+          );
+        }
+        updated[idx] = hit.copyWith(
+          video: nextVideo,
+          sourceNames: nextVideo.uniqueSourceNames,
+        );
+        onProgress?.call(sortedSnapshot());
+      }
+    }
+
+    await Future.wait(List.generate(3, (_) => worker()));
+    return sortedSnapshot();
+  }
+
+  /// 为榜单或平台「想看」条目并发匹配全部资源站片源；
+  /// - `autoSpeedTest`: 自动对所有命中的线路进行真实流测速并按最快排序；
+  /// - `autoSave`: 平台「想看」自动同步时为 true（自动入库），普通浏览时为 false（手动加入片库）。
   Future<VideoItem?> resolvePlayableForChartEntry(
     ChartEntry entry, {
     CancelToken? cancelToken,
+    bool autoSave = false,
+    bool autoSpeedTest = true,
+    List<String> extraSearchTerms = const [],
   }) async {
     final existing = await _db.findVideoByTitleOrDouban(
       title: entry.title,
       doubanId: entry.doubanId,
     );
     if (existing != null && existing.sources.isNotEmpty) {
+      if (autoSpeedTest && !existing.sources.any((s) => s.hasSpeedResult)) {
+        final tested = await _speedTester.testAndSortLines(
+          existing.sources,
+          cancelToken: cancelToken,
+        );
+        if (existing.id != null) {
+          await _db.updateVideoSourcesSpeed(existing.id!, tested);
+        }
+        return existing.copyWith(sources: tested);
+      }
       return existing;
     }
 
-    final queryCandidates = <String>[entry.title];
+    final queryCandidates = <String>[entry.title, ...extraSearchTerms];
     if (entry.title.contains('：')) {
       queryCandidates.add(entry.title.split('：').first.trim());
     } else if (entry.title.contains(':')) {
       queryCandidates.add(entry.title.split(':').first.trim());
     }
 
-    final targetNorm = TextNormalizer.canonicalTitleKey(entry.title);
+    final targetNorms = {
+      TextNormalizer.canonicalTitleKey(entry.title),
+      ...extraSearchTerms
+          .map(TextNormalizer.canonicalTitleKey)
+          .where((e) => e.isNotEmpty),
+    };
+
     VideoItem? bestMatch;
     var bestScore = -1;
 
-    for (final q in queryCandidates.toSet()) {
+    for (final q in queryCandidates.where((s) => s.trim().isNotEmpty).toSet()) {
+      if (cancelToken?.isCancelled ?? false) break;
       await for (final event in search(q, cancelToken: cancelToken)) {
         if (!event.isSearching) {
           for (final hit in event.hits) {
             final v = hit.video;
             if (v.sources.isEmpty) continue;
             final candNorm = TextNormalizer.canonicalTitleKey(v.title);
-            var pts = 0;
-            if (candNorm == targetNorm) {
-              pts += 120;
-            } else if (candNorm.startsWith(targetNorm) ||
-                targetNorm.startsWith(candNorm)) {
-              pts += 75;
-            } else if (candNorm.contains(targetNorm)) {
-              pts += 45;
-            } else {
-              continue;
+            var pts = -1;
+            for (final t in targetNorms) {
+              if (candNorm == t) {
+                pts = pts < 120 ? 120 : pts;
+              } else if (candNorm.startsWith(t) || t.startsWith(candNorm)) {
+                pts = pts < 75 ? 75 : pts;
+              } else if (candNorm.contains(t)) {
+                pts = pts < 45 ? 45 : pts;
+              }
             }
+            if (pts < 0) continue;
             if (entry.year.isNotEmpty && v.year == entry.year) pts += 30;
             pts += v.sources.length * 4;
             if (pts > bestScore) {
@@ -308,24 +401,39 @@ class MultiSourceSearchEngine {
       if (bestMatch != null && bestScore >= 120) break;
     }
 
-    // 合并豆瓣权威元数据（封面、评分、导演、主演、上映日期、简介）入本地库
-    if (bestMatch != null) {
-      final enriched = bestMatch.copyWith(
-        doubanId: entry.doubanId.isNotEmpty ? entry.doubanId : bestMatch.doubanId,
-        score: entry.score.isNotEmpty ? entry.score : bestMatch.score,
-        year: entry.year.isNotEmpty ? entry.year : bestMatch.year,
-        releaseDate: entry.releaseDate.isNotEmpty
-            ? entry.releaseDate
-            : bestMatch.releaseDate,
-        director: entry.director.isNotEmpty ? entry.director : bestMatch.director,
-        actors: entry.actors.isNotEmpty ? entry.actors : bestMatch.actors,
-        area: entry.region.isNotEmpty ? entry.region : bestMatch.area,
-        coverUrl: bestMatch.coverUrl.isNotEmpty ? bestMatch.coverUrl : entry.coverUrl,
+    if (bestMatch == null) return existing;
+
+    var finalLines = bestMatch.sources;
+    if (autoSpeedTest && finalLines.isNotEmpty) {
+      finalLines = await _speedTester.testAndSortLines(
+        finalLines,
+        cancelToken: cancelToken,
       );
-      return _db.upsertVideoWithSources(enriched, bestMatch.sources);
     }
 
-    return existing;
+    final enriched = bestMatch.copyWith(
+      doubanId:
+          entry.doubanId.isNotEmpty ? entry.doubanId : bestMatch.doubanId,
+      score: entry.score.isNotEmpty ? entry.score : bestMatch.score,
+      year: entry.year.isNotEmpty ? entry.year : bestMatch.year,
+      releaseDate: entry.releaseDate.isNotEmpty
+          ? entry.releaseDate
+          : bestMatch.releaseDate,
+      director: entry.director.isNotEmpty ? entry.director : bestMatch.director,
+      actors: entry.actors.isNotEmpty ? entry.actors : bestMatch.actors,
+      area: entry.region.isNotEmpty ? entry.region : bestMatch.area,
+      coverUrl:
+          bestMatch.coverUrl.isNotEmpty ? bestMatch.coverUrl : entry.coverUrl,
+      primarySourceName: finalLines.isNotEmpty
+          ? finalLines.first.sourceName
+          : bestMatch.primarySourceName,
+      sources: finalLines,
+    );
+
+    if (autoSave) {
+      return _db.upsertVideoWithSources(enriched, finalLines);
+    }
+    return enriched;
   }
 
   static int _computeRelevance(String normQuery, VideoItem v) {
@@ -343,7 +451,8 @@ class MultiSourceSearchEngine {
       score = 110;
     } else if (normSub.contains(normQuery)) {
       score = 90;
-    } else if (normDirector.contains(normQuery) || normActors.contains(normQuery)) {
+    } else if (normDirector.contains(normQuery) ||
+        normActors.contains(normQuery)) {
       score = 75;
     } else {
       score = 40;
@@ -360,14 +469,14 @@ class _MutableHit {
     required this.video,
     required this.sourceNames,
     required this.sourceLatencies,
-    required this.fromLocalCache,
+    required this.isInLibrary,
     required this.relevance,
   });
 
   VideoItem video;
   final Set<String> sourceNames;
   final Map<String, int> sourceLatencies;
-  bool fromLocalCache;
+  bool isInLibrary;
   int relevance;
 
   void mergeRemote(
@@ -382,12 +491,12 @@ class _MutableHit {
     final existingKeys = video.sources
         .map((s) => '${s.sourceName}|${s.playFrom}')
         .toSet();
-    final combinedLines = [
+    final combinedLines = StreamSpeedTester.sortLinesBySpeed([
       ...video.sources,
       ...incomingLines.where(
         (l) => !existingKeys.contains('${l.sourceName}|${l.playFrom}'),
       ),
-    ];
+    ]);
     video = video.copyWith(
       coverUrl: video.coverUrl.isNotEmpty ? video.coverUrl : incoming.coverUrl,
       score: video.score.isNotEmpty ? video.score : incoming.score,
@@ -412,7 +521,7 @@ class _MutableHit {
         video: video,
         sourceNames: sourceNames.toList(),
         sourceLatencies: Map.unmodifiable(sourceLatencies),
-        fromLocalCache: fromLocalCache,
+        isInLibrary: isInLibrary,
         relevanceScore: relevance,
       );
 }
