@@ -21,6 +21,7 @@ import '../widgets/episode_picker_section.dart';
 import '../widgets/loading_progress_bar.dart';
 import '../widgets/poster_image.dart';
 import '../widgets/skeleton.dart';
+import '../widgets/swipe_navigation.dart';
 import 'home_shell.dart';
 import 'library_page.dart';
 import 'player_page.dart';
@@ -476,7 +477,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
 
     Navigator.of(context)
         .push(
-      MaterialPageRoute<void>(
+      SmoothPageRoute<void>(
         builder: (_) => PlayerPage(
           title: _title,
           mediaUrl: eps[eIdx].url,
@@ -730,8 +731,9 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     final showAutoDownloadBar = _sources.isNotEmpty &&
         (isOngoingSeries || isTrailerOnly || activeSub != null);
 
-    return Scaffold(
-      appBar: AppBar(
+    return SwipeBackWrapper(
+      child: Scaffold(
+        appBar: AppBar(
         title: Text(_title),
         actions: [
           IconButton(
@@ -936,35 +938,39 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
               duration: const Duration(milliseconds: 200),
               curve: Curves.easeOutCubic,
               alignment: Alignment.centerLeft,
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Builder(
-                  builder: (_) {
-                    final distinctNames = _distinctSourceNames(_sources);
-                    return Row(
-                      children: [
-                        for (var i = 0; i < _sources.length; i++)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: ChoiceChip(
-                              showCheckmark: false,
-                              visualDensity: VisualDensity.compact,
-                              label: Text(
-                                _sources[i].hasSpeedResult
-                                    ? '${distinctNames[i]} ${_sources[i].speedBadgeText}'
-                                    : distinctNames[i],
+              child: HorizontalEdgeHandoff(
+                allowRightEdge: false,
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  physics: const ClampingScrollPhysics(),
+                  child: Builder(
+                    builder: (_) {
+                      final distinctNames = _distinctSourceNames(_sources);
+                      return Row(
+                        children: [
+                          for (var i = 0; i < _sources.length; i++)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: ChoiceChip(
+                                showCheckmark: false,
+                                visualDensity: VisualDensity.compact,
+                                label: Text(
+                                  _sources[i].hasSpeedResult
+                                      ? '${distinctNames[i]} ${_sources[i].speedBadgeText}'
+                                      : distinctNames[i],
+                                ),
+                                selected: i == _selectedSourceIdx,
+                                onSelected: (_) => setState(() {
+                                  _selectedSourceIdx = i;
+                                  _userSelectedSourceKey =
+                                      _sourceIdentity(_sources[i]);
+                                }),
                               ),
-                              selected: i == _selectedSourceIdx,
-                              onSelected: (_) => setState(() {
-                                _selectedSourceIdx = i;
-                                _userSelectedSourceKey =
-                                    _sourceIdentity(_sources[i]);
-                              }),
                             ),
-                          ),
-                      ],
-                    );
-                  },
+                        ],
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
@@ -1032,6 +1038,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
         ],
       ),
       ),
+    ),
     );
   }
 

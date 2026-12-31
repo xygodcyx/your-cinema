@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -27,14 +28,19 @@ class SourcesPage extends StatefulWidget {
   State<SourcesPage> createState() => _SourcesPageState();
 }
 
-class _SourcesPageState extends State<SourcesPage> {
+class _SourcesPageState extends State<SourcesPage>
+    with AutomaticKeepAliveClientMixin {
   final MacCmsClient _client = MacCmsClient();
+  Timer? _activeRefreshTimer;
   List<CollectSource> _sources = const [];
   int? _imageCacheBytes;
   bool _loading = true;
   bool _testingAll = false;
   int _testDone = 0;
   int _testTotal = 0;
+
+  @override
+  bool get wantKeepAlive => true;
 
   @override
   void initState() {
@@ -46,8 +52,21 @@ class _SourcesPageState extends State<SourcesPage> {
   void didUpdateWidget(covariant SourcesPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.isActive && !oldWidget.isActive) {
-      _load();
+      // 等横滑切页动画完成后再扫描磁盘缓存与源站状态，消除切页卡顿
+      _activeRefreshTimer?.cancel();
+      _activeRefreshTimer = Timer(const Duration(milliseconds: 220), () {
+        if (!mounted || !widget.isActive) return;
+        _load();
+      });
+    } else if (!widget.isActive && oldWidget.isActive) {
+      _activeRefreshTimer?.cancel();
     }
+  }
+
+  @override
+  void dispose() {
+    _activeRefreshTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -346,6 +365,7 @@ class _SourcesPageState extends State<SourcesPage> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
     final crawler = context.watch<SourceCrawlerService>();

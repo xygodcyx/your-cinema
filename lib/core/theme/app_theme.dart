@@ -1,9 +1,23 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../ui/widgets/swipe_navigation.dart';
+
 /// 克制的 Material 3 影院主题：中性基底 + 单一暖陶红主色，无渐变与装饰特效。
 class AppTheme {
   static const Color _seedLight = Color(0xFFB34625);
   static const Color _seedDark = Color(0xFFD96A46);
+
+  static const PageTransitionsTheme _smoothPageTransitions =
+      PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: SmoothPageTransitionsBuilder(),
+          TargetPlatform.iOS: SmoothPageTransitionsBuilder(),
+          TargetPlatform.macOS: SmoothPageTransitionsBuilder(),
+          TargetPlatform.windows: SmoothPageTransitionsBuilder(),
+          TargetPlatform.linux: SmoothPageTransitionsBuilder(),
+          TargetPlatform.fuchsia: SmoothPageTransitionsBuilder(),
+        },
+      );
 
   static ThemeData light() {
     final scheme = ColorScheme.fromSeed(
@@ -16,6 +30,7 @@ class AppTheme {
       useMaterial3: true,
       colorScheme: scheme,
       scaffoldBackgroundColor: scheme.surface,
+      pageTransitionsTheme: _smoothPageTransitions,
       appBarTheme: AppBarTheme(
         backgroundColor: scheme.surface,
         foregroundColor: scheme.onSurface,
@@ -80,6 +95,7 @@ class AppTheme {
       useMaterial3: true,
       colorScheme: scheme,
       scaffoldBackgroundColor: scheme.surface,
+      pageTransitionsTheme: _smoothPageTransitions,
       appBarTheme: AppBarTheme(
         backgroundColor: scheme.surface,
         foregroundColor: scheme.onSurface,

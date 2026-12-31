@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/ui/responsive.dart';
 import '../../services/app_update_service.dart';
+import '../widgets/swipe_navigation.dart';
 import 'discover_page.dart';
 import 'library_page.dart';
 import 'search_page.dart';
@@ -35,16 +36,34 @@ class _HomeShellState extends State<HomeShell> {
   int _index = 0;
   LibrarySection? _requestedLibrarySection;
   int _librarySelectionSeq = 0;
+  late final PageController _shellPageController;
+  late final TabSwipeCoordinator _swipeCoordinator;
 
   @override
   void initState() {
     super.initState();
+    _shellPageController = PageController(initialPage: _index);
+    _swipeCoordinator = TabSwipeCoordinator(
+      outerController: _shellPageController,
+      outerPageCount: 3,
+    );
     HomeShell.navSignal.addListener(_onNavSignal);
+  }
+
+  void _selectShellTab(int idx) {
+    _swipeCoordinator.clearPendingEdgeEntry(idx);
+    if (_index != idx) {
+      setState(() => _index = idx);
+    }
+    if (_shellPageController.hasClients) {
+      _shellPageController.jumpToPage(idx);
+    }
   }
 
   void _onNavSignal() {
     final sig = HomeShell.navSignal.value;
     if (sig == null || !mounted) return;
+    _swipeCoordinator.clearPendingEdgeEntry(sig.tab);
     setState(() {
       _index = sig.tab;
       if (sig.section != null) {
@@ -52,22 +71,23 @@ class _HomeShellState extends State<HomeShell> {
         _librarySelectionSeq = sig.seq;
       }
     });
+    if (_shellPageController.hasClients) {
+      _shellPageController.jumpToPage(sig.tab);
+    }
   }
 
   @override
   void dispose() {
     HomeShell.navSignal.removeListener(_onNavSignal);
+    _swipeCoordinator.dispose();
+    _shellPageController.dispose();
     super.dispose();
   }
 
   void _openSearch() {
     Navigator.of(context).push(
-      PageRouteBuilder<void>(
-        transitionDuration: const Duration(milliseconds: 180),
-        reverseTransitionDuration: const Duration(milliseconds: 150),
-        pageBuilder: (_, _, _) => const SearchPage(),
-        transitionsBuilder: (_, anim, _, child) =>
-            FadeTransition(opacity: anim, child: child),
+      SmoothPageRoute<void>(
+        builder: (_) => const SearchPage(),
       ),
     );
   }
@@ -82,18 +102,38 @@ class _HomeShellState extends State<HomeShell> {
     final isDesktop = width >= AppBreakpoints.desktopWidth;
     final extendedRail = width >= AppBreakpoints.wideDesktopWidth;
 
-    final bodyStack = IndexedStack(
-      index: _index,
-      children: [
-        DiscoverPage(onJumpSearch: _openSearch),
-        LibraryPage(
-          isActive: _index == 1,
-          onJumpSearch: _openSearch,
-          requestedSection: _requestedLibrarySection,
-          selectionSeq: _librarySelectionSeq,
+    final bodyPager = TabSwipeHost(
+      coordinator: _swipeCoordinator,
+      child: PageView(
+        controller: _shellPageController,
+        physics: const NeverScrollableScrollPhysics(
+          parent: ClampingScrollPhysics(),
         ),
-        SourcesPage(isActive: _index == 2),
-      ],
+        onPageChanged: (idx) {
+          if (_index != idx) {
+            setState(() => _index = idx);
+          }
+        },
+        children: [
+          RepaintBoundary(
+            child: DiscoverPage(
+              isActive: _index == 0,
+              onJumpSearch: _openSearch,
+            ),
+          ),
+          RepaintBoundary(
+            child: LibraryPage(
+              isActive: _index == 1,
+              onJumpSearch: _openSearch,
+              requestedSection: _requestedLibrarySection,
+              selectionSeq: _librarySelectionSeq,
+            ),
+          ),
+          RepaintBoundary(
+            child: SourcesPage(isActive: _index == 2),
+          ),
+        ],
+      ),
     );
 
     if (isDesktop) {
@@ -104,7 +144,7 @@ class _HomeShellState extends State<HomeShell> {
               selectedIndex: _index,
               extended: extendedRail,
               hasAppUpdate: hasAppUpdate,
-              onSelect: (idx) => setState(() => _index = idx),
+              onSelect: _selectShellTab,
               onSearch: _openSearch,
             ),
             VerticalDivider(
@@ -112,61 +152,65 @@ class _HomeShellState extends State<HomeShell> {
               thickness: 1,
               color: cs.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.6),
             ),
-            Expanded(child: bodyStack),
+            Expanded(child: bodyPager),
           ],
         ),
       );
     }
 
     return Scaffold(
-      body: bodyStack,
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
-          child: Container(
-            height: 54,
-            decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF1D1D1F) : Colors.white,
-              borderRadius: BorderRadius.circular(28),
-              border: Border.all(
-                color: cs.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.6),
-                width: 0.8,
+      body: bodyPager,
+      bottomNavigationBar: RepaintBoundary(
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
+            child: Container(
+              height: 54,
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF1D1D1F) : Colors.white,
+                borderRadius: BorderRadius.circular(28),
+                border: Border.all(
+                  color: cs.outlineVariant.withValues(
+                    alpha: isDark ? 0.35 : 0.6,
+                  ),
+                  width: 0.8,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: isDark ? 0.28 : 0.06),
+                    blurRadius: 16,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
               ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: isDark ? 0.28 : 0.06),
-                  blurRadius: 16,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
-            child: Row(
-              children: [
-                _NavPillItem(
-                  icon: Icons.explore_outlined,
-                  activeIcon: Icons.explore_rounded,
-                  label: '发现',
-                  selected: _index == 0,
-                  onTap: () => setState(() => _index = 0),
-                ),
-                _NavPillItem(
-                  icon: Icons.video_library_outlined,
-                  activeIcon: Icons.video_library_rounded,
-                  label: '片库',
-                  selected: _index == 1,
-                  onTap: () => setState(() => _index = 1),
-                ),
-                _NavPillItem(
-                  icon: Icons.tune_outlined,
-                  activeIcon: Icons.tune_rounded,
-                  label: '源站',
-                  selected: _index == 2,
-                  showDot: hasAppUpdate,
-                  onTap: () => setState(() => _index = 2),
-                ),
-              ],
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+              child: Row(
+                children: [
+                  _NavPillItem(
+                    icon: Icons.explore_outlined,
+                    activeIcon: Icons.explore_rounded,
+                    label: '发现',
+                    selected: _index == 0,
+                    onTap: () => _selectShellTab(0),
+                  ),
+                  _NavPillItem(
+                    icon: Icons.video_library_outlined,
+                    activeIcon: Icons.video_library_rounded,
+                    label: '片库',
+                    selected: _index == 1,
+                    onTap: () => _selectShellTab(1),
+                  ),
+                  _NavPillItem(
+                    icon: Icons.tune_outlined,
+                    activeIcon: Icons.tune_rounded,
+                    label: '源站',
+                    selected: _index == 2,
+                    showDot: hasAppUpdate,
+                    onTap: () => _selectShellTab(2),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

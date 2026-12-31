@@ -13,6 +13,7 @@ import '../../services/search_engine.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/loading_progress_bar.dart';
 import '../widgets/skeleton.dart';
+import '../widgets/swipe_navigation.dart';
 import '../widgets/video_meta_card.dart';
 import 'home_shell.dart';
 import 'library_page.dart';
@@ -36,6 +37,7 @@ class _SearchPageState extends State<SearchPage> {
   CancelToken? _speedToken;
   CancelToken? _suggestToken;
   Timer? _suggestDebounce;
+  Timer? _focusDelayTimer;
 
   List<String> _history = const [];
   bool _loadingHistory = true;
@@ -67,7 +69,12 @@ class _SearchPageState extends State<SearchPage> {
       if (initQ.isNotEmpty) {
         _runSearch(initQ);
       } else {
-        _focusNode.requestFocus();
+        // 等页面推入动画稳定后再弹出软键盘，避免动画中段触发窗口重排卡顿
+        _focusDelayTimer = Timer(const Duration(milliseconds: 220), () {
+          if (mounted && _result == null) {
+            _focusNode.requestFocus();
+          }
+        });
       }
     });
   }
@@ -389,6 +396,7 @@ class _SearchPageState extends State<SearchPage> {
     _speedToken?.cancel();
     _suggestToken?.cancel();
     _suggestDebounce?.cancel();
+    _focusDelayTimer?.cancel();
     _sub?.cancel();
     _controller.dispose();
     _focusNode.dispose();
@@ -402,8 +410,9 @@ class _SearchPageState extends State<SearchPage> {
     final res = _result;
     final hits = _visibleHits;
 
-    return Scaffold(
-      resizeToAvoidBottomInset: true,
+    return SwipeBackWrapper(
+      child: Scaffold(
+        resizeToAvoidBottomInset: true,
       appBar: AppBar(
         toolbarHeight: 54,
         titleSpacing: 0,
@@ -414,7 +423,6 @@ class _SearchPageState extends State<SearchPage> {
             child: TextField(
               controller: _controller,
               focusNode: _focusNode,
-              autofocus: widget.initialQuery == null,
               textInputAction: TextInputAction.search,
               onSubmitted: _runSearch,
               onChanged: _onInputChanged,
@@ -475,36 +483,44 @@ class _SearchPageState extends State<SearchPage> {
           if (res != null && res.sourceStatuses.isNotEmpty)
             SizedBox(
               height: 40,
-              child: ListView.separated(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-                scrollDirection: Axis.horizontal,
-                itemCount: res.sourceStatuses.length + 1,
-                separatorBuilder: (_, _) => const SizedBox(width: 6),
-                itemBuilder: (_, idx) {
-                  if (idx == 0) {
+              child: HorizontalEdgeHandoff(
+                allowRightEdge: false,
+                child: ListView.separated(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 3,
+                  ),
+                  scrollDirection: Axis.horizontal,
+                  physics: const ClampingScrollPhysics(),
+                  itemCount: res.sourceStatuses.length + 1,
+                  separatorBuilder: (_, _) => const SizedBox(width: 6),
+                  itemBuilder: (_, idx) {
+                    if (idx == 0) {
+                      return _MiniChip(
+                        label: '全部 ${res.hits.length}',
+                        selected: _selectedSourceFilter == null,
+                        onTap: () =>
+                            setState(() => _selectedSourceFilter = null),
+                      );
+                    }
+                    final st = res.sourceStatuses[idx - 1];
+                    final label = switch (st.state) {
+                      SourceQueryState.searching => '${st.sourceName} …',
+                      SourceQueryState.done => '${st.sourceName} ${st.hitCount}',
+                      SourceQueryState.error => '${st.sourceName} ×',
+                    };
                     return _MiniChip(
-                      label: '全部 ${res.hits.length}',
-                      selected: _selectedSourceFilter == null,
-                      onTap: () => setState(() => _selectedSourceFilter = null),
+                      label: label,
+                      selected: _selectedSourceFilter == st.sourceName,
+                      onTap: () => setState(() {
+                        _selectedSourceFilter =
+                            _selectedSourceFilter == st.sourceName
+                                ? null
+                                : st.sourceName;
+                      }),
                     );
-                  }
-                  final st = res.sourceStatuses[idx - 1];
-                  final label = switch (st.state) {
-                    SourceQueryState.searching => '${st.sourceName} …',
-                    SourceQueryState.done => '${st.sourceName} ${st.hitCount}',
-                    SourceQueryState.error => '${st.sourceName} ×',
-                  };
-                  return _MiniChip(
-                    label: label,
-                    selected: _selectedSourceFilter == st.sourceName,
-                    onTap: () => setState(() {
-                      _selectedSourceFilter =
-                          _selectedSourceFilter == st.sourceName
-                              ? null
-                              : st.sourceName;
-                    }),
-                  );
-                },
+                  },
+                ),
               ),
             ),
           if (res != null)
@@ -547,22 +563,23 @@ class _SearchPageState extends State<SearchPage> {
                 ],
               ),
             ),
-          Expanded(
-            child: _searchPending
-                ? const SkeletonVideoCardList(
-                    count: 5,
-                    padding: EdgeInsets.fromLTRB(12, 4, 12, 24),
-                  )
-                : res != null
-                    ? _buildResultsList(hits, res, cs)
-                    : (_suggestions.isNotEmpty &&
-                            _controller.text.trim().isNotEmpty)
-                        ? _buildSuggestionsList(cs)
-                        : _buildLandingView(context),
-          ),
-        ],
+            Expanded(
+              child: _searchPending
+                  ? const SkeletonVideoCardList(
+                      count: 5,
+                      padding: EdgeInsets.fromLTRB(12, 4, 12, 24),
+                    )
+                  : res != null
+                      ? _buildResultsList(hits, res, cs)
+                      : (_suggestions.isNotEmpty &&
+                              _controller.text.trim().isNotEmpty)
+                          ? _buildSuggestionsList(cs)
+                          : _buildLandingView(context),
+            ),
+          ],
+        ),
       ),
-      ),
+    ),
     );
   }
 
@@ -665,7 +682,7 @@ class _SearchPageState extends State<SearchPage> {
                 _localOnly || res.isSearching || v.sources.isEmpty;
             Navigator.of(context)
                 .push(
-              MaterialPageRoute<void>(
+              SmoothPageRoute<void>(
                 builder: (_) => VideoDetailPage.fromVideo(
                   video: v,
                   fetchFreshSources: needFreshSources,

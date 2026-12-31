@@ -9,6 +9,7 @@ import '../../services/douban_chart_service.dart';
 import '../widgets/loading_progress_bar.dart';
 import '../widgets/poster_image.dart';
 import '../widgets/skeleton.dart';
+import '../widgets/swipe_navigation.dart';
 import '../widgets/tactile_widgets.dart';
 import 'chart_detail_page.dart';
 import 'video_detail_page.dart';
@@ -16,82 +17,187 @@ import 'video_detail_page.dart';
 class DiscoverPage extends StatefulWidget {
   const DiscoverPage({
     super.key,
+    this.isActive = true,
     required this.onJumpSearch,
   });
 
+  final bool isActive;
   final VoidCallback onJumpSearch;
 
   @override
   State<DiscoverPage> createState() => _DiscoverPageState();
 }
 
-class _DiscoverPageState extends State<DiscoverPage> {
+class _DiscoverGroupState {
+  final Map<String, List<ChartEntry>> railEntries = {};
+  CancelToken? token;
+  bool loading = false;
+  bool refreshing = false;
+  bool completed = false;
+  int loadDone = 0;
+  int loadTotal = 0;
+}
+
+class _DiscoverPageState extends State<DiscoverPage>
+    with AutomaticKeepAliveClientMixin {
   ChartGroup _selectedGroup = ChartGroup.core;
   String? _selectedStyleKey; // null = 全部横排，选定风格时原地切换三列海报网格
-  Map<String, List<ChartEntry>> _railEntries = {};
+  late PageController _groupPageController;
+  TabSwipeCoordinator? _registeredCoord;
+  bool _initialLoaded = false;
+
+  final Map<ChartGroup, _DiscoverGroupState> _groups = {
+    for (final g in ChartGroup.values) g: _DiscoverGroupState(),
+  };
   List<ChartEntry> _styleEntries = const [];
-  CancelToken? _groupToken;
   CancelToken? _styleToken;
-  bool _loadingGroup = true;
   bool _loadingStyle = false;
-  int _loadDone = 0;
-  int _loadTotal = 0;
-  bool _refreshing = false;
+  bool _refreshingStyle = false;
+
+  @override
+  bool get wantKeepAlive => true;
 
   @override
   void initState() {
     super.initState();
-    _loadCurrentGroup();
+    _groupPageController = PageController(initialPage: _selectedGroup.index);
   }
 
-  Future<void> _loadCurrentGroup({bool isRefresh = false}) async {
-    _groupToken?.cancel();
-    _styleToken?.cancel();
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final coord = TabSwipeScope.maybeOf(context);
+    if (coord != _registeredCoord) {
+      _registeredCoord?.unregisterInnerPage(0, _groupPageController);
+      _registeredCoord = coord;
+      if (coord != null) {
+        final fromRight = coord.consumePendingEdgeEntry(0);
+        if (fromRight != null) {
+          final target = fromRight
+              ? ChartGroup.values.last
+              : ChartGroup.values.first;
+          if (target != _selectedGroup) {
+            _selectedGroup = target;
+            if (_groupPageController.hasClients) {
+              _groupPageController.jumpToPage(target.index);
+            } else {
+              _groupPageController.dispose();
+              _groupPageController = PageController(initialPage: target.index);
+            }
+          }
+        }
+        coord.registerInnerPage(
+          0,
+          InnerTabRegistration(
+            controller: _groupPageController,
+            tabCount: ChartGroup.values.length,
+            onJumpToTab: _jumpToGroupFromSwipe,
+          ),
+        );
+      }
+    }
+    if (!_initialLoaded) {
+      _initialLoaded = true;
+      _ensureGroupLoaded(_selectedGroup);
+    }
+  }
+
+  void _jumpToGroupFromSwipe(int idx) {
+    final next = ChartGroup.values[idx.clamp(0, ChartGroup.values.length - 1)];
+    if (_selectedGroup != next && mounted) {
+      setState(() => _selectedGroup = next);
+    }
+    if (_groupPageController.hasClients) {
+      _groupPageController.jumpToPage(next.index);
+    }
+    _ensureGroupLoaded(next);
+  }
+
+  void _selectGroupByTap(ChartGroup next) {
+    if (next == _selectedGroup) return;
+    final prev = _selectedGroup;
+    setState(() => _selectedGroup = next);
+    if (_groupPageController.hasClients) {
+      if ((next.index - prev.index).abs() == 1) {
+        _groupPageController.animateToPage(
+          next.index,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.fastEaseInToSlowEaseOut,
+        );
+      } else {
+        _groupPageController.jumpToPage(next.index);
+      }
+    }
+    _ensureGroupLoaded(next);
+  }
+
+  void _ensureGroupLoaded(ChartGroup group) {
+    for (final entry in _groups.entries) {
+      if (entry.key == group) continue;
+      final other = entry.value;
+      if (other.loading && !other.completed) {
+        other.token?.cancel();
+        other.loading = false;
+        other.refreshing = false;
+        other.loadDone = 0;
+        other.loadTotal = 0;
+      }
+    }
+    final state = _groups[group]!;
+    if (state.completed || state.loading) return;
+    _loadGroup(group);
+  }
+
+  Future<void> _loadGroup(ChartGroup group, {bool isRefresh = false}) async {
+    final state = _groups[group]!;
+    state.token?.cancel();
+    if (group == ChartGroup.styles && !isRefresh) {
+      _styleToken?.cancel();
+    }
     final token = CancelToken();
-    _groupToken = token;
+    state.token = token;
 
     final svc = context.read<DoubanChartService>();
-    final defs = ChartCatalog.byGroup(_selectedGroup);
+    final defs = ChartCatalog.byGroup(group);
     if (mounted) {
       setState(() {
         if (!isRefresh) {
-          _railEntries = {};
-          _styleEntries = const [];
-          _loadingGroup = true;
+          state.loading = state.railEntries.isEmpty;
         } else {
-          _refreshing = true;
+          state.refreshing = true;
         }
-        _loadDone = 0;
-        _loadTotal = defs.length;
+        state.loadDone = 0;
+        state.loadTotal = defs.length;
       });
     }
 
     await svc.fetchGroupLive(
-      _selectedGroup,
+      group,
       limit: 15,
       cancelToken: token,
       onChartLoaded: (key, entries) {
         if (!mounted || token.isCancelled) return;
         setState(() {
-          _railEntries[key] = entries;
-          if (_loadingGroup) _loadingGroup = false;
+          state.railEntries[key] = entries;
+          if (state.loading) state.loading = false;
         });
       },
       onProgress: (done, total) {
         if (!mounted || token.isCancelled) return;
         setState(() {
-          _loadDone = done;
-          _loadTotal = total;
+          state.loadDone = done;
+          state.loadTotal = total;
         });
       },
     );
 
     if (!mounted || token.isCancelled) return;
     setState(() {
-      _loadingGroup = false;
-      _refreshing = false;
-      _loadDone = 0;
-      _loadTotal = 0;
+      state.loading = false;
+      state.refreshing = false;
+      state.completed = true;
+      state.loadDone = 0;
+      state.loadTotal = 0;
     });
   }
 
@@ -101,6 +207,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       _selectedStyleKey = key;
       _styleEntries = const [];
       _loadingStyle = key != null;
+      _refreshingStyle = false;
     });
     if (key == null) return;
 
@@ -125,8 +232,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
     });
   }
 
+  bool get _isCurrentRefreshing =>
+      (_selectedGroup == ChartGroup.styles && _selectedStyleKey != null)
+          ? _refreshingStyle
+          : _groups[_selectedGroup]!.refreshing;
+
   Future<void> _refreshCurrentGroup() async {
-    if (_refreshing) return;
+    if (_isCurrentRefreshing) return;
     if (_selectedGroup == ChartGroup.styles && _selectedStyleKey != null) {
       final key = _selectedStyleKey!;
       final def = ChartCatalog.byKey(key);
@@ -134,7 +246,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       _styleToken?.cancel();
       final token = CancelToken();
       _styleToken = token;
-      setState(() => _refreshing = true);
+      setState(() => _refreshingStyle = true);
       final svc = context.read<DoubanChartService>();
       final fresh = await svc.refreshChart(
         def,
@@ -149,33 +261,41 @@ class _DiscoverPageState extends State<DiscoverPage> {
         if (_selectedStyleKey == key) {
           _styleEntries = fresh;
         }
-        _railEntries[def.key] = fresh.take(15).toList();
-        _refreshing = false;
+        _groups[ChartGroup.styles]!.railEntries[def.key] =
+            fresh.take(15).toList();
+        _refreshingStyle = false;
       });
       return;
     }
 
-    await _loadCurrentGroup(isRefresh: true);
+    await _loadGroup(_selectedGroup, isRefresh: true);
   }
 
   @override
   void dispose() {
-    _groupToken?.cancel();
+    _registeredCoord?.unregisterInnerPage(0, _groupPageController);
+    for (final state in _groups.values) {
+      state.token?.cancel();
+    }
     _styleToken?.cancel();
+    _groupPageController.dispose();
     super.dispose();
   }
 
-  void _openChart(ChartDefinition def) {
+  void _openChart(ChartDefinition def, {List<ChartEntry>? initialEntries}) {
     Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ChartDetailPage(definition: def),
+      SmoothPageRoute<void>(
+        builder: (_) => ChartDetailPage(
+          definition: def,
+          initialEntries: initialEntries,
+        ),
       ),
     );
   }
 
   void _openDetail(ChartEntry entry) {
     Navigator.of(context).push(
-      MaterialPageRoute<void>(
+      SmoothPageRoute<void>(
         builder: (_) => VideoDetailPage.fromChart(entry: entry),
       ),
     );
@@ -183,10 +303,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   @override
   Widget build(BuildContext context) {
-    final defs = ChartCatalog.byGroup(_selectedGroup);
+    super.build(context);
     final cs = Theme.of(context).colorScheme;
-
     final isDesktop = AppBreakpoints.isDesktop(context);
+    final hasTabScope = TabSwipeScope.maybeOf(context) != null;
+    final refreshing = _isCurrentRefreshing;
 
     return Scaffold(
       appBar: AppBar(
@@ -251,21 +372,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
                     )
                     .toList(),
                 selected: {_selectedGroup},
-                onSelectionChanged: (set) {
-                  final next = set.first;
-                  if (next == _selectedGroup) return;
-                  setState(() {
-                    _selectedGroup = next;
-                    _selectedStyleKey = null;
-                  });
-                  _loadCurrentGroup();
-                },
+                onSelectionChanged: (set) => _selectGroupByTap(set.first),
               ),
             ),
           IconButton(
             tooltip: '刷新',
-            onPressed: _refreshing ? null : _refreshCurrentGroup,
-            icon: _refreshing
+            onPressed: refreshing ? null : _refreshCurrentGroup,
+            icon: refreshing
                 ? const SizedBox(
                     width: 16,
                     height: 16,
@@ -297,83 +410,128 @@ class _DiscoverPageState extends State<DiscoverPage> {
                       )
                       .toList(),
                   selected: {_selectedGroup},
-                  onSelectionChanged: (set) {
-                    final next = set.first;
-                    if (next == _selectedGroup) return;
-                    setState(() {
-                      _selectedGroup = next;
-                      _selectedStyleKey = null;
-                    });
-                    _loadCurrentGroup();
-                  },
+                  onSelectionChanged: (set) => _selectGroupByTap(set.first),
                 ),
               ),
             ),
-          // 风格片单使用单行紧凑横向标签条，避免大面积占屏
-          if (_selectedGroup == ChartGroup.styles)
-            SizedBox(
-              height: 38,
-              child: ListView.separated(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-                scrollDirection: Axis.horizontal,
-                itemCount: defs.length + 1,
-                separatorBuilder: (_, _) => const SizedBox(width: 6),
-                itemBuilder: (_, i) {
-                  if (i == 0) {
-                    return _CompactTagPill(
-                      label: '全部',
-                      selected: _selectedStyleKey == null,
-                      onTap: () => _selectStyle(null),
-                    );
-                  }
-                  final def = defs[i - 1];
-                  return _CompactTagPill(
-                    label: def.title,
-                    selected: _selectedStyleKey == def.key,
-                    onTap: () => _selectStyle(def.key),
-                  );
-                },
-              ),
-            ),
-          if (_refreshing)
-            LoadingProgressBar(
-              label: '更新榜单',
-              progress: _loadTotal > 0 ? _loadDone / _loadTotal : null,
-              detail: _loadTotal > 0 ? '$_loadDone/$_loadTotal' : null,
-            )
-          else if (_loadingGroup || (_loadTotal > 0 && _loadDone < _loadTotal))
-            LoadingProgressBar(
-              label: '加载榜单',
-              progress: _loadTotal > 0 ? _loadDone / _loadTotal : null,
-              detail: _loadTotal > 0 ? '$_loadDone/$_loadTotal' : null,
-            )
-          else if (_loadingStyle)
-            const LoadingProgressBar(label: '加载片单'),
           Expanded(
-            child: _loadingGroup
-                ? const SkeletonDiscoverRails(railCount: 3)
-                : RefreshIndicator(
-                    onRefresh: _refreshCurrentGroup,
-                    child: (_selectedGroup == ChartGroup.styles &&
-                            _selectedStyleKey != null)
-                        ? _buildStyleGrid(_selectedStyleKey!, cs)
-                        : ListView.builder(
-                            padding: const EdgeInsets.only(top: 4, bottom: 20),
-                            itemCount: defs.length,
-                            itemBuilder: (_, index) {
-                              final def = defs[index];
-                              return _ChartRailSection(
-                                definition: def,
-                                entries: _railEntries[def.key] ?? const [],
-                                onOpenAll: () => _openChart(def),
-                                onTapEntry: _openDetail,
-                              );
-                            },
-                          ),
+            child: PageView(
+              controller: _groupPageController,
+              physics: hasTabScope
+                  ? const NeverScrollableScrollPhysics(
+                      parent: ClampingScrollPhysics(),
+                    )
+                  : const ClampingScrollPhysics(),
+              onPageChanged: (idx) {
+                final next = ChartGroup.values[idx];
+                if (next != _selectedGroup) {
+                  setState(() => _selectedGroup = next);
+                }
+                _ensureGroupLoaded(next);
+              },
+              children: [
+                for (final group in ChartGroup.values)
+                  KeepAlivePage(
+                    child: _buildGroupBody(group, cs),
                   ),
+              ],
+            ),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildGroupBody(ChartGroup group, ColorScheme cs) {
+    final defs = ChartCatalog.byGroup(group);
+    final state = _groups[group]!;
+    final isStyles = group == ChartGroup.styles;
+    final showStyleGrid = isStyles && _selectedStyleKey != null;
+
+    return Column(
+      children: [
+        // 风格片单筛选标签位于「片单」子页内部，左右切页时随页平滑滑入，无高度跳变
+        if (isStyles)
+          SizedBox(
+            height: 38,
+            child: ListView.separated(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+              scrollDirection: Axis.horizontal,
+              physics: const ClampingScrollPhysics(),
+              itemCount: defs.length + 1,
+              separatorBuilder: (_, _) => const SizedBox(width: 6),
+              itemBuilder: (_, i) {
+                if (i == 0) {
+                  return _CompactTagPill(
+                    label: '全部',
+                    selected: _selectedStyleKey == null,
+                    onTap: () => _selectStyle(null),
+                  );
+                }
+                final def = defs[i - 1];
+                return _CompactTagPill(
+                  label: def.title,
+                  selected: _selectedStyleKey == def.key,
+                  onTap: () => _selectStyle(def.key),
+                );
+              },
+            ),
+          ),
+        if (showStyleGrid && _refreshingStyle)
+          const LoadingProgressBar(label: '更新片单')
+        else if (!showStyleGrid && state.refreshing)
+          LoadingProgressBar(
+            label: '更新榜单',
+            progress: state.loadTotal > 0
+                ? state.loadDone / state.loadTotal
+                : null,
+            detail: state.loadTotal > 0
+                ? '${state.loadDone}/${state.loadTotal}'
+                : null,
+          )
+        else if (!showStyleGrid &&
+            (state.loading ||
+                (state.loadTotal > 0 && state.loadDone < state.loadTotal)))
+          LoadingProgressBar(
+            label: '加载榜单',
+            progress: state.loadTotal > 0
+                ? state.loadDone / state.loadTotal
+                : null,
+            detail: state.loadTotal > 0
+                ? '${state.loadDone}/${state.loadTotal}'
+                : null,
+          )
+        else if (showStyleGrid && _loadingStyle)
+          const LoadingProgressBar(label: '加载片单'),
+        Expanded(
+          child: showStyleGrid
+              ? RefreshIndicator(
+                  onRefresh: _refreshCurrentGroup,
+                  child: _buildStyleGrid(_selectedStyleKey!, cs),
+                )
+              : (!state.completed && state.railEntries.isEmpty)
+                  ? const SkeletonDiscoverRails(railCount: 3)
+                  : RefreshIndicator(
+                      onRefresh: () => _loadGroup(group, isRefresh: true),
+                      child: ListView.builder(
+                        padding: const EdgeInsets.only(top: 4, bottom: 20),
+                        scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+                        itemCount: defs.length,
+                        itemBuilder: (_, index) {
+                          final def = defs[index];
+                          return RepaintBoundary(
+                            child: _ChartRailSection(
+                              definition: def,
+                              entries: state.railEntries[def.key] ?? const [],
+                              onOpenAll: () => _openChart(def),
+                              onTapEntry: _openDetail,
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+        ),
+      ],
     );
   }
 
@@ -413,7 +571,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
                       visualDensity: VisualDensity.compact,
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                     ),
-                    onPressed: () => _openChart(def),
+                    onPressed: () => _openChart(
+                      def,
+                      initialEntries: entries.isNotEmpty ? entries : null,
+                    ),
                     child: const Text('列表模式'),
                   ),
                 ],
@@ -571,18 +732,21 @@ class _ChartRailSection extends StatelessWidget {
             height: railH,
             child: entries.isEmpty
                 ? const SkeletonPosterRow()
-                : ListView.separated(
-                    padding: EdgeInsets.symmetric(horizontal: hPad),
-                    scrollDirection: Axis.horizontal,
-                    itemCount: entries.length,
-                    separatorBuilder: (_, _) =>
-                        SizedBox(width: isDesktop ? 12 : 8),
-                    itemBuilder: (_, i) => SizedBox(
-                      width: tileW,
-                      child: _CompactPosterTile(
-                        entry: entries[i],
-                        posterHeight: posterH,
-                        onTap: () => onTapEntry(entries[i]),
+                : HorizontalEdgeHandoff(
+                    child: ListView.separated(
+                      padding: EdgeInsets.symmetric(horizontal: hPad),
+                      scrollDirection: Axis.horizontal,
+                      physics: const ClampingScrollPhysics(),
+                      itemCount: entries.length,
+                      separatorBuilder: (_, _) =>
+                          SizedBox(width: isDesktop ? 12 : 8),
+                      itemBuilder: (_, i) => SizedBox(
+                        width: tileW,
+                        child: _CompactPosterTile(
+                          entry: entries[i],
+                          posterHeight: posterH,
+                          onTap: () => onTapEntry(entries[i]),
+                        ),
                       ),
                     ),
                   ),

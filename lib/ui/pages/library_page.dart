@@ -19,6 +19,7 @@ import '../widgets/cast_sheet.dart';
 import '../widgets/loading_progress_bar.dart';
 import '../widgets/poster_image.dart';
 import '../widgets/skeleton.dart';
+import '../widgets/swipe_navigation.dart';
 import '../widgets/tactile_widgets.dart';
 import '../widgets/video_meta_card.dart';
 import 'player_page.dart';
@@ -98,9 +99,12 @@ class LibraryPage extends StatefulWidget {
   State<LibraryPage> createState() => _LibraryPageState();
 }
 
-class _LibraryPageState extends State<LibraryPage> {
-  late final PageController _pageController;
+class _LibraryPageState extends State<LibraryPage>
+    with AutomaticKeepAliveClientMixin {
+  late PageController _pageController;
   late LibrarySection _activeSection;
+  TabSwipeCoordinator? _registeredCoord;
+  Timer? _activeRefreshTimer;
   final TextEditingController _filterCtrl = TextEditingController();
 
   List<VideoItem> _localVideos = const [];
@@ -110,11 +114,65 @@ class _LibraryPageState extends State<LibraryPage> {
   bool _loading = true;
 
   @override
+  bool get wantKeepAlive => true;
+
+  @override
   void initState() {
     super.initState();
-    _activeSection = widget.initialSection;
+    _activeSection =
+        (widget.selectionSeq > 0 && widget.requestedSection != null)
+            ? widget.requestedSection!
+            : widget.initialSection;
     _pageController = PageController(initialPage: _activeSection.index);
     _reloadAll();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final coord = TabSwipeScope.maybeOf(context);
+    if (coord != _registeredCoord) {
+      _registeredCoord?.unregisterInnerPage(1, _pageController);
+      _registeredCoord = coord;
+      if (coord != null) {
+        final fromRight = coord.consumePendingEdgeEntry(1);
+        final hasExplicitRequest =
+            widget.selectionSeq > 0 && widget.requestedSection != null;
+        if (fromRight != null && !hasExplicitRequest) {
+          final target = fromRight
+              ? LibrarySection.values.last
+              : LibrarySection.values.first;
+          if (target != _activeSection) {
+            _activeSection = target;
+            if (_pageController.hasClients) {
+              _pageController.jumpToPage(target.index);
+            } else {
+              _pageController.dispose();
+              _pageController = PageController(initialPage: target.index);
+            }
+          }
+        }
+        coord.registerInnerPage(
+          1,
+          InnerTabRegistration(
+            controller: _pageController,
+            tabCount: LibrarySection.values.length,
+            onJumpToTab: _jumpToSectionFromSwipe,
+          ),
+        );
+      }
+    }
+  }
+
+  void _jumpToSectionFromSwipe(int idx) {
+    final next =
+        LibrarySection.values[idx.clamp(0, LibrarySection.values.length - 1)];
+    if (_activeSection != next && mounted) {
+      setState(() => _activeSection = next);
+    }
+    if (_pageController.hasClients) {
+      _pageController.jumpToPage(next.index);
+    }
   }
 
   @override
@@ -122,11 +180,19 @@ class _LibraryPageState extends State<LibraryPage> {
     super.didUpdateWidget(oldWidget);
     if (widget.selectionSeq != oldWidget.selectionSeq &&
         widget.requestedSection != null) {
+      _activeRefreshTimer?.cancel();
       _selectSection(widget.requestedSection!);
       _reloadAll();
     } else if (widget.isActive && !oldWidget.isActive) {
-      _reloadAll();
-      context.read<PlatformSyncService>().reload();
+      // 等横滑切页动画稳定后再执行 SQLite 与平台重载，避免动画中段掉帧
+      _activeRefreshTimer?.cancel();
+      _activeRefreshTimer = Timer(const Duration(milliseconds: 220), () {
+        if (!mounted || !widget.isActive) return;
+        _reloadAll();
+        context.read<PlatformSyncService>().reload();
+      });
+    } else if (!widget.isActive && oldWidget.isActive) {
+      _activeRefreshTimer?.cancel();
     }
   }
 
@@ -146,10 +212,19 @@ class _LibraryPageState extends State<LibraryPage> {
 
   void _selectSection(LibrarySection section) {
     if (_activeSection == section) return;
+    final prev = _activeSection;
     setState(() => _activeSection = section);
     if (_pageController.hasClients) {
-      // 直接跳至目标页，避免 animateToPage 途经中间页触发逐格跳动
-      _pageController.jumpToPage(section.index);
+      if ((section.index - prev.index).abs() == 1) {
+        _pageController.animateToPage(
+          section.index,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.fastEaseInToSlowEaseOut,
+        );
+      } else {
+        // 跨多格点击直接跳至目标页，避免途经中间页触发逐格闪烁
+        _pageController.jumpToPage(section.index);
+      }
     }
   }
 
@@ -472,7 +547,7 @@ class _LibraryPageState extends State<LibraryPage> {
     if (!mounted) return;
 
     await Navigator.of(context).push(
-      MaterialPageRoute<void>(
+      SmoothPageRoute<void>(
         builder: (_) => video != null
             ? VideoDetailPage.fromVideo(video: video)
             : VideoDetailPage.fromChart(
@@ -492,6 +567,8 @@ class _LibraryPageState extends State<LibraryPage> {
 
   @override
   void dispose() {
+    _activeRefreshTimer?.cancel();
+    _registeredCoord?.unregisterInnerPage(1, _pageController);
     _pageController.dispose();
     _filterCtrl.dispose();
     super.dispose();
@@ -514,6 +591,7 @@ class _LibraryPageState extends State<LibraryPage> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final dm = context.watch<DownloadManager>();
     final downloadGroups = dm.groupedTasks;
     final syncSvc = context.watch<PlatformSyncService>();
@@ -521,6 +599,7 @@ class _LibraryPageState extends State<LibraryPage> {
     final subscriptions =
         seriesSvc?.subscriptions ?? const <SeriesAutoDownloadRule>[];
     final cs = Theme.of(context).colorScheme;
+    final hasTabScope = TabSwipeScope.maybeOf(context) != null;
 
     return Scaffold(
       appBar: AppBar(
@@ -552,57 +631,69 @@ class _LibraryPageState extends State<LibraryPage> {
         maxWidth: 1080,
         child: Column(
           children: [
-            // 5 分类等宽单行完整展示 + 丝滑滑动胶囊指示条
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-              child: Container(
-                height: 38,
-                padding: const EdgeInsets.all(3),
-                decoration: BoxDecoration(
-                  color: cs.surfaceContainerHigh,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: LayoutBuilder(
-                  builder: (_, box) {
-                    const count = 5;
-                    final segW = box.maxWidth / count;
-                    return Stack(
-                      children: [
-                        AnimatedPositioned(
-                          duration: const Duration(milliseconds: 220),
-                          curve: Curves.easeOutCubic,
-                          left: _activeSection.index * segW,
-                          top: 0,
-                          bottom: 0,
-                          width: segW,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: cs.primary,
-                              borderRadius: BorderRadius.circular(9),
-                            ),
-                          ),
-                        ),
-                        Row(
-                          children: [
-                            for (final sec in LibrarySection.values)
-                              Expanded(
-                                child: _SectionSegmentItem(
-                                  label: sec.label,
-                                  count: _sectionCount(
-                                    sec,
-                                    followingCount: subscriptions.length,
-                                    watchlistCount: syncSvc.items.length,
-                                    downloadsCount: downloadGroups.length,
+            // 5 分类等宽单行完整展示 + 1:1 跟手滑动胶囊指示条
+            RepaintBoundary(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                child: Container(
+                  height: 38,
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: LayoutBuilder(
+                    builder: (_, box) {
+                      const count = 5;
+                      final segW = box.maxWidth / count;
+                      return Stack(
+                        children: [
+                          AnimatedBuilder(
+                            animation: _pageController,
+                            builder: (_, _) {
+                              final page = (_pageController.hasClients &&
+                                      _pageController
+                                          .position.hasContentDimensions)
+                                  ? (_pageController.page ??
+                                          _activeSection.index.toDouble())
+                                      .clamp(0.0, (count - 1).toDouble())
+                                  : _activeSection.index.toDouble();
+                              return Positioned(
+                                left: page * segW,
+                                top: 0,
+                                bottom: 0,
+                                width: segW,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: cs.primary,
+                                    borderRadius: BorderRadius.circular(9),
                                   ),
-                                  selected: sec == _activeSection,
-                                  onTap: () => _selectSection(sec),
                                 ),
-                              ),
-                          ],
-                        ),
-                      ],
-                    );
-                  },
+                              );
+                            },
+                          ),
+                          Row(
+                            children: [
+                              for (final sec in LibrarySection.values)
+                                Expanded(
+                                  child: _SectionSegmentItem(
+                                    label: sec.label,
+                                    count: _sectionCount(
+                                      sec,
+                                      followingCount: subscriptions.length,
+                                      watchlistCount: syncSvc.items.length,
+                                      downloadsCount: downloadGroups.length,
+                                    ),
+                                    selected: sec == _activeSection,
+                                    onTap: () => _selectSection(sec),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
@@ -651,6 +742,11 @@ class _LibraryPageState extends State<LibraryPage> {
           Expanded(
             child: PageView(
               controller: _pageController,
+              physics: hasTabScope
+                  ? const NeverScrollableScrollPhysics(
+                      parent: ClampingScrollPhysics(),
+                    )
+                  : const ClampingScrollPhysics(),
               onPageChanged: (idx) {
                 final next = LibrarySection.values[idx];
                 if (next != _activeSection) {
@@ -658,18 +754,22 @@ class _LibraryPageState extends State<LibraryPage> {
                 }
               },
               children: [
-                _buildSavedView(),
-                _buildFollowingView(
-                  seriesSvc: seriesSvc,
-                  subscriptions: subscriptions,
-                  downloadGroups: downloadGroups,
+                KeepAlivePage(child: _buildSavedView()),
+                KeepAlivePage(
+                  child: _buildFollowingView(
+                    seriesSvc: seriesSvc,
+                    subscriptions: subscriptions,
+                    downloadGroups: downloadGroups,
+                  ),
                 ),
-                _buildWatchlistView(syncSvc),
-                _buildHistoryView(),
-                _buildDownloadsView(
-                  downloadGroups,
-                  dm: dm,
-                  seriesSvc: seriesSvc,
+                KeepAlivePage(child: _buildWatchlistView(syncSvc)),
+                KeepAlivePage(child: _buildHistoryView()),
+                KeepAlivePage(
+                  child: _buildDownloadsView(
+                    downloadGroups,
+                    dm: dm,
+                    seriesSvc: seriesSvc,
+                  ),
                 ),
               ],
             ),
@@ -828,7 +928,7 @@ class _LibraryPageState extends State<LibraryPage> {
             onTap: () {
               Navigator.of(context)
                   .push(
-                MaterialPageRoute<void>(
+                SmoothPageRoute<void>(
                   builder: (_) => VideoDetailPage.fromVideo(video: v),
                 ),
               )
@@ -1079,28 +1179,31 @@ class _LibraryPageState extends State<LibraryPage> {
         if (accounts.isNotEmpty)
           SizedBox(
             height: 36,
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-              scrollDirection: Axis.horizontal,
-              itemCount: accounts.length + 1,
-              separatorBuilder: (_, _) => const SizedBox(width: 6),
-              itemBuilder: (_, idx) {
-                if (idx == accounts.length) {
-                  return ActionChip(
+            child: HorizontalEdgeHandoff(
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+                scrollDirection: Axis.horizontal,
+                physics: const ClampingScrollPhysics(),
+                itemCount: accounts.length + 1,
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
+                itemBuilder: (_, idx) {
+                  if (idx == accounts.length) {
+                    return ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      avatar: const Icon(Icons.add_rounded, size: 15),
+                      label: const Text('绑定平台'),
+                      onPressed: () =>
+                          _openBindPlatformDialog(MediaPlatform.miniprogram),
+                    );
+                  }
+                  final acc = accounts[idx];
+                  return InputChip(
                     visualDensity: VisualDensity.compact,
-                    avatar: const Icon(Icons.add_rounded, size: 15),
-                    label: const Text('绑定平台'),
-                    onPressed: () =>
-                        _openBindPlatformDialog(MediaPlatform.miniprogram),
+                    label: Text(acc.title),
+                    onPressed: () => _openBindPlatformDialog(acc.platform, acc),
                   );
-                }
-                final acc = accounts[idx];
-                return InputChip(
-                  visualDensity: VisualDensity.compact,
-                  label: Text(acc.title),
-                  onPressed: () => _openBindPlatformDialog(acc.platform, acc),
-                );
-              },
+                },
+              ),
             ),
           ),
         if (syncSvc.isSyncing)
@@ -1200,7 +1303,7 @@ class _LibraryPageState extends State<LibraryPage> {
                                       final eps = v.sources.first.episodes;
                                       if (eps.isEmpty) return;
                                       Navigator.of(context).push(
-                                        MaterialPageRoute<void>(
+                                        SmoothPageRoute<void>(
                                           builder: (_) => PlayerPage(
                                             title: v.title,
                                             mediaUrl: eps.first.url,
@@ -1238,7 +1341,7 @@ class _LibraryPageState extends State<LibraryPage> {
                               if (!mounted) return;
                               Navigator.of(context)
                                   .push(
-                                MaterialPageRoute<void>(
+                                SmoothPageRoute<void>(
                                   builder: (_) => video != null
                                       ? VideoDetailPage.fromVideo(video: video)
                                       : VideoDetailPage.fromChart(
@@ -1325,7 +1428,7 @@ class _LibraryPageState extends State<LibraryPage> {
                 );
                 Navigator.of(context)
                     .push(
-                  MaterialPageRoute<void>(
+                  SmoothPageRoute<void>(
                     builder: (_) => PlayerPage(
                       title: sortedVideo.title,
                       mediaUrl: selection?.episodeUrl ?? h.playUrl,
@@ -1339,7 +1442,7 @@ class _LibraryPageState extends State<LibraryPage> {
                     .then((_) => _reloadAll());
               } else if (h.playUrl.isNotEmpty) {
                 Navigator.of(context).push(
-                  MaterialPageRoute<void>(
+                  SmoothPageRoute<void>(
                     builder: (_) => PlayerPage(
                       title: h.videoTitle,
                       mediaUrl: h.playUrl,
@@ -1486,7 +1589,7 @@ class _LibraryPageState extends State<LibraryPage> {
           );
 
     await Navigator.of(context).push(
-      MaterialPageRoute<void>(
+      SmoothPageRoute<void>(
         builder: (_) => PlayerPage(
           title: group.videoTitle,
           mediaUrl: target.localPath,
