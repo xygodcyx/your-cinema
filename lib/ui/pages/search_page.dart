@@ -12,6 +12,8 @@ import '../../services/search_engine.dart';
 import '../widgets/loading_progress_bar.dart';
 import '../widgets/skeleton.dart';
 import '../widgets/video_meta_card.dart';
+import 'home_shell.dart';
+import 'library_page.dart';
 import 'video_detail_page.dart';
 
 class SearchPage extends StatefulWidget {
@@ -291,7 +293,13 @@ class _SearchPageState extends State<SearchPage> {
       });
     }
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已加入片库 ${saved.title}')),
+      SnackBar(
+        content: Text('已加入片库 ${saved.title}'),
+        action: SnackBarAction(
+          label: '去查看',
+          onPressed: () => HomeShell.jumpToLibrary(LibrarySection.saved),
+        ),
+      ),
     );
   }
 

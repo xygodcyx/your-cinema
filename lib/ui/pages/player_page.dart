@@ -25,6 +25,8 @@ import '../widgets/danmaku_settings_panel.dart';
 import '../widgets/episode_picker_section.dart';
 import '../widgets/loading_progress_bar.dart';
 import '../widgets/player_gesture_math.dart';
+import 'home_shell.dart';
+import 'library_page.dart';
 
 enum _PlayerHudMode { none, brightness, volume, seek, toast }
 
@@ -985,7 +987,16 @@ class _PlayerPageState extends State<PlayerPage> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          res.alreadyExists ? '已在下载列表' : '已加入下载 $_currentEpisodeTitle',
+          DownloadManager.formatEnqueuedMessage(
+            videoTitle: widget.title,
+            episodeTitle: _currentEpisodeTitle,
+            addedCount: res.alreadyExists ? 0 : 1,
+            alreadyExists: res.alreadyExists,
+          ),
+        ),
+        action: SnackBarAction(
+          label: '去查看',
+          onPressed: () => HomeShell.jumpToLibrary(LibrarySection.downloads),
         ),
       ),
     );

@@ -19,6 +19,8 @@ import '../widgets/episode_picker_section.dart';
 import '../widgets/loading_progress_bar.dart';
 import '../widgets/poster_image.dart';
 import '../widgets/skeleton.dart';
+import 'home_shell.dart';
+import 'library_page.dart';
 import 'player_page.dart';
 
 class VideoDetailPage extends StatefulWidget {
@@ -404,7 +406,13 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       _isInLibrary = true;
     });
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已加入片库 ${saved.title}')),
+      SnackBar(
+        content: Text('已加入片库 ${saved.title}'),
+        action: SnackBarAction(
+          label: '去查看',
+          onPressed: () => HomeShell.jumpToLibrary(LibrarySection.saved),
+        ),
+      ),
     );
   }
 
@@ -540,9 +548,16 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          added == 0
-              ? '所选集数已在下载列表'
-              : (added == 1 ? '已加入下载 ${eps.first.title}' : '已加入下载 $added 集'),
+          DownloadManager.formatEnqueuedMessage(
+            videoTitle: _title,
+            episodeTitle: eps.first.title,
+            addedCount: added,
+            alreadyExists: added == 0,
+          ),
+        ),
+        action: SnackBarAction(
+          label: '去查看',
+          onPressed: () => HomeShell.jumpToLibrary(LibrarySection.downloads),
         ),
       ),
     );
@@ -620,7 +635,11 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('已开启自动下载最新集（${activeLine.sourceName}）'),
+        content: Text('已加入追片 $_title'),
+        action: SnackBarAction(
+          label: '去查看',
+          onPressed: () => HomeShell.jumpToLibrary(LibrarySection.following),
+        ),
       ),
     );
     return true;

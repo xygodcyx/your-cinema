@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -7,6 +9,7 @@ import '../../data/models/media_models.dart';
 import '../../data/models/platform_models.dart';
 import '../../data/models/video_models.dart';
 import '../../services/download_manager.dart';
+import '../../services/local_search_index.dart';
 import '../../services/platforms/platform_sync_service.dart';
 import '../../services/series_auto_download_service.dart';
 import '../../services/stream_speed_tester.dart';
@@ -18,41 +21,107 @@ import '../widgets/video_meta_card.dart';
 import 'player_page.dart';
 import 'video_detail_page.dart';
 
+enum LibrarySection {
+  saved('已存', '搜索已存影片', Icons.bookmark_outline_rounded, Icons.bookmark_rounded),
+  following('追片', '搜索追片剧集', Icons.autorenew_rounded, Icons.autorenew_rounded),
+  watchlist(
+    '想看',
+    '搜索想看列表',
+    Icons.favorite_outline_rounded,
+    Icons.favorite_rounded,
+  ),
+  history('历史', '搜索观看历史', Icons.history_rounded, Icons.history_rounded),
+  downloads(
+    '下载',
+    '搜索下载任务',
+    Icons.download_outlined,
+    Icons.download_rounded,
+  );
+
+  const LibrarySection(this.label, this.searchHint, this.icon, this.activeIcon);
+
+  final String label;
+  final String searchHint;
+  final IconData icon;
+  final IconData activeIcon;
+}
+
+/// 片库各分类统一筛选器（支持中文子串、去标点归一、拼音与首字母匹配）
+class LibraryFilter {
+  static final RegExp _asciiQueryRegex = RegExp(r'^[a-z0-9]+$');
+
+  static bool matches(String rawQuery, Iterable<String> fields) {
+    final q = rawQuery.trim();
+    if (q.isEmpty) return true;
+    final lowerQ = q.toLowerCase();
+    final normQ = TextNormalizer.normalize(q);
+    final checkPinyin = normQ.length >= 2 && _asciiQueryRegex.hasMatch(normQ);
+
+    for (final raw in fields) {
+      if (raw.isEmpty) continue;
+      if (raw.toLowerCase().contains(lowerQ)) return true;
+      if (normQ.isNotEmpty) {
+        final normField = TextNormalizer.normalize(raw);
+        if (normField.contains(normQ)) return true;
+      }
+      if (checkPinyin) {
+        final py = LocalSearchIndex.computePinyinFields(raw);
+        if (py.fullPinyin.contains(normQ) || py.initials.contains(normQ)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+}
+
 class LibraryPage extends StatefulWidget {
   const LibraryPage({
     super.key,
     this.isActive = true,
     this.onJumpSearch,
+    this.initialSection = LibrarySection.saved,
+    this.requestedSection,
+    this.selectionSeq = 0,
   });
 
   final bool isActive;
   final VoidCallback? onJumpSearch;
+  final LibrarySection initialSection;
+  final LibrarySection? requestedSection;
+  final int selectionSeq;
 
   @override
   State<LibraryPage> createState() => _LibraryPageState();
 }
 
-class _LibraryPageState extends State<LibraryPage>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabController;
+class _LibraryPageState extends State<LibraryPage> {
+  late final PageController _pageController;
+  late LibrarySection _activeSection;
+  final TextEditingController _filterCtrl = TextEditingController();
 
   List<VideoItem> _localVideos = const [];
   List<WatchHistoryEntry> _history = const [];
   final Set<String> _expandedDownloadGroups = {};
-  String _localFilter = '';
+  String _filterQuery = '';
   bool _loading = true;
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _activeSection = widget.initialSection;
+    _pageController = PageController(initialPage: _activeSection.index);
     _reloadAll();
   }
 
   @override
   void didUpdateWidget(covariant LibraryPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.isActive && !oldWidget.isActive) {
+    if (widget.selectionSeq != oldWidget.selectionSeq &&
+        widget.requestedSection != null) {
+      _selectSection(widget.requestedSection!);
+      _reloadAll();
+    } else if (widget.isActive && !oldWidget.isActive) {
       _reloadAll();
       context.read<PlatformSyncService>().reload();
     }
@@ -61,8 +130,8 @@ class _LibraryPageState extends State<LibraryPage>
   Future<void> _reloadAll() async {
     final db = AppDatabase.instance;
     final results = await Future.wait([
-      db.getLibraryVideos(query: _localFilter, limit: 120),
-      db.getWatchHistory(limit: 60),
+      db.getLibraryVideos(limit: 200),
+      db.getWatchHistory(limit: 120),
     ]);
     if (!mounted) return;
     setState(() {
@@ -70,6 +139,16 @@ class _LibraryPageState extends State<LibraryPage>
       _history = results[1] as List<WatchHistoryEntry>;
       _loading = false;
     });
+  }
+
+  void _selectSection(LibrarySection section) {
+    if (_activeSection == section) return;
+    setState(() => _activeSection = section);
+    _pageController.animateToPage(
+      section.index,
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   Future<void> _openBindPlatformDialog(
@@ -193,16 +272,102 @@ class _LibraryPageState extends State<LibraryPage>
     await _reloadAll();
   }
 
+  Future<void> _confirmClearHistory() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('清空观看历史'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('清空'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await AppDatabase.instance.clearWatchHistory();
+    await _reloadAll();
+  }
+
+  Future<void> _checkFollowingUpdates(SeriesAutoDownloadService svc) async {
+    final found = await svc.checkAllNow(reason: 'manual');
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          found > 0 ? '发现 $found 集更新，已开始自动下载' : '暂无新集更新',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openSubscriptionDetail(SeriesAutoDownloadRule sub) async {
+    VideoItem? video;
+    try {
+      if (sub.videoId != null) {
+        video = await AppDatabase.instance.getVideoById(sub.videoId!);
+      }
+      video ??= await AppDatabase.instance.findVideoByTitleOrDouban(
+        title: sub.videoTitle,
+      );
+    } catch (_) {}
+    if (!mounted) return;
+
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => video != null
+            ? VideoDetailPage.fromVideo(video: video)
+            : VideoDetailPage.fromChart(
+                entry: ChartEntry(
+                  chartKey: '',
+                  rank: 0,
+                  doubanId: '',
+                  title: sub.videoTitle,
+                  coverUrl: sub.coverUrl,
+                  updatedAt: sub.lastUpdatedAt,
+                ),
+              ),
+      ),
+    );
+    if (mounted) await _reloadAll();
+  }
+
   @override
   void dispose() {
-    _tabController.dispose();
+    _pageController.dispose();
+    _filterCtrl.dispose();
     super.dispose();
+  }
+
+  int _sectionCount(
+    LibrarySection section, {
+    required int followingCount,
+    required int watchlistCount,
+    required int downloadsCount,
+  }) {
+    return switch (section) {
+      LibrarySection.saved => _localVideos.length,
+      LibrarySection.following => followingCount,
+      LibrarySection.watchlist => watchlistCount,
+      LibrarySection.history => _history.length,
+      LibrarySection.downloads => downloadsCount,
+    };
   }
 
   @override
   Widget build(BuildContext context) {
-    final downloadGroups = context.watch<DownloadManager>().groupedTasks;
+    final dm = context.watch<DownloadManager>();
+    final downloadGroups = dm.groupedTasks;
     final syncSvc = context.watch<PlatformSyncService>();
+    final seriesSvc = context.watch<SeriesAutoDownloadService?>();
+    final subscriptions =
+        seriesSvc?.subscriptions ?? const <SeriesAutoDownloadRule>[];
+    final cs = Theme.of(context).colorScheme;
 
     return Scaffold(
       appBar: AppBar(
@@ -211,7 +376,7 @@ class _LibraryPageState extends State<LibraryPage>
         actions: [
           if (widget.onJumpSearch != null)
             IconButton(
-              tooltip: '搜索',
+              tooltip: '全站搜索',
               onPressed: widget.onJumpSearch,
               icon: const Icon(Icons.search_rounded, size: 22),
             ),
@@ -220,173 +385,519 @@ class _LibraryPageState extends State<LibraryPage>
             onPressed: () {
               _reloadAll();
               syncSvc.reload();
+              if (_activeSection == LibrarySection.following &&
+                  seriesSvc != null &&
+                  subscriptions.isNotEmpty) {
+                unawaited(_checkFollowingUpdates(seriesSvc));
+              }
             },
             icon: const Icon(Icons.refresh_rounded, size: 22),
           ),
         ],
-        bottom: TabBar(
-          controller: _tabController,
-          tabs: [
-            Tab(text: '片库 (${_localVideos.length})'),
-            Tab(text: '想看 (${syncSvc.items.length})'),
-            Tab(text: '历史 (${_history.length})'),
-            Tab(text: '下载 (${downloadGroups.length})'),
-          ],
-        ),
       ),
-      body: TabBarView(
-        controller: _tabController,
+      body: Column(
         children: [
-          _buildLocalTab(),
-          _buildWatchlistSyncTab(syncSvc),
-          _buildHistoryTab(),
-          _buildDownloadsTab(downloadGroups),
+          // 清晰的单行胶囊分类栏（替代拥挤下划线 Tab，同时支持左右滑切）
+          SizedBox(
+            height: 44,
+            child: ListView.separated(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              scrollDirection: Axis.horizontal,
+              itemCount: LibrarySection.values.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (_, idx) {
+                final sec = LibrarySection.values[idx];
+                final selected = sec == _activeSection;
+                final count = _sectionCount(
+                  sec,
+                  followingCount: subscriptions.length,
+                  watchlistCount: syncSvc.items.length,
+                  downloadsCount: downloadGroups.length,
+                );
+                return _SectionPill(
+                  icon: selected ? sec.activeIcon : sec.icon,
+                  label: sec.label,
+                  count: count,
+                  selected: selected,
+                  onTap: () => _selectSection(sec),
+                );
+              },
+            ),
+          ),
+          // 全分类统一即时筛选栏 + 右侧当前分类上下文操作
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: SizedBox(
+                    height: 38,
+                    child: TextField(
+                      controller: _filterCtrl,
+                      onChanged: (v) => setState(() => _filterQuery = v),
+                      decoration: InputDecoration(
+                        hintText: _activeSection.searchHint,
+                        prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                        suffixIcon: _filterQuery.isNotEmpty
+                            ? IconButton(
+                                visualDensity: VisualDensity.compact,
+                                onPressed: () {
+                                  _filterCtrl.clear();
+                                  setState(() => _filterQuery = '');
+                                },
+                                icon: const Icon(Icons.close_rounded, size: 16),
+                              )
+                            : null,
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                ..._buildSectionAction(
+                  cs: cs,
+                  syncSvc: syncSvc,
+                  seriesSvc: seriesSvc,
+                  subscriptions: subscriptions,
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: PageView(
+              controller: _pageController,
+              onPageChanged: (idx) {
+                final next = LibrarySection.values[idx];
+                if (next != _activeSection) {
+                  setState(() => _activeSection = next);
+                }
+              },
+              children: [
+                _buildSavedView(),
+                _buildFollowingView(
+                  seriesSvc: seriesSvc,
+                  subscriptions: subscriptions,
+                  downloadGroups: downloadGroups,
+                ),
+                _buildWatchlistView(syncSvc),
+                _buildHistoryView(),
+                _buildDownloadsView(
+                  downloadGroups,
+                  dm: dm,
+                  seriesSvc: seriesSvc,
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildLocalTab() {
+  List<Widget> _buildSectionAction({
+    required ColorScheme cs,
+    required PlatformSyncService syncSvc,
+    required SeriesAutoDownloadService? seriesSvc,
+    required List<SeriesAutoDownloadRule> subscriptions,
+  }) {
+    switch (_activeSection) {
+      case LibrarySection.following:
+        if (seriesSvc == null || subscriptions.isEmpty) return const [];
+        return [
+          const SizedBox(width: 6),
+          TextButton.icon(
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            onPressed: seriesSvc.isChecking
+                ? null
+                : () => _checkFollowingUpdates(seriesSvc),
+            icon: seriesSvc.isChecking
+                ? const SizedBox(
+                    width: 13,
+                    height: 13,
+                    child: CircularProgressIndicator(strokeWidth: 1.8),
+                  )
+                : const Icon(Icons.refresh_rounded, size: 16),
+            label: Text(seriesSvc.isChecking ? '检测中' : '查更新'),
+          ),
+        ];
+      case LibrarySection.watchlist:
+        if (syncSvc.accounts.isEmpty) return const [];
+        return [
+          const SizedBox(width: 6),
+          if (syncSvc.isSyncing)
+            TextButton(
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              onPressed: syncSvc.cancelSync,
+              child: const Text('停止'),
+            )
+          else
+            TextButton.icon(
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              onPressed: () async {
+                await syncSvc.syncAll();
+                await _reloadAll();
+              },
+              icon: const Icon(Icons.sync_rounded, size: 16),
+              label: const Text('同步'),
+            ),
+        ];
+      case LibrarySection.history:
+        if (_history.isEmpty) return const [];
+        return [
+          const SizedBox(width: 4),
+          TextButton(
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              foregroundColor: cs.onSurfaceVariant,
+            ),
+            onPressed: _confirmClearHistory,
+            child: const Text('清空'),
+          ),
+        ];
+      case LibrarySection.saved:
+      case LibrarySection.downloads:
+        return const [];
+    }
+  }
+
+  Widget _buildSavedView() {
     final cs = Theme.of(context).colorScheme;
+    if (_loading) {
+      return const SkeletonVideoCardList(count: 5);
+    }
+
+    final filtered = _localVideos
+        .where(
+          (v) => LibraryFilter.matches(_filterQuery, [
+            v.title,
+            v.subtitle,
+            v.director,
+            v.actors,
+            v.tags,
+            v.typeName,
+            ...v.uniqueSourceNames,
+          ]),
+        )
+        .toList();
+
+    if (filtered.isEmpty) {
+      return Center(
+        child: Text(
+          _filterQuery.trim().isNotEmpty ? '未找到匹配影片' : '暂无已存影片',
+          style: TextStyle(color: cs.onSurfaceVariant),
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: _reloadAll,
+      child: ListView.separated(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
+        itemCount: filtered.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 8),
+        itemBuilder: (_, idx) {
+          final v = filtered[idx];
+          final badges = <String>[
+            for (final line in v.sources.take(3))
+              line.hasSpeedResult
+                  ? '${line.sourceName} ${line.speedBadgeText}'
+                  : line.sourceName,
+          ];
+          return VideoMetaCard(
+            title: v.title,
+            coverUrl: v.coverUrl,
+            score: v.score,
+            dateText: v.displayDate,
+            region: v.area,
+            genres: v.typeName,
+            director: v.director,
+            actors: v.actors,
+            remarks: v.remarks,
+            sourceBadges: badges,
+            trailing: IconButton(
+              visualDensity: VisualDensity.compact,
+              onPressed: () async {
+                if (v.id == null) return;
+                await AppDatabase.instance.deleteVideo(v.id!);
+                await _reloadAll();
+              },
+              icon: const Icon(Icons.delete_outline_rounded, size: 18),
+            ),
+            onTap: () {
+              Navigator.of(context)
+                  .push(
+                MaterialPageRoute<void>(
+                  builder: (_) => VideoDetailPage.fromVideo(video: v),
+                ),
+              )
+                  .then((_) => _reloadAll());
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildFollowingView({
+    required SeriesAutoDownloadService? seriesSvc,
+    required List<SeriesAutoDownloadRule> subscriptions,
+    required List<DownloadVideoGroup> downloadGroups,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+
+    final filtered = subscriptions
+        .where(
+          (s) => LibraryFilter.matches(_filterQuery, [
+            s.videoTitle,
+            s.sourceName,
+            s.remarks,
+            s.lastEpisodeTitle,
+          ]),
+        )
+        .toList();
+
+    final groupByKey = {
+      for (final g in downloadGroups) g.groupKey: g,
+    };
+
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-          child: TextField(
-            onChanged: (v) {
-              _localFilter = v;
-              _reloadAll();
-            },
-            decoration: const InputDecoration(
-              hintText: '筛选片库',
-              prefixIcon: Icon(Icons.search_rounded, size: 18),
-              isDense: true,
-            ),
+        if (seriesSvc != null && seriesSvc.isChecking)
+          LoadingProgressBar(
+            label: '检查剧集更新',
+            progress: seriesSvc.checkProgress,
+            detail: seriesSvc.checkTotal > 0
+                ? '${seriesSvc.checkDone}/${seriesSvc.checkTotal}'
+                : null,
           ),
-        ),
         Expanded(
-          child: _loading
-              ? const SkeletonVideoCardList(count: 5)
-              : _localVideos.isEmpty
-                  ? Center(
-                      child: Text(
-                        '暂无片库影片',
-                        style: TextStyle(color: cs.onSurfaceVariant),
-                      ),
-                    )
-                  : RefreshIndicator(
-                      onRefresh: _reloadAll,
-                      child: ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
-                        itemCount: _localVideos.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 8),
-                        itemBuilder: (_, idx) {
-                          final v = _localVideos[idx];
-                          final badges = <String>[
-                            for (final line in v.sources.take(3))
-                              line.hasSpeedResult
-                                  ? '${line.sourceName} ${line.speedBadgeText}'
-                                  : line.sourceName,
-                          ];
-                          return VideoMetaCard(
-                            title: v.title,
-                            coverUrl: v.coverUrl,
-                            score: v.score,
-                            dateText: v.displayDate,
-                            region: v.area,
-                            genres: v.typeName,
-                            director: v.director,
-                            actors: v.actors,
-                            remarks: v.remarks,
-                            sourceBadges: badges,
-                            trailing: IconButton(
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () async {
-                                if (v.id == null) return;
-                                await AppDatabase.instance.deleteVideo(v.id!);
-                                await _reloadAll();
-                              },
-                              icon: const Icon(
-                                Icons.delete_outline_rounded,
-                                size: 18,
-                              ),
-                            ),
-                            onTap: () {
-                              Navigator.of(context)
-                                  .push(
-                                MaterialPageRoute<void>(
-                                  builder: (_) =>
-                                      VideoDetailPage.fromVideo(video: v),
+          child: filtered.isEmpty
+              ? Center(
+                  child: Text(
+                    _filterQuery.trim().isNotEmpty ? '未找到匹配追片' : '暂无追片',
+                    style: TextStyle(color: cs.onSurfaceVariant),
+                  ),
+                )
+              : RefreshIndicator(
+                  onRefresh: () async {
+                    if (seriesSvc != null) {
+                      await _checkFollowingUpdates(seriesSvc);
+                    }
+                  },
+                  child: ListView.separated(
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
+                    itemCount: filtered.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (_, idx) {
+                      final sub = filtered[idx];
+                      final isActive = sub.enabled && !sub.completed;
+                      final dlGroup = groupByKey[sub.groupKey];
+                      final firstDone = dlGroup?.tasks
+                          .where((t) => t.status == DownloadStatus.completed)
+                          .firstOrNull;
+
+                      final statusLabel = sub.completed
+                          ? '已完结'
+                          : (sub.enabled ? '自动追更' : '已暂停');
+                      final metaParts = <String>[
+                        if (sub.lastEpisodeTitle.isNotEmpty)
+                          '最新 ${sub.lastEpisodeTitle}'
+                        else if (sub.remarks.isNotEmpty)
+                          sub.remarks,
+                        if (sub.sourceName.isNotEmpty) sub.sourceName,
+                        if (dlGroup != null && dlGroup.completedCount > 0)
+                          '已下 ${dlGroup.completedCount} 集',
+                      ];
+
+                      return Card(
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: () => _openSubscriptionDetail(sub),
+                          child: Padding(
+                            padding: const EdgeInsets.all(10),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                PosterImage(
+                                  url: sub.coverUrl,
+                                  width: 58,
+                                  height: 82,
+                                  borderRadius: 6,
                                 ),
-                              )
-                                  .then((_) => _reloadAll());
-                            },
-                          );
-                        },
-                      ),
-                    ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              sub.videoTitle,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: tt.titleSmall?.copyWith(
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 2,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: isActive
+                                                  ? cs.primaryContainer
+                                                  : cs.surfaceContainerHigh,
+                                              borderRadius:
+                                                  BorderRadius.circular(5),
+                                            ),
+                                            child: Text(
+                                              statusLabel,
+                                              style: tt.labelSmall?.copyWith(
+                                                color: isActive
+                                                    ? cs.onPrimaryContainer
+                                                    : cs.onSurfaceVariant,
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      if (metaParts.isNotEmpty) ...[
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          metaParts.join('  '),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: tt.bodySmall?.copyWith(
+                                            color: cs.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
+                                      const SizedBox(height: 6),
+                                      Row(
+                                        children: [
+                                          if (dlGroup != null &&
+                                              firstDone != null) ...[
+                                            FilledButton.tonal(
+                                              style: FilledButton.styleFrom(
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                              ),
+                                              onPressed: () =>
+                                                  _playOfflineGroup(
+                                                dlGroup,
+                                                firstDone,
+                                              ),
+                                              child: const Text('离线播放'),
+                                            ),
+                                            const SizedBox(width: 6),
+                                          ],
+                                          const Spacer(),
+                                          if (seriesSvc != null) ...[
+                                            Switch(
+                                              value: isActive,
+                                              onChanged: (v) => seriesSvc
+                                                  .setEnabled(sub.groupKey, v),
+                                            ),
+                                            IconButton(
+                                              tooltip: '移除追片',
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              onPressed: () => seriesSvc
+                                                  .unsubscribe(sub.groupKey),
+                                              icon: const Icon(
+                                                Icons.close_rounded,
+                                                size: 18,
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
         ),
       ],
     );
   }
 
-  Widget _buildWatchlistSyncTab(PlatformSyncService syncSvc) {
+  Widget _buildWatchlistView(PlatformSyncService syncSvc) {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
     final accounts = syncSvc.accounts;
-    final items = syncSvc.items;
+    final filtered = syncSvc.items
+        .where(
+          (item) => LibraryFilter.matches(_filterQuery, [
+            item.title,
+            item.originalTitle,
+            item.director,
+            item.actors,
+            item.genres,
+            item.platform.label,
+          ]),
+        )
+        .toList();
 
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 8, 4),
-          child: Row(
-            children: [
-              Expanded(
-                child: SizedBox(
-                  height: 34,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: accounts.length + 1,
-                    separatorBuilder: (_, _) => const SizedBox(width: 6),
-                    itemBuilder: (_, idx) {
-                      if (idx == accounts.length) {
-                        return ActionChip(
-                          visualDensity: VisualDensity.compact,
-                          avatar: const Icon(Icons.add_rounded, size: 16),
-                          label: const Text('绑定平台'),
-                          onPressed: () =>
-                              _openBindPlatformDialog(MediaPlatform.douban),
-                        );
-                      }
-                      final acc = accounts[idx];
-                      return InputChip(
-                        visualDensity: VisualDensity.compact,
-                        label: Text(acc.title),
-                        onPressed: () =>
-                            _openBindPlatformDialog(acc.platform, acc),
-                      );
-                    },
-                  ),
-                ),
-              ),
-              if (accounts.isNotEmpty)
-                syncSvc.isSyncing
-                    ? TextButton(
-                        onPressed: syncSvc.cancelSync,
-                        child: const Text('停止'),
-                      )
-                    : TextButton.icon(
-                        onPressed: () async {
-                          await syncSvc.syncAll();
-                          await _reloadAll();
-                        },
-                        icon: const Icon(Icons.sync_rounded, size: 16),
-                        label: const Text('同步'),
-                      ),
-            ],
+        if (accounts.isNotEmpty)
+          SizedBox(
+            height: 36,
+            child: ListView.separated(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+              scrollDirection: Axis.horizontal,
+              itemCount: accounts.length + 1,
+              separatorBuilder: (_, _) => const SizedBox(width: 6),
+              itemBuilder: (_, idx) {
+                if (idx == accounts.length) {
+                  return ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    avatar: const Icon(Icons.add_rounded, size: 15),
+                    label: const Text('绑定平台'),
+                    onPressed: () =>
+                        _openBindPlatformDialog(MediaPlatform.douban),
+                  );
+                }
+                final acc = accounts[idx];
+                return InputChip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(acc.title),
+                  onPressed: () => _openBindPlatformDialog(acc.platform, acc),
+                );
+              },
+            ),
           ),
-        ),
         if (syncSvc.isSyncing)
           LoadingProgressBar(
             label: syncSvc.statusText.isNotEmpty ? syncSvc.statusText : '同步想看',
@@ -427,10 +938,12 @@ class _LibraryPageState extends State<LibraryPage>
                     ),
                   ),
                 )
-              : items.isEmpty
+              : filtered.isEmpty
                   ? Center(
                       child: Text(
-                        syncSvc.isSyncing ? '正在同步想看列表' : '暂无同步条目',
+                        _filterQuery.trim().isNotEmpty
+                            ? '未找到匹配想看'
+                            : (syncSvc.isSyncing ? '正在同步想看列表' : '暂无同步条目'),
                         style: TextStyle(color: cs.onSurfaceVariant),
                       ),
                     )
@@ -440,11 +953,13 @@ class _LibraryPageState extends State<LibraryPage>
                         await _reloadAll();
                       },
                       child: ListView.separated(
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
                         padding: const EdgeInsets.fromLTRB(12, 4, 12, 20),
-                        itemCount: items.length,
+                        itemCount: filtered.length,
                         separatorBuilder: (_, _) => const SizedBox(height: 8),
                         itemBuilder: (_, idx) {
-                          final item = items[idx];
+                          final item = filtered[idx];
                           final badges = <String>[
                             item.platform.label,
                             item.syncStatus.label,
@@ -553,139 +1068,129 @@ class _LibraryPageState extends State<LibraryPage>
     );
   }
 
-  Widget _buildHistoryTab() {
+  Widget _buildHistoryView() {
     final cs = Theme.of(context).colorScheme;
-    if (_history.isEmpty) {
+    final filtered = _history
+        .where(
+          (h) => LibraryFilter.matches(_filterQuery, [
+            h.videoTitle,
+            h.episodeTitle,
+            h.sourceName,
+          ]),
+        )
+        .toList();
+
+    if (filtered.isEmpty) {
       return Center(
-        child: Text('暂无观看记录', style: TextStyle(color: cs.onSurfaceVariant)),
+        child: Text(
+          _filterQuery.trim().isNotEmpty ? '未找到匹配历史' : '暂无观看记录',
+          style: TextStyle(color: cs.onSurfaceVariant),
+        ),
       );
     }
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 8, 2),
-          child: Row(
-            children: [
-              const Spacer(),
-              TextButton(
-                onPressed: () async {
-                  await AppDatabase.instance.clearWatchHistory();
-                  await _reloadAll();
-                },
-                child: const Text('清空'),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: ListView.separated(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 20),
-            itemCount: _history.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 8),
-            itemBuilder: (_, idx) {
-              final h = _history[idx];
-              return Card(
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: () async {
-                    final video =
-                        await AppDatabase.instance.getVideoById(h.videoId);
-                    if (!mounted) return;
-                    if (video != null && video.sources.isNotEmpty) {
-                      final sortedSources =
-                          StreamSpeedTester.sortLinesBySpeed(video.sources);
-                      final sortedVideo =
-                          video.copyWith(sources: sortedSources);
-                      final selection = StreamSpeedTester.pickBestResumeLine(
-                        sources: sortedSources,
-                        history: h,
-                      );
-                      Navigator.of(context)
-                          .push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => PlayerPage(
-                            title: sortedVideo.title,
-                            mediaUrl: selection?.episodeUrl ?? h.playUrl,
-                            video: sortedVideo,
-                            sourceIndex: selection?.sourceIndex ?? 0,
-                            episodeIndex:
-                                selection?.episodeIndex ?? h.episodeIndex,
-                            initialPositionMs: h.positionMs,
-                          ),
-                        ),
-                      )
-                          .then((_) => _reloadAll());
-                    } else if (h.playUrl.isNotEmpty) {
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => PlayerPage(
-                            title: h.videoTitle,
-                            mediaUrl: h.playUrl,
-                            initialPositionMs: h.positionMs,
-                          ),
-                        ),
-                      );
-                    }
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Row(
+    return ListView.separated(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
+      itemCount: filtered.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      itemBuilder: (_, idx) {
+        final h = filtered[idx];
+        return Card(
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () async {
+              final video = await AppDatabase.instance.getVideoById(h.videoId);
+              if (!mounted) return;
+              if (video != null && video.sources.isNotEmpty) {
+                final sortedSources =
+                    StreamSpeedTester.sortLinesBySpeed(video.sources);
+                final sortedVideo = video.copyWith(sources: sortedSources);
+                final selection = StreamSpeedTester.pickBestResumeLine(
+                  sources: sortedSources,
+                  history: h,
+                );
+                Navigator.of(context)
+                    .push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => PlayerPage(
+                      title: sortedVideo.title,
+                      mediaUrl: selection?.episodeUrl ?? h.playUrl,
+                      video: sortedVideo,
+                      sourceIndex: selection?.sourceIndex ?? 0,
+                      episodeIndex: selection?.episodeIndex ?? h.episodeIndex,
+                      initialPositionMs: h.positionMs,
+                    ),
+                  ),
+                )
+                    .then((_) => _reloadAll());
+              } else if (h.playUrl.isNotEmpty) {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => PlayerPage(
+                      title: h.videoTitle,
+                      mediaUrl: h.playUrl,
+                      episodeTitle: h.episodeTitle,
+                      initialPositionMs: h.positionMs,
+                    ),
+                  ),
+                );
+              }
+            },
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                children: [
+                  PosterImage(
+                    url: h.coverUrl,
+                    width: 58,
+                    height: 82,
+                    borderRadius: 6,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        PosterImage(
-                          url: h.coverUrl,
-                          width: 58,
-                          height: 82,
-                          borderRadius: 6,
+                        Text(
+                          h.videoTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleSmall
+                              ?.copyWith(fontWeight: FontWeight.w700),
                         ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                h.videoTitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .titleSmall
-                                    ?.copyWith(fontWeight: FontWeight.w700),
-                              ),
-                              const SizedBox(height: 3),
-                              Text(
-                                '${h.episodeTitle}  ${h.sourceName}',
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .bodySmall
-                                    ?.copyWith(color: cs.onSurfaceVariant),
-                              ),
-                              const SizedBox(height: 6),
-                              LinearProgressIndicator(
-                                value: h.progress,
-                                minHeight: 3,
-                                borderRadius: BorderRadius.circular(2),
-                              ),
-                            ],
-                          ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '${h.episodeTitle}  ${h.sourceName}'.trim(),
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodySmall
+                              ?.copyWith(color: cs.onSurfaceVariant),
                         ),
-                        IconButton(
-                          onPressed: () async {
-                            await AppDatabase.instance
-                                .deleteWatchHistory(h.videoId);
-                            await _reloadAll();
-                          },
-                          icon: const Icon(Icons.close_rounded, size: 18),
+                        const SizedBox(height: 6),
+                        LinearProgressIndicator(
+                          value: h.progress,
+                          minHeight: 3,
+                          borderRadius: BorderRadius.circular(2),
                         ),
                       ],
                     ),
                   ),
-                ),
-              );
-            },
+                  IconButton(
+                    onPressed: () async {
+                      await AppDatabase.instance.deleteWatchHistory(h.videoId);
+                      await _reloadAll();
+                    },
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                  ),
+                ],
+              ),
+            ),
           ),
-        ),
-      ],
+        );
+      },
     );
   }
 
@@ -815,153 +1320,42 @@ class _LibraryPageState extends State<LibraryPage>
     }
   }
 
-  Widget _buildDownloadsTab(List<DownloadVideoGroup> groups) {
+  Widget _buildDownloadsView(
+    List<DownloadVideoGroup> groups, {
+    required DownloadManager dm,
+    required SeriesAutoDownloadService? seriesSvc,
+  }) {
     final cs = Theme.of(context).colorScheme;
-    final tt = Theme.of(context).textTheme;
-    final dm = context.read<DownloadManager>();
-    final seriesSvc = context.watch<SeriesAutoDownloadService?>();
-    final subs = seriesSvc?.subscriptions ?? const <SeriesAutoDownloadRule>[];
+    final filtered = groups
+        .where(
+          (g) => LibraryFilter.matches(_filterQuery, [
+            g.videoTitle,
+            g.sourceName,
+            ...g.tasks.map((t) => t.episodeTitle),
+          ]),
+        )
+        .toList();
 
-    if (groups.isEmpty && subs.isEmpty) {
+    if (filtered.isEmpty) {
       return Center(
-        child: Text('暂无下载任务', style: TextStyle(color: cs.onSurfaceVariant)),
+        child: Text(
+          _filterQuery.trim().isNotEmpty ? '未找到匹配下载' : '暂无下载任务',
+          style: TextStyle(color: cs.onSurfaceVariant),
+        ),
       );
     }
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 20),
-      children: [
-        if (subs.isNotEmpty && seriesSvc != null) ...[
-          Card(
-            clipBehavior: Clip.antiAlias,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.autorenew_rounded,
-                        size: 17,
-                        color: cs.primary,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        '自动追更下载 (${subs.length})',
-                        style: tt.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const Spacer(),
-                      TextButton.icon(
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        onPressed: seriesSvc.isChecking
-                            ? null
-                            : () async {
-                                final found = await seriesSvc.checkAllNow(
-                                  reason: 'manual',
-                                );
-                                if (!mounted) return;
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      found > 0
-                                          ? '发现 $found 集更新，已开始自动下载'
-                                          : '暂无新集更新',
-                                    ),
-                                  ),
-                                );
-                              },
-                        icon: seriesSvc.isChecking
-                            ? const SizedBox(
-                                width: 13,
-                                height: 13,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 1.8,
-                                ),
-                              )
-                            : const Icon(Icons.refresh_rounded, size: 16),
-                        label: Text(seriesSvc.isChecking ? '检测中' : '检查更新'),
-                      ),
-                    ],
-                  ),
-                  if (seriesSvc.isChecking)
-                    LoadingProgressBar(
-                      label: '检查更新',
-                      progress: seriesSvc.checkProgress,
-                      detail: seriesSvc.checkTotal > 0
-                          ? '${seriesSvc.checkDone}/${seriesSvc.checkTotal}'
-                          : null,
-                      padding: const EdgeInsets.fromLTRB(0, 2, 4, 4),
-                    ),
-                  const Divider(height: 8),
-                  for (var i = 0; i < subs.length; i++) ...[
-                    if (i > 0) const Divider(height: 1),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  subs[i].videoTitle,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: tt.bodyMedium?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  subs[i].completed
-                                      ? '已完结  ${subs[i].sourceName}'
-                                      : '${subs[i].lastEpisodeTitle.isNotEmpty ? '最新 ${subs[i].lastEpisodeTitle}' : (subs[i].remarks.isNotEmpty ? subs[i].remarks : '连载中')}  ${subs[i].sourceName}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: tt.labelSmall?.copyWith(
-                                    color: cs.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Switch(
-                            value: subs[i].enabled && !subs[i].completed,
-                            onChanged: (v) =>
-                                seriesSvc.setEnabled(subs[i].groupKey, v),
-                          ),
-                          IconButton(
-                            tooltip: '取消追更',
-                            visualDensity: VisualDensity.compact,
-                            onPressed: () =>
-                                seriesSvc.unsubscribe(subs[i].groupKey),
-                            icon: const Icon(Icons.close_rounded, size: 17),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          if (groups.isNotEmpty) const SizedBox(height: 10),
-        ],
-        for (var idx = 0; idx < groups.length; idx++) ...[
-          if (idx > 0) const SizedBox(height: 8),
-          _buildDownloadGroupCard(
-            groups[idx],
-            dm: dm,
-            hasAutoSub: seriesSvc?.isActiveForGroup(groups[idx].groupKey) ??
-                false,
-          ),
-        ],
-      ],
+    return ListView.separated(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
+      itemCount: filtered.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      itemBuilder: (_, idx) => _buildDownloadGroupCard(
+        filtered[idx],
+        dm: dm,
+        hasAutoSub:
+            seriesSvc?.isActiveForGroup(filtered[idx].groupKey) ?? false,
+      ),
     );
   }
 
@@ -1042,7 +1436,7 @@ class _LibraryPageState extends State<LibraryPage>
                                   borderRadius: BorderRadius.circular(5),
                                 ),
                                 child: Text(
-                                  '追更',
+                                  '追片',
                                   style: tt.labelSmall?.copyWith(
                                     color: cs.onPrimaryContainer,
                                     fontSize: 10.5,
@@ -1121,8 +1515,7 @@ class _LibraryPageState extends State<LibraryPage>
                                 style: OutlinedButton.styleFrom(
                                   visualDensity: VisualDensity.compact,
                                 ),
-                                onPressed: () =>
-                                    dm.pauseGroup(group.groupKey),
+                                onPressed: () => dm.pauseGroup(group.groupKey),
                                 child: Text(isMulti ? '全部暂停' : '暂停'),
                               ),
                             ] else if (group.hasPausedOrFailed) ...[
@@ -1130,8 +1523,7 @@ class _LibraryPageState extends State<LibraryPage>
                                 style: FilledButton.styleFrom(
                                   visualDensity: VisualDensity.compact,
                                 ),
-                                onPressed: () =>
-                                    dm.resumeGroup(group.groupKey),
+                                onPressed: () => dm.resumeGroup(group.groupKey),
                                 child: Text(isMulti ? '全部继续' : '继续'),
                               ),
                             ],
@@ -1182,8 +1574,7 @@ class _LibraryPageState extends State<LibraryPage>
                             IconButton(
                               tooltip: isMulti ? '删除全部' : '删除',
                               visualDensity: VisualDensity.compact,
-                              onPressed: () =>
-                                  _confirmDeleteGroup(dm, group),
+                              onPressed: () => _confirmDeleteGroup(dm, group),
                               icon: const Icon(
                                 Icons.delete_outline_rounded,
                                 size: 18,
@@ -1203,10 +1594,7 @@ class _LibraryPageState extends State<LibraryPage>
             ListView.separated(
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
-              padding: const EdgeInsets.symmetric(
-                horizontal: 10,
-                vertical: 6,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               itemCount: group.tasks.length,
               separatorBuilder: (_, _) => const Divider(height: 1),
               itemBuilder: (_, epIdx) {
@@ -1244,10 +1632,7 @@ class _LibraryPageState extends State<LibraryPage>
                           tooltip: '播放',
                           visualDensity: VisualDensity.compact,
                           onPressed: () => _playOfflineGroup(group, t),
-                          icon: const Icon(
-                            Icons.play_arrow_rounded,
-                            size: 19,
-                          ),
+                          icon: const Icon(Icons.play_arrow_rounded, size: 19),
                         ),
                         IconButton(
                           tooltip: '投屏',
@@ -1269,24 +1654,17 @@ class _LibraryPageState extends State<LibraryPage>
                         )
                       else
                         IconButton(
-                          tooltip: t.status == DownloadStatus.failed
-                              ? '重试'
-                              : '继续',
+                          tooltip:
+                              t.status == DownloadStatus.failed ? '重试' : '继续',
                           visualDensity: VisualDensity.compact,
                           onPressed: () => dm.resume(t.taskKey),
-                          icon: const Icon(
-                            Icons.download_rounded,
-                            size: 18,
-                          ),
+                          icon: const Icon(Icons.download_rounded, size: 18),
                         ),
                       IconButton(
                         tooltip: '删除',
                         visualDensity: VisualDensity.compact,
                         onPressed: () => dm.delete(t.taskKey),
-                        icon: const Icon(
-                          Icons.close_rounded,
-                          size: 16,
-                        ),
+                        icon: const Icon(Icons.close_rounded, size: 16),
                       ),
                     ],
                   ),
@@ -1295,6 +1673,69 @@ class _LibraryPageState extends State<LibraryPage>
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _SectionPill extends StatelessWidget {
+  const _SectionPill({
+    required this.icon,
+    required this.label,
+    required this.count,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final int count;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final fg = selected ? cs.onPrimary : cs.onSurfaceVariant;
+
+    return Material(
+      color: selected ? cs.primary : cs.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 15, color: fg),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: fg,
+                ),
+              ),
+              if (count > 0) ...[
+                const SizedBox(width: 4),
+                Text(
+                  '$count',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: selected
+                        ? cs.onPrimary.withValues(alpha: 0.85)
+                        : cs.onSurfaceVariant.withValues(alpha: 0.78),
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }

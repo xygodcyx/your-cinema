@@ -17,6 +17,7 @@ import 'services/platforms/platform_sync_service.dart';
 import 'services/search_engine.dart';
 import 'services/series_auto_download_service.dart';
 import 'ui/pages/home_shell.dart';
+import 'ui/pages/library_page.dart';
 
 class YourCinemaApp extends StatefulWidget {
   const YourCinemaApp({super.key, this.bootstrap = true});
@@ -64,7 +65,13 @@ class _YourCinemaAppState extends State<YourCinemaApp>
     );
     _noticeSub = _seriesAutoDownloadService.notices.listen((notice) {
       _messengerKey.currentState?.showSnackBar(
-        SnackBar(content: Text(notice.message)),
+        SnackBar(
+          content: Text(notice.message),
+          action: SnackBarAction(
+            label: '去查看',
+            onPressed: () => HomeShell.jumpToLibrary(LibrarySection.downloads),
+          ),
+        ),
       );
     });
     _platformSyncService = PlatformSyncService(searchEngine: _searchEngine);
@@ -141,6 +148,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
       ],
       child: Consumer<ThemeController>(
         builder: (_, themeCtrl, _) => MaterialApp(
+          navigatorKey: HomeShell.navigatorKey,
           scaffoldMessengerKey: _messengerKey,
           title: 'Your Cinema',
           debugShowCheckedModeBanner: false,

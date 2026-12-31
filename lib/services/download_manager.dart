@@ -387,6 +387,52 @@ class DownloadManager extends ChangeNotifier {
   static String buildTaskKey(String url) =>
       sha1.convert(utf8.encode(url)).toString().substring(0, 16);
 
+  static final RegExp _realEpisodeRegex = RegExp(
+    r'(第\s*\d+\s*[集话期話部卷]|(?:ep|e)\s*\d+|s\d+e\d+|\d{6,8}期|^[0-9]{1,4}$|上集|下集|中集|番外|特别篇|OVA|OAD)',
+    caseSensitive: false,
+  );
+  static final RegExp _sourceTagCodeRegex = RegExp(
+    r'^(tc|ts|hd|bd|cam|hc|scr|dvd|4k|2k|1080p|720p|480p|蓝光|超清|高清|标清|抢先版?|枪版|正片|中字|国语|粤语|英语|未删减|原盘|hd中字|bd中字|tc中字|tc国语|hd国语|bd国语|国语中字|中英双字|双语|m3u8|[a-z]{1,6}\d*)$',
+    caseSensitive: false,
+  );
+
+  /// 过滤源站画质/版本代号（如 TC、HD中字、BD、正片），仅保留真正的集数名
+  static String cleanDisplayEpisodeName(String episodeTitle) {
+    final ep = episodeTitle.trim();
+    if (ep.isEmpty) return '';
+    if (_sourceTagCodeRegex.hasMatch(ep)) return '';
+    if (_realEpisodeRegex.hasMatch(ep)) return ep;
+    // 若包含常见画质前缀词且不含集/话/期，视为源站版本代号而非集名
+    if (RegExp(
+      r'(?:tc|ts|hd|bd|cam|4k|1080p|720p|抢先|枪版|蓝光|超清|高清|中字|国语|粤语|未删减|正片)',
+      caseSensitive: false,
+    ).hasMatch(ep)) {
+      return '';
+    }
+    return ep;
+  }
+
+  /// 生成加入下载提示文案：只展示资源名和集名（无源站代号）
+  static String formatEnqueuedMessage({
+    required String videoTitle,
+    required String episodeTitle,
+    int addedCount = 1,
+    bool alreadyExists = false,
+  }) {
+    final name = videoTitle.trim();
+    if (alreadyExists || addedCount <= 0) {
+      return name.isNotEmpty ? '$name 已在下载列表' : '已在下载列表';
+    }
+    if (addedCount > 1) {
+      return '已加入下载 $name ($addedCount 集)';
+    }
+    final cleanEp = cleanDisplayEpisodeName(episodeTitle);
+    if (cleanEp.isNotEmpty) {
+      return '已加入下载 $name $cleanEp';
+    }
+    return '已加入下载 $name';
+  }
+
   Future<Directory> _getDownloadsRoot() async {
     final base = await getApplicationDocumentsDirectory();
     final dir = Directory(p.join(base.path, 'downloads'));

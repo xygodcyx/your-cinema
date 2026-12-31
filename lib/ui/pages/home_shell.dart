@@ -8,12 +8,54 @@ import 'sources_page.dart';
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
 
+  static final GlobalKey<NavigatorState> navigatorKey =
+      GlobalKey<NavigatorState>();
+
+  static final ValueNotifier<({int tab, LibrarySection? section, int seq})?>
+      navSignal = ValueNotifier(null);
+
+  /// 从任意页面或全局提示条跳转到「片库」指定分类（如 下载 / 追片 / 已存）
+  static void jumpToLibrary(LibrarySection section) {
+    navSignal.value = (
+      tab: 1,
+      section: section,
+      seq: (navSignal.value?.seq ?? 0) + 1,
+    );
+    navigatorKey.currentState?.popUntil((route) => route.isFirst);
+  }
+
   @override
   State<HomeShell> createState() => _HomeShellState();
 }
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
+  LibrarySection? _requestedLibrarySection;
+  int _librarySelectionSeq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    HomeShell.navSignal.addListener(_onNavSignal);
+  }
+
+  void _onNavSignal() {
+    final sig = HomeShell.navSignal.value;
+    if (sig == null || !mounted) return;
+    setState(() {
+      _index = sig.tab;
+      if (sig.section != null) {
+        _requestedLibrarySection = sig.section;
+        _librarySelectionSeq = sig.seq;
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    HomeShell.navSignal.removeListener(_onNavSignal);
+    super.dispose();
+  }
 
   void _openSearch() {
     Navigator.of(context).push(
@@ -37,7 +79,12 @@ class _HomeShellState extends State<HomeShell> {
         index: _index,
         children: [
           DiscoverPage(onJumpSearch: _openSearch),
-          LibraryPage(isActive: _index == 1, onJumpSearch: _openSearch),
+          LibraryPage(
+            isActive: _index == 1,
+            onJumpSearch: _openSearch,
+            requestedSection: _requestedLibrarySection,
+            selectionSeq: _librarySelectionSeq,
+          ),
           SourcesPage(isActive: _index == 2),
         ],
       ),
