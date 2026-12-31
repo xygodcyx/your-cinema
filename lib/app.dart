@@ -15,6 +15,7 @@ import 'services/douban_chart_service.dart';
 import 'services/download_manager.dart';
 import 'services/platforms/platform_sync_service.dart';
 import 'services/search_engine.dart';
+import 'services/series_auto_download_service.dart';
 import 'ui/pages/home_shell.dart';
 
 class YourCinemaApp extends StatefulWidget {
@@ -28,16 +29,20 @@ class YourCinemaApp extends StatefulWidget {
 
 class _YourCinemaAppState extends State<YourCinemaApp>
     with WidgetsBindingObserver {
+  final GlobalKey<ScaffoldMessengerState> _messengerKey =
+      GlobalKey<ScaffoldMessengerState>();
   late final ThemeController _themeController;
   late final DoubanChartService _chartService;
   late final MultiSourceSearchEngine _searchEngine;
   late final SourceCrawlerService _crawlerService;
   late final DlnaCastService _castService;
   late final DownloadManager _downloadManager;
+  late final SeriesAutoDownloadService _seriesAutoDownloadService;
   late final PlatformSyncService _platformSyncService;
   late final BackgroundChartCollector _backgroundCollector;
   late final CommunityCommentService _commentService;
   late final DanmakuService _danmakuService;
+  StreamSubscription<SeriesUpdateNotice>? _noticeSub;
 
   @override
   void initState() {
@@ -54,6 +59,14 @@ class _YourCinemaAppState extends State<YourCinemaApp>
       danmakuService: _danmakuService,
       commentService: _commentService,
     );
+    _seriesAutoDownloadService = SeriesAutoDownloadService(
+      downloadManager: _downloadManager,
+    );
+    _noticeSub = _seriesAutoDownloadService.notices.listen((notice) {
+      _messengerKey.currentState?.showSnackBar(
+        SnackBar(content: Text(notice.message)),
+      );
+    });
     _platformSyncService = PlatformSyncService(searchEngine: _searchEngine);
     _backgroundCollector = BackgroundChartCollector(
       chartService: _chartService,
@@ -69,6 +82,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
     await AppDatabase.instance.ensureDefaultSourcesSeeded();
     await _chartService.ensureSeededFromAsset();
     await _downloadManager.init();
+    await _seriesAutoDownloadService.init();
     await _platformSyncService.init();
     // 后台静默预热本地拼音搜索引擎索引 + 实时热搜 + 空闲榜单片源预采
     unawaited(_searchEngine.localIndex.ensureBuilt());
@@ -88,6 +102,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
     if (state == AppLifecycleState.resumed) {
       _backgroundCollector.setUserBusy(false);
       unawaited(_platformSyncService.triggerAutoSyncIfDue());
+      unawaited(_seriesAutoDownloadService.onAppResumed());
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
       _backgroundCollector.setUserBusy(true);
@@ -97,10 +112,12 @@ class _YourCinemaAppState extends State<YourCinemaApp>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _noticeSub?.cancel();
     _backgroundCollector.dispose();
     _themeController.dispose();
     _crawlerService.dispose();
     _castService.dispose();
+    _seriesAutoDownloadService.dispose();
     _downloadManager.dispose();
     _platformSyncService.dispose();
     super.dispose();
@@ -119,10 +136,12 @@ class _YourCinemaAppState extends State<YourCinemaApp>
         ChangeNotifierProvider.value(value: _crawlerService),
         ChangeNotifierProvider.value(value: _castService),
         ChangeNotifierProvider.value(value: _downloadManager),
+        ChangeNotifierProvider.value(value: _seriesAutoDownloadService),
         ChangeNotifierProvider.value(value: _platformSyncService),
       ],
       child: Consumer<ThemeController>(
         builder: (_, themeCtrl, _) => MaterialApp(
+          scaffoldMessengerKey: _messengerKey,
           title: 'Your Cinema',
           debugShowCheckedModeBanner: false,
           theme: AppTheme.light(),

@@ -1,8 +1,16 @@
 package com.xygodcyx.your_cinema
 
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.provider.Settings
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
@@ -125,9 +133,86 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(true)
                     }
+                    "requestNotificationPermission" -> {
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                val granted = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                                    PackageManager.PERMISSION_GRANTED
+                                if (!granted) {
+                                    runOnUiThread {
+                                        requestPermissions(
+                                            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                            1001
+                                        )
+                                    }
+                                }
+                                result.success(granted)
+                            } else {
+                                result.success(true)
+                            }
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    "showNotification" -> {
+                        val id = call.argument<Int>("id") ?: (System.currentTimeMillis() % 100000).toInt()
+                        val title = call.argument<String>("title") ?: "Your Cinema"
+                        val body = call.argument<String>("body") ?: ""
+                        result.success(postLocalNotification(id, title, body))
+                    }
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun postLocalNotification(id: Int, title: String, body: String): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return false
+            }
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return false
+            val channelId = "series_updates"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val existing = nm.getNotificationChannel(channelId)
+                if (existing == null) {
+                    val channel = NotificationChannel(
+                        channelId,
+                        "剧集更新",
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    )
+                    nm.createNotificationChannel(channel)
+                }
+            }
+            val launchIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pendingIntent = PendingIntent.getActivity(this, id, launchIntent, pendingFlags)
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, channelId)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+            val notification = builder
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .build()
+            nm.notify(id, notification)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     override fun onDestroy() {

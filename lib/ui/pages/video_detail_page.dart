@@ -11,6 +11,7 @@ import '../../data/models/video_models.dart';
 import '../../services/community_comment_service.dart';
 import '../../services/download_manager.dart';
 import '../../services/search_engine.dart';
+import '../../services/series_auto_download_service.dart';
 import '../../services/stream_speed_tester.dart';
 import '../widgets/cast_sheet.dart';
 import '../widgets/community_reviews_section.dart';
@@ -485,6 +486,73 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     );
   }
 
+  Future<bool> _toggleAutoDownloadLatest(bool enable) async {
+    final svc = context.read<SeriesAutoDownloadService?>();
+    if (svc == null) return false;
+    final groupKey = DownloadManager.buildVideoGroupKey(
+      videoTitle: _title,
+      videoId: _video?.id,
+    );
+
+    if (!enable) {
+      await svc.unsubscribe(groupKey);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已关闭自动下载最新集')),
+        );
+      }
+      return true;
+    }
+
+    final activeLine = _activeSource;
+    if (activeLine == null) return false;
+
+    var baseVideo = _video ??
+        VideoItem(
+          normalizedKey: TextNormalizer.canonicalTitleKey(_title),
+          title: _title,
+          coverUrl: _coverUrl,
+          typeName: _genres,
+          year: widget.chartEntry?.year ?? '',
+          releaseDate: widget.chartEntry?.releaseDate ?? '',
+          area: _region,
+          director: _director,
+          actors: _actors,
+          score: _score,
+          doubanId: widget.chartEntry?.doubanId ?? '',
+          summary: _summary,
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+          sources: _sources,
+        );
+    if (baseVideo.id == null) {
+      try {
+        baseVideo = await AppDatabase.instance.upsertVideoWithSources(
+          baseVideo.copyWith(summary: _summary),
+          baseVideo.sources,
+          inLibrary: _isInLibrary,
+        );
+        if (mounted) _video = baseVideo;
+      } catch (_) {}
+    }
+
+    final res = await svc.subscribe(video: baseVideo, sourceLine: activeLine);
+    if (!mounted) return false;
+    if (res.blockedBySource != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已使用「${res.blockedBySource}」下载，请先切回该片源或删除旧下载'),
+        ),
+      );
+      return false;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('已开启自动下载最新集（${activeLine.sourceName}）'),
+      ),
+    );
+    return true;
+  }
+
   @override
   void dispose() {
     _cancelToken?.cancel();
@@ -498,6 +566,21 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
     final episodes = _activeSource?.episodes ?? const [];
+    final seriesSvc = context.watch<SeriesAutoDownloadService?>();
+    final groupKey = DownloadManager.buildVideoGroupKey(
+      videoTitle: _title,
+      videoId: _video?.id,
+    );
+    final activeSub = seriesSvc?.ruleForGroup(groupKey);
+    final isAutoDownloadOn =
+        activeSub != null && activeSub.enabled && !activeSub.completed;
+    final isOngoingSeries = SeriesAutoDownloadRule.isOngoingSeries(
+      remarks: _video?.remarks ?? '',
+      typeName: _genres,
+      episodeCount: episodes.length,
+    );
+    final showAutoDownloadBar =
+        _sources.isNotEmpty && (isOngoingSeries || activeSub != null);
 
     return Scaffold(
       appBar: AppBar(
@@ -720,6 +803,58 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                     )
                   : null,
             ),
+            if (showAutoDownloadBar) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: isAutoDownloadOn
+                        ? cs.primary.withValues(alpha: 0.45)
+                        : cs.outlineVariant.withValues(alpha: 0.55),
+                    width: 0.8,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      isAutoDownloadOn
+                          ? Icons.notifications_active_rounded
+                          : Icons.autorenew_rounded,
+                      size: 18,
+                      color: isAutoDownloadOn ? cs.primary : cs.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '更新自动下载最新集',
+                        style: tt.labelLarge?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (isAutoDownloadOn && activeSub.sourceName.isNotEmpty) ...[
+                      Text(
+                        activeSub.sourceName,
+                        style: tt.labelSmall?.copyWith(
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    Switch(
+                      value: isAutoDownloadOn,
+                      onChanged: (v) => unawaited(_toggleAutoDownloadLatest(v)),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
           if (_summary.isNotEmpty) ...[
             const SizedBox(height: 20),
@@ -816,6 +951,18 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     ];
     final selected = <int>{};
     final cols = _episodeGridColumns(episodes);
+    final groupKey = DownloadManager.buildVideoGroupKey(
+      videoTitle: _title,
+      videoId: _video?.id,
+    );
+    final seriesSvc = context.read<SeriesAutoDownloadService?>();
+    final isOngoing = SeriesAutoDownloadRule.isOngoingSeries(
+      remarks: _video?.remarks ?? '',
+      typeName: _genres,
+      episodeCount: episodes.length,
+    );
+    var autoDownloadOn = seriesSvc?.isActiveForGroup(groupKey) ?? false;
+    final showAutoToggle = seriesSvc != null && (isOngoing || autoDownloadOn);
 
     showModalBottomSheet<void>(
       context: context,
@@ -973,6 +1120,48 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                       },
                     ),
                   ),
+                  if (showAutoToggle) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: cs.surfaceContainerHigh,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.autorenew_rounded,
+                            size: 17,
+                            color: autoDownloadOn
+                                ? cs.primary
+                                : cs.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '更新自动下载最新集',
+                              style: tt.labelLarge?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Switch(
+                            value: autoDownloadOn,
+                            onChanged: (v) async {
+                              final ok = await _toggleAutoDownloadLatest(v);
+                              if (ok && ctx.mounted) {
+                                setSheetState(() => autoDownloadOn = v);
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 14),
                   FilledButton(
                     onPressed: selected.isEmpty

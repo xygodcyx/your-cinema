@@ -82,4 +82,33 @@ class NativeBridge {
       await _channel.invokeMethod<bool>('resetScreenBrightness');
     } catch (_) {}
   }
+
+  /// 申请系统通知权限（Android 13+ / macOS）
+  static Future<bool> requestNotificationPermission() async {
+    try {
+      final ok =
+          await _channel.invokeMethod<bool>('requestNotificationPermission');
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 发送本地系统通知（用于连载剧集更新自动下载提醒）
+  static Future<bool> showLocalNotification({
+    required int id,
+    required String title,
+    required String body,
+  }) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('showNotification', {
+        'id': id,
+        'title': title,
+        'body': body,
+      });
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
 }

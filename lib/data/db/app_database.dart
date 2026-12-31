@@ -17,7 +17,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
 
   static const _dbName = 'your_cinema.db';
-  static const _dbVersion = 5;
+  static const _dbVersion = 6;
 
   Database? _db;
 
@@ -208,6 +208,7 @@ class AppDatabase {
 
     await _createPlatformTables(db);
     await _createCommunityTables(db);
+    await _createSeriesSubscriptionTable(db);
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
@@ -230,6 +231,37 @@ class AppDatabase {
       await db.execute("ALTER TABLE video_comments ADD COLUMN title TEXT NOT NULL DEFAULT ''");
       await db.execute("ALTER TABLE video_comments ADD COLUMN external_id TEXT NOT NULL DEFAULT ''");
     }
+    if (oldVersion < 6) {
+      await _createSeriesSubscriptionTable(db);
+    }
+  }
+
+  Future<void> _createSeriesSubscriptionTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS series_subscriptions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        group_key TEXT NOT NULL UNIQUE,
+        video_id INTEGER,
+        video_title TEXT NOT NULL,
+        cover_url TEXT NOT NULL DEFAULT '',
+        source_name TEXT NOT NULL,
+        play_from TEXT NOT NULL DEFAULT '',
+        source_api_url TEXT NOT NULL DEFAULT '',
+        remote_vod_id TEXT NOT NULL DEFAULT '',
+        last_episode_count INTEGER NOT NULL DEFAULT 0,
+        last_episode_title TEXT NOT NULL DEFAULT '',
+        known_episode_titles TEXT NOT NULL DEFAULT '',
+        remarks TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        completed INTEGER NOT NULL DEFAULT 0,
+        last_checked_at INTEGER NOT NULL DEFAULT 0,
+        last_updated_at INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_series_sub_updated ON series_subscriptions(last_updated_at DESC)',
+    );
   }
 
   Future<void> _createCommunityTables(Database db) async {
@@ -1201,6 +1233,69 @@ class AppDatabase {
       'downloads',
       where: 'task_key = ?',
       whereArgs: [taskKey],
+    );
+  }
+
+  // ==================== Series Auto-Download Subscriptions ====================
+
+  Future<List<SeriesAutoDownloadRule>> getSeriesSubscriptions({
+    bool onlyEnabled = false,
+  }) async {
+    final db = await database;
+    final rows = await db.query(
+      'series_subscriptions',
+      where: onlyEnabled ? 'enabled = 1 AND completed = 0' : null,
+      orderBy: 'last_updated_at DESC, created_at DESC',
+    );
+    return rows.map(SeriesAutoDownloadRule.fromMap).toList();
+  }
+
+  Future<SeriesAutoDownloadRule?> getSeriesSubscriptionByGroupKey(
+    String groupKey,
+  ) async {
+    final db = await database;
+    final rows = await db.query(
+      'series_subscriptions',
+      where: 'group_key = ?',
+      whereArgs: [groupKey],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return SeriesAutoDownloadRule.fromMap(rows.first);
+  }
+
+  Future<SeriesAutoDownloadRule> upsertSeriesSubscription(
+    SeriesAutoDownloadRule rule,
+  ) async {
+    final db = await database;
+    final existing = await db.query(
+      'series_subscriptions',
+      columns: ['id'],
+      where: 'group_key = ?',
+      whereArgs: [rule.groupKey],
+      limit: 1,
+    );
+    if (existing.isNotEmpty) {
+      final id = existing.first['id'] as int;
+      final updated = rule.copyWith(id: id);
+      await db.update(
+        'series_subscriptions',
+        updated.toMap(),
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      return updated;
+    }
+    final id = await db.insert('series_subscriptions', rule.toMap());
+    return rule.copyWith(id: id);
+  }
+
+  Future<void> deleteSeriesSubscription(String groupKey) async {
+    final db = await database;
+    await db.delete(
+      'series_subscriptions',
+      where: 'group_key = ?',
+      whereArgs: [groupKey],
     );
   }
 

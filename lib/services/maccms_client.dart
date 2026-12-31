@@ -68,6 +68,7 @@ class MacCmsClient {
   static Uri buildRequestUri(
     CollectSource source, {
     String? keyword,
+    String? ids,
     int page = 1,
     int? hours,
     String action = 'detail',
@@ -85,6 +86,9 @@ class MacCmsClient {
     if (keyword != null && keyword.trim().isNotEmpty) {
       qp['wd'] = keyword.trim();
     }
+    if (ids != null && ids.trim().isNotEmpty) {
+      qp['ids'] = ids.trim();
+    }
     if (hours != null && hours > 0) {
       qp['h'] = hours.toString();
     }
@@ -94,6 +98,7 @@ class MacCmsClient {
   Future<MacCmsPageResult> fetchPage(
     CollectSource source, {
     String? keyword,
+    String? ids,
     int page = 1,
     int? hours,
     CancelToken? cancelToken,
@@ -102,6 +107,7 @@ class MacCmsClient {
     final uri = buildRequestUri(
       source,
       keyword: keyword,
+      ids: ids,
       page: page,
       hours: hours,
     );

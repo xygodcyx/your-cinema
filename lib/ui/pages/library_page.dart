@@ -8,6 +8,7 @@ import '../../data/models/platform_models.dart';
 import '../../data/models/video_models.dart';
 import '../../services/download_manager.dart';
 import '../../services/platforms/platform_sync_service.dart';
+import '../../services/series_auto_download_service.dart';
 import '../../services/stream_speed_tester.dart';
 import '../widgets/cast_sheet.dart';
 import '../widgets/poster_image.dart';
@@ -824,322 +825,474 @@ class _LibraryPageState extends State<LibraryPage>
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
     final dm = context.read<DownloadManager>();
-    if (groups.isEmpty) {
+    final seriesSvc = context.watch<SeriesAutoDownloadService?>();
+    final subs = seriesSvc?.subscriptions ?? const <SeriesAutoDownloadRule>[];
+
+    if (groups.isEmpty && subs.isEmpty) {
       return Center(
         child: Text('暂无下载任务', style: TextStyle(color: cs.onSurfaceVariant)),
       );
     }
 
-    return ListView.separated(
+    return ListView(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 20),
-      itemCount: groups.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (_, idx) {
-        final group = groups[idx];
-        final isMulti = group.totalCount > 1;
-        final expanded =
-            isMulti && _expandedDownloadGroups.contains(group.groupKey);
-        final overallPct = (group.overallProgress * 100).clamp(0, 100).round();
-        final firstCompleted = group.tasks
-            .where((t) => t.status == DownloadStatus.completed)
-            .firstOrNull;
-
-        final summary = !isMulti
-            ? '${group.tasks.first.episodeTitle}  ${_downloadStatusText(group.tasks.first)}'
-            : (group.isAllCompleted
-                ? '已下载 ${group.totalCount} 集'
-                : '已完成 ${group.completedCount}/${group.totalCount} 集  $overallPct%');
-
-        return Card(
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              InkWell(
-                onTap: isMulti
-                    ? () {
-                        setState(() {
-                          if (expanded) {
-                            _expandedDownloadGroups.remove(group.groupKey);
-                          } else {
-                            _expandedDownloadGroups.add(group.groupKey);
-                          }
-                        });
-                      }
-                    : null,
-                child: Padding(
-                  padding: const EdgeInsets.all(10),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (subs.isNotEmpty && seriesSvc != null) ...[
+          Card(
+            clipBehavior: Clip.antiAlias,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
                     children: [
-                      PosterImage(
-                        url: group.coverUrl,
-                        width: 56,
-                        height: 78,
-                        borderRadius: 6,
+                      Icon(
+                        Icons.autorenew_rounded,
+                        size: 17,
+                        color: cs.primary,
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    group.videoTitle,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: tt.titleSmall?.copyWith(
-                                      fontWeight: FontWeight.w700,
+                      const SizedBox(width: 6),
+                      Text(
+                        '自动追更下载 (${subs.length})',
+                        style: tt.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const Spacer(),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: seriesSvc.isChecking
+                            ? null
+                            : () async {
+                                final found = await seriesSvc.checkAllNow(
+                                  reason: 'manual',
+                                );
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      found > 0
+                                          ? '发现 $found 集更新，已开始自动下载'
+                                          : '暂无新集更新',
                                     ),
+                                  ),
+                                );
+                              },
+                        icon: seriesSvc.isChecking
+                            ? const SizedBox(
+                                width: 13,
+                                height: 13,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 1.8,
+                                ),
+                              )
+                            : const Icon(Icons.refresh_rounded, size: 16),
+                        label: Text(seriesSvc.isChecking ? '检测中' : '检查更新'),
+                      ),
+                    ],
+                  ),
+                  const Divider(height: 8),
+                  for (var i = 0; i < subs.length; i++) ...[
+                    if (i > 0) const Divider(height: 1),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  subs[i].videoTitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: tt.bodyMedium?.copyWith(
+                                    fontWeight: FontWeight.w600,
                                   ),
                                 ),
-                                if (group.sourceName.isNotEmpty) ...[
-                                  const SizedBox(width: 6),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 1.5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: cs.surfaceContainerHigh,
-                                      borderRadius: BorderRadius.circular(5),
-                                    ),
-                                    child: Text(
-                                      group.sourceName,
-                                      style: tt.labelSmall?.copyWith(
-                                        color: cs.onSurfaceVariant,
-                                        fontSize: 10.5,
-                                      ),
-                                    ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  subs[i].completed
+                                      ? '已完结  ${subs[i].sourceName}'
+                                      : '${subs[i].lastEpisodeTitle.isNotEmpty ? '最新 ${subs[i].lastEpisodeTitle}' : (subs[i].remarks.isNotEmpty ? subs[i].remarks : '连载中')}  ${subs[i].sourceName}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: tt.labelSmall?.copyWith(
+                                    color: cs.onSurfaceVariant,
                                   ),
-                                ],
+                                ),
                               ],
                             ),
-                            const SizedBox(height: 3),
-                            Text(
-                              summary,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: tt.bodySmall?.copyWith(
-                                color: cs.onSurfaceVariant,
+                          ),
+                          Switch(
+                            value: subs[i].enabled && !subs[i].completed,
+                            onChanged: (v) =>
+                                seriesSvc.setEnabled(subs[i].groupKey, v),
+                          ),
+                          IconButton(
+                            tooltip: '取消追更',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () =>
+                                seriesSvc.unsubscribe(subs[i].groupKey),
+                            icon: const Icon(Icons.close_rounded, size: 17),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          if (groups.isNotEmpty) const SizedBox(height: 10),
+        ],
+        for (var idx = 0; idx < groups.length; idx++) ...[
+          if (idx > 0) const SizedBox(height: 8),
+          _buildDownloadGroupCard(
+            groups[idx],
+            dm: dm,
+            hasAutoSub: seriesSvc?.isActiveForGroup(groups[idx].groupKey) ??
+                false,
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildDownloadGroupCard(
+    DownloadVideoGroup group, {
+    required DownloadManager dm,
+    required bool hasAutoSub,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    final isMulti = group.totalCount > 1;
+    final expanded =
+        isMulti && _expandedDownloadGroups.contains(group.groupKey);
+    final overallPct = (group.overallProgress * 100).clamp(0, 100).round();
+    final firstCompleted = group.tasks
+        .where((t) => t.status == DownloadStatus.completed)
+        .firstOrNull;
+
+    final summary = !isMulti
+        ? '${group.tasks.first.episodeTitle}  ${_downloadStatusText(group.tasks.first)}'
+        : (group.isAllCompleted
+            ? '已下载 ${group.totalCount} 集'
+            : '已完成 ${group.completedCount}/${group.totalCount} 集  $overallPct%');
+
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          InkWell(
+            onTap: isMulti
+                ? () {
+                    setState(() {
+                      if (expanded) {
+                        _expandedDownloadGroups.remove(group.groupKey);
+                      } else {
+                        _expandedDownloadGroups.add(group.groupKey);
+                      }
+                    });
+                  }
+                : null,
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  PosterImage(
+                    url: group.coverUrl,
+                    width: 56,
+                    height: 78,
+                    borderRadius: 6,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                group.videoTitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: tt.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
                             ),
-                            const SizedBox(height: 6),
-                            LinearProgressIndicator(
-                              value: group.overallProgress,
-                              minHeight: 3,
-                              borderRadius: BorderRadius.circular(2),
-                            ),
-                            const SizedBox(height: 6),
-                            Row(
-                              children: [
-                                if (firstCompleted != null) ...[
-                                  FilledButton.tonal(
-                                    style: FilledButton.styleFrom(
-                                      visualDensity: VisualDensity.compact,
-                                    ),
-                                    onPressed: () =>
-                                        _playOfflineGroup(group, firstCompleted),
-                                    child: const Text('播放'),
-                                  ),
-                                  const SizedBox(width: 6),
-                                ],
-                                if (!isMulti && group.isAllCompleted) ...[
-                                  OutlinedButton(
-                                    style: OutlinedButton.styleFrom(
-                                      visualDensity: VisualDensity.compact,
-                                    ),
-                                    onPressed: () => CastSheet.show(
-                                      context,
-                                      title:
-                                          '${group.videoTitle} ${group.tasks.first.episodeTitle}',
-                                      mediaUrl: group.tasks.first.localPath,
-                                      isLocalFile: true,
-                                    ),
-                                    child: const Text('投屏'),
-                                  ),
-                                ] else if (group.hasRunning) ...[
-                                  OutlinedButton(
-                                    style: OutlinedButton.styleFrom(
-                                      visualDensity: VisualDensity.compact,
-                                    ),
-                                    onPressed: () =>
-                                        dm.pauseGroup(group.groupKey),
-                                    child: Text(isMulti ? '全部暂停' : '暂停'),
-                                  ),
-                                ] else if (group.hasPausedOrFailed) ...[
-                                  FilledButton.tonal(
-                                    style: FilledButton.styleFrom(
-                                      visualDensity: VisualDensity.compact,
-                                    ),
-                                    onPressed: () =>
-                                        dm.resumeGroup(group.groupKey),
-                                    child: Text(isMulti ? '全部继续' : '继续'),
-                                  ),
-                                ],
-                                const Spacer(),
-                                TextButton(
-                                  style: TextButton.styleFrom(
-                                    visualDensity: VisualDensity.compact,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                    ),
-                                  ),
-                                  onPressed: dm.isSyncingExtras(group.groupKey)
-                                      ? null
-                                      : () => _syncExtrasForGroup(dm, group),
-                                  child: Text(
-                                    dm.isSyncingExtras(group.groupKey)
-                                        ? '补全中'
-                                        : '补弹评',
+                            if (hasAutoSub) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: cs.primaryContainer,
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: Text(
+                                  '追更',
+                                  style: tt.labelSmall?.copyWith(
+                                    color: cs.onPrimaryContainer,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
                                   ),
                                 ),
-                                if (isMulti)
-                                  TextButton.icon(
-                                    style: TextButton.styleFrom(
-                                      visualDensity: VisualDensity.compact,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                      ),
-                                    ),
-                                    onPressed: () {
-                                      setState(() {
-                                        if (expanded) {
-                                          _expandedDownloadGroups
-                                              .remove(group.groupKey);
-                                        } else {
-                                          _expandedDownloadGroups
-                                              .add(group.groupKey);
-                                        }
-                                      });
-                                    },
-                                    icon: Icon(
-                                      expanded
-                                          ? Icons.expand_less_rounded
-                                          : Icons.expand_more_rounded,
-                                      size: 18,
-                                    ),
-                                    label: Text(expanded ? '收起' : '选集'),
+                              ),
+                            ],
+                            if (group.sourceName.isNotEmpty) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: cs.surfaceContainerHigh,
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: Text(
+                                  group.sourceName,
+                                  style: tt.labelSmall?.copyWith(
+                                    color: cs.onSurfaceVariant,
+                                    fontSize: 10.5,
                                   ),
-                                IconButton(
-                                  tooltip: isMulti ? '删除全部' : '删除',
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          summary,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: tt.bodySmall?.copyWith(
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        LinearProgressIndicator(
+                          value: group.overallProgress,
+                          minHeight: 3,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            if (firstCompleted != null) ...[
+                              FilledButton.tonal(
+                                style: FilledButton.styleFrom(
                                   visualDensity: VisualDensity.compact,
-                                  onPressed: () =>
-                                      _confirmDeleteGroup(dm, group),
-                                  icon: const Icon(
-                                    Icons.delete_outline_rounded,
-                                    size: 18,
+                                ),
+                                onPressed: () =>
+                                    _playOfflineGroup(group, firstCompleted),
+                                child: const Text('播放'),
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            if (!isMulti && group.isAllCompleted) ...[
+                              OutlinedButton(
+                                style: OutlinedButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                onPressed: () => CastSheet.show(
+                                  context,
+                                  title:
+                                      '${group.videoTitle} ${group.tasks.first.episodeTitle}',
+                                  mediaUrl: group.tasks.first.localPath,
+                                  isLocalFile: true,
+                                ),
+                                child: const Text('投屏'),
+                              ),
+                            ] else if (group.hasRunning) ...[
+                              OutlinedButton(
+                                style: OutlinedButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                onPressed: () =>
+                                    dm.pauseGroup(group.groupKey),
+                                child: Text(isMulti ? '全部暂停' : '暂停'),
+                              ),
+                            ] else if (group.hasPausedOrFailed) ...[
+                              FilledButton.tonal(
+                                style: FilledButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                onPressed: () =>
+                                    dm.resumeGroup(group.groupKey),
+                                child: Text(isMulti ? '全部继续' : '继续'),
+                              ),
+                            ],
+                            const Spacer(),
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                ),
+                              ),
+                              onPressed: dm.isSyncingExtras(group.groupKey)
+                                  ? null
+                                  : () => _syncExtrasForGroup(dm, group),
+                              child: Text(
+                                dm.isSyncingExtras(group.groupKey)
+                                    ? '补全中'
+                                    : '补弹评',
+                              ),
+                            ),
+                            if (isMulti)
+                              TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
                                   ),
                                 ),
-                              ],
+                                onPressed: () {
+                                  setState(() {
+                                    if (expanded) {
+                                      _expandedDownloadGroups
+                                          .remove(group.groupKey);
+                                    } else {
+                                      _expandedDownloadGroups
+                                          .add(group.groupKey);
+                                    }
+                                  });
+                                },
+                                icon: Icon(
+                                  expanded
+                                      ? Icons.expand_less_rounded
+                                      : Icons.expand_more_rounded,
+                                  size: 18,
+                                ),
+                                label: Text(expanded ? '收起' : '选集'),
+                              ),
+                            IconButton(
+                              tooltip: isMulti ? '删除全部' : '删除',
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () =>
+                                  _confirmDeleteGroup(dm, group),
+                              icon: const Icon(
+                                Icons.delete_outline_rounded,
+                                size: 18,
+                              ),
                             ),
                           ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (expanded) ...[
+            const Divider(height: 1),
+            ListView.separated(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 6,
+              ),
+              itemCount: group.tasks.length,
+              separatorBuilder: (_, _) => const Divider(height: 1),
+              itemBuilder: (_, epIdx) {
+                final t = group.tasks[epIdx];
+                final isDone = t.status == DownloadStatus.completed;
+                final isRunning = t.status == DownloadStatus.downloading ||
+                    t.status == DownloadStatus.queued;
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 72,
+                        child: Text(
+                          t.episodeTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: tt.bodySmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          _downloadStatusText(t),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: tt.labelSmall?.copyWith(
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                      if (isDone) ...[
+                        IconButton(
+                          tooltip: '播放',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => _playOfflineGroup(group, t),
+                          icon: const Icon(
+                            Icons.play_arrow_rounded,
+                            size: 19,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '投屏',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => CastSheet.show(
+                            context,
+                            title: '${t.videoTitle} ${t.episodeTitle}',
+                            mediaUrl: t.localPath,
+                            isLocalFile: true,
+                          ),
+                          icon: const Icon(Icons.cast_rounded, size: 17),
+                        ),
+                      ] else if (isRunning)
+                        IconButton(
+                          tooltip: '暂停',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => dm.pause(t.taskKey),
+                          icon: const Icon(Icons.pause_rounded, size: 18),
+                        )
+                      else
+                        IconButton(
+                          tooltip: t.status == DownloadStatus.failed
+                              ? '重试'
+                              : '继续',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => dm.resume(t.taskKey),
+                          icon: const Icon(
+                            Icons.download_rounded,
+                            size: 18,
+                          ),
+                        ),
+                      IconButton(
+                        tooltip: '删除',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => dm.delete(t.taskKey),
+                        icon: const Icon(
+                          Icons.close_rounded,
+                          size: 16,
                         ),
                       ),
                     ],
                   ),
-                ),
-              ),
-              if (expanded) ...[
-                const Divider(height: 1),
-                ListView.separated(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  itemCount: group.tasks.length,
-                  separatorBuilder: (_, _) => const Divider(height: 1),
-                  itemBuilder: (_, epIdx) {
-                    final t = group.tasks[epIdx];
-                    final isDone = t.status == DownloadStatus.completed;
-                    final isRunning = t.status == DownloadStatus.downloading ||
-                        t.status == DownloadStatus.queued;
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 72,
-                            child: Text(
-                              t.episodeTitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: tt.bodySmall?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              _downloadStatusText(t),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: tt.labelSmall?.copyWith(
-                                color: cs.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
-                          if (isDone) ...[
-                            IconButton(
-                              tooltip: '播放',
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () => _playOfflineGroup(group, t),
-                              icon: const Icon(
-                                Icons.play_arrow_rounded,
-                                size: 19,
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: '投屏',
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () => CastSheet.show(
-                                context,
-                                title: '${t.videoTitle} ${t.episodeTitle}',
-                                mediaUrl: t.localPath,
-                                isLocalFile: true,
-                              ),
-                              icon: const Icon(Icons.cast_rounded, size: 17),
-                            ),
-                          ] else if (isRunning)
-                            IconButton(
-                              tooltip: '暂停',
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () => dm.pause(t.taskKey),
-                              icon: const Icon(Icons.pause_rounded, size: 18),
-                            )
-                          else
-                            IconButton(
-                              tooltip:
-                                  t.status == DownloadStatus.failed ? '重试' : '继续',
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () => dm.resume(t.taskKey),
-                              icon: const Icon(
-                                Icons.download_rounded,
-                                size: 18,
-                              ),
-                            ),
-                          IconButton(
-                            tooltip: '删除',
-                            visualDensity: VisualDensity.compact,
-                            onPressed: () => dm.delete(t.taskKey),
-                            icon: const Icon(
-                              Icons.close_rounded,
-                              size: 16,
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              ],
-            ],
-          ),
-        );
-      },
+                );
+              },
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
