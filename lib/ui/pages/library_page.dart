@@ -22,6 +22,7 @@ import '../widgets/skeleton.dart';
 import '../widgets/swipe_navigation.dart';
 import '../widgets/tactile_widgets.dart';
 import '../widgets/video_meta_card.dart';
+import 'home_shell.dart';
 import 'player_page.dart';
 import 'video_detail_page.dart';
 
@@ -227,6 +228,204 @@ class _LibraryPageState extends State<LibraryPage>
         _pageController.jumpToPage(section.index);
       }
     }
+  }
+
+  String _videoGroupKey({required String title, int? videoId}) =>
+      DownloadManager.buildVideoGroupKey(
+        videoTitle: title,
+        videoId: videoId,
+      );
+
+  bool _isVideoFollowed(
+    SeriesAutoDownloadService? svc, {
+    required String title,
+    int? videoId,
+  }) {
+    final rule = svc?.ruleForGroup(
+      _videoGroupKey(title: title, videoId: videoId),
+    );
+    return rule?.enabled ?? false;
+  }
+
+  VideoSourceLine? _pickSubscriptionLine(
+    VideoItem? video, {
+    String? preferredSourceName,
+  }) {
+    if (video == null || video.sources.isEmpty) return null;
+    final preferred = preferredSourceName?.trim() ?? '';
+    if (preferred.isNotEmpty) {
+      final matched = video.sources
+          .where(
+            (l) =>
+                l.sourceName.trim() == preferred && l.episodes.isNotEmpty,
+          )
+          .firstOrNull;
+      if (matched != null) return matched;
+    }
+    final sorted = StreamSpeedTester.sortLinesBySpeed(video.sources);
+    for (final line in sorted) {
+      if (line.episodes.isNotEmpty) return line;
+    }
+    return video.sources.first;
+  }
+
+  Future<void> _toggleVideoFollowing({
+    required String title,
+    int? videoId,
+    String coverUrl = '',
+    VideoItem? video,
+    String? preferredSourceName,
+    VideoItem? fallbackVideo,
+  }) async {
+    final svc = context.read<SeriesAutoDownloadService?>();
+    if (svc == null) {
+      AppSnackBar.show(context, '追片服务不可用');
+      return;
+    }
+    final groupKey = _videoGroupKey(
+      title: title,
+      videoId: videoId ?? video?.id,
+    );
+    final existing = svc.ruleForGroup(groupKey);
+    if (existing != null && existing.enabled) {
+      await svc.unsubscribe(groupKey);
+      if (!mounted) return;
+      AppSnackBar.show(context, '已关闭追片下载 $title');
+      return;
+    }
+
+    var resolved = video;
+    final lookupId = videoId ?? resolved?.id;
+    try {
+      if (resolved == null || resolved.sources.isEmpty) {
+        if (lookupId != null) {
+          resolved ??= await AppDatabase.instance.getVideoById(lookupId);
+        }
+        resolved ??= await AppDatabase.instance.findVideoByTitleOrDouban(
+          title: title,
+        );
+      }
+    } catch (_) {}
+    resolved ??= fallbackVideo;
+    final baseVideo = resolved ??
+        VideoItem(
+          normalizedKey: TextNormalizer.canonicalTitleKey(title),
+          title: title,
+          coverUrl: coverUrl,
+          primarySourceName: preferredSourceName ?? '',
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+        );
+    final line = _pickSubscriptionLine(
+      baseVideo,
+      preferredSourceName: preferredSourceName,
+    );
+    final res = await svc.subscribe(video: baseVideo, sourceLine: line);
+    if (!mounted) return;
+    if (res.blockedBySource != null) {
+      AppSnackBar.show(
+        context,
+        '已使用「${res.blockedBySource}」下载，请先删除旧下载后再开启追片',
+      );
+      return;
+    }
+    AppSnackBar.show(
+      context,
+      '已开启追片下载 $title',
+      actionLabel: '去查看',
+      onAction: () => HomeShell.jumpToLibrary(LibrarySection.following),
+    );
+  }
+
+  void _pushOnlineDetail(VideoItem video) {
+    Navigator.of(context)
+        .push(
+      SmoothPageRoute<void>(
+        builder: (_) => VideoDetailPage.fromVideo(
+          video: video,
+          fetchFreshSources: true,
+        ),
+      ),
+    )
+        .then((_) => _reloadAll());
+  }
+
+  VideoItem _watchlistFallbackVideo(PlatformSyncItem item) => VideoItem(
+        normalizedKey: TextNormalizer.canonicalTitleKey(item.title),
+        title: item.title,
+        coverUrl: item.coverUrl,
+        typeName: item.genres,
+        year: item.year,
+        releaseDate: item.releaseDate,
+        director: item.director,
+        actors: item.actors,
+        score: item.score,
+        doubanId: item.platform == MediaPlatform.douban ? item.externalId : '',
+        updatedAt: item.updatedAt,
+      );
+
+  Future<VideoItem?> _resolveWatchlistVideo(PlatformSyncItem item) async {
+    if (item.matchedVideoId == null) return null;
+    try {
+      return await AppDatabase.instance.getVideoById(item.matchedVideoId!);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _openWatchlistOnlineDetail(PlatformSyncItem item) async {
+    final video = await _resolveWatchlistVideo(item);
+    if (!mounted) return;
+    _pushOnlineDetail(video ?? _watchlistFallbackVideo(item));
+  }
+
+  Future<void> _toggleWatchlistFollowing(PlatformSyncItem item) async {
+    final video = await _resolveWatchlistVideo(item);
+    if (!mounted) return;
+    await _toggleVideoFollowing(
+      title: item.title,
+      videoId: video?.id ?? item.matchedVideoId,
+      coverUrl: item.coverUrl,
+      video: video,
+      fallbackVideo: _watchlistFallbackVideo(item),
+    );
+  }
+
+  VideoItem _historyFallbackVideo(WatchHistoryEntry h) => VideoItem(
+        normalizedKey: TextNormalizer.canonicalTitleKey(h.videoTitle),
+        title: h.videoTitle,
+        coverUrl: h.coverUrl,
+        primarySourceName: h.sourceName,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      );
+
+  Future<VideoItem?> _resolveHistoryVideo(WatchHistoryEntry h) async {
+    try {
+      final video = await AppDatabase.instance.getVideoById(h.videoId);
+      if (video != null) return video;
+      return await AppDatabase.instance.findVideoByTitleOrDouban(
+        title: h.videoTitle,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _openHistoryOnlineDetail(WatchHistoryEntry h) async {
+    final video = await _resolveHistoryVideo(h);
+    if (!mounted) return;
+    _pushOnlineDetail(video ?? _historyFallbackVideo(h));
+  }
+
+  Future<void> _toggleHistoryFollowing(WatchHistoryEntry h) async {
+    final video = await _resolveHistoryVideo(h);
+    if (!mounted) return;
+    await _toggleVideoFollowing(
+      title: h.videoTitle,
+      videoId: video?.id ?? h.videoId,
+      coverUrl: h.coverUrl,
+      video: video,
+      fallbackVideo: _historyFallbackVideo(h),
+    );
   }
 
   Future<void> _openBindPlatformDialog(
@@ -755,7 +954,7 @@ class _LibraryPageState extends State<LibraryPage>
                 }
               },
               children: [
-                KeepAlivePage(child: _buildSavedView()),
+                KeepAlivePage(child: _buildSavedView(seriesSvc: seriesSvc)),
                 KeepAlivePage(
                   child: _buildFollowingView(
                     seriesSvc: seriesSvc,
@@ -763,8 +962,15 @@ class _LibraryPageState extends State<LibraryPage>
                     downloadGroups: downloadGroups,
                   ),
                 ),
-                KeepAlivePage(child: _buildWatchlistView(syncSvc)),
-                KeepAlivePage(child: _buildHistoryView()),
+                KeepAlivePage(
+                  child: _buildWatchlistView(
+                    syncSvc,
+                    seriesSvc: seriesSvc,
+                  ),
+                ),
+                KeepAlivePage(
+                  child: _buildHistoryView(seriesSvc: seriesSvc),
+                ),
                 KeepAlivePage(
                   child: _buildDownloadsView(
                     downloadGroups,
@@ -857,7 +1063,7 @@ class _LibraryPageState extends State<LibraryPage>
     }
   }
 
-  Widget _buildSavedView() {
+  Widget _buildSavedView({required SeriesAutoDownloadService? seriesSvc}) {
     final cs = Theme.of(context).colorScheme;
     if (_loading) {
       return const Column(
@@ -906,6 +1112,11 @@ class _LibraryPageState extends State<LibraryPage>
                   ? '${line.sourceName} ${line.speedBadgeText}'
                   : line.sourceName,
           ];
+          final followed = _isVideoFollowed(
+            seriesSvc,
+            title: v.title,
+            videoId: v.id,
+          );
           return VideoMetaCard(
             title: v.title,
             coverUrl: v.coverUrl,
@@ -917,24 +1128,63 @@ class _LibraryPageState extends State<LibraryPage>
             actors: v.actors,
             remarks: v.remarks,
             sourceBadges: badges,
-            trailing: IconButton(
-              visualDensity: VisualDensity.compact,
-              onPressed: () async {
-                if (v.id == null) return;
-                await AppDatabase.instance.deleteVideo(v.id!);
-                await _reloadAll();
-              },
-              icon: const Icon(Icons.delete_outline_rounded, size: 18),
-            ),
-            onTap: () {
-              Navigator.of(context)
-                  .push(
-                SmoothPageRoute<void>(
-                  builder: (_) => VideoDetailPage.fromVideo(video: v),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: '在线详情',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 30,
+                    minHeight: 30,
+                  ),
+                  onPressed: () => _pushOnlineDetail(v),
+                  icon: const Icon(Icons.movie_outlined, size: 19),
                 ),
-              )
-                  .then((_) => _reloadAll());
-            },
+                IconButton(
+                  tooltip: followed ? '已开启追片下载' : '追片下载',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 30,
+                    minHeight: 30,
+                  ),
+                  onPressed: () => _toggleVideoFollowing(
+                    title: v.title,
+                    videoId: v.id,
+                    coverUrl: v.coverUrl,
+                    video: v,
+                  ),
+                  icon: Icon(
+                    followed
+                        ? Icons.notifications_active_rounded
+                        : Icons.autorenew_rounded,
+                    size: 19,
+                    color: followed ? cs.primary : null,
+                  ),
+                ),
+                IconButton(
+                  tooltip: '删除',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 30,
+                    minHeight: 30,
+                  ),
+                  onPressed: () async {
+                    if (v.id == null) return;
+                    await AppDatabase.instance.deleteVideo(v.id!);
+                    await _reloadAll();
+                  },
+                  icon: const Icon(
+                    Icons.delete_outline_rounded,
+                    size: 18,
+                  ),
+                ),
+              ],
+            ),
+            onTap: () => _pushOnlineDetail(v),
           );
         },
       ),
@@ -1114,9 +1364,25 @@ class _LibraryPageState extends State<LibraryPage>
                                             const SizedBox(width: 6),
                                           ],
                                           const Spacer(),
+                                          IconButton(
+                                            tooltip: '在线详情',
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            padding: EdgeInsets.zero,
+                                            constraints: const BoxConstraints(
+                                              minWidth: 30,
+                                              minHeight: 30,
+                                            ),
+                                            onPressed: () =>
+                                                _openSubscriptionDetail(sub),
+                                            icon: const Icon(
+                                              Icons.movie_outlined,
+                                              size: 19,
+                                            ),
+                                          ),
                                           if (seriesSvc != null) ...[
                                             Switch(
-                                              value: labelState.isActive,
+                                              value: sub.enabled,
                                               onChanged: (v) => seriesSvc
                                                   .setEnabled(sub.groupKey, v),
                                             ),
@@ -1124,6 +1390,11 @@ class _LibraryPageState extends State<LibraryPage>
                                               tooltip: '移除追片',
                                               visualDensity:
                                                   VisualDensity.compact,
+                                              padding: EdgeInsets.zero,
+                                              constraints: const BoxConstraints(
+                                                minWidth: 30,
+                                                minHeight: 30,
+                                              ),
                                               onPressed: () => seriesSvc
                                                   .unsubscribe(sub.groupKey),
                                               icon: const Icon(
@@ -1150,7 +1421,10 @@ class _LibraryPageState extends State<LibraryPage>
     );
   }
 
-  Widget _buildWatchlistView(PlatformSyncService syncSvc) {
+  Widget _buildWatchlistView(
+    PlatformSyncService syncSvc, {
+    required SeriesAutoDownloadService? seriesSvc,
+  }) {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
     if (!syncSvc.initialized) {
@@ -1275,6 +1549,11 @@ class _LibraryPageState extends State<LibraryPage>
                             if (item.fastestSummary.isNotEmpty)
                               item.fastestSummary,
                           ];
+                          final followed = _isVideoFollowed(
+                            seriesSvc,
+                            title: item.title,
+                            videoId: item.matchedVideoId,
+                          );
 
                           return VideoMetaCard(
                             title: item.title,
@@ -1287,12 +1566,55 @@ class _LibraryPageState extends State<LibraryPage>
                             director: item.director,
                             actors: item.actors,
                             sourceBadges: badges,
-                            trailing: item.syncStatus ==
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  tooltip: '在线详情',
+                                  visualDensity: VisualDensity.compact,
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(
+                                    minWidth: 30,
+                                    minHeight: 30,
+                                  ),
+                                  onPressed: () =>
+                                      _openWatchlistOnlineDetail(item),
+                                  icon: const Icon(
+                                    Icons.movie_outlined,
+                                    size: 19,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: followed
+                                      ? '已开启追片下载'
+                                      : '追片下载',
+                                  visualDensity: VisualDensity.compact,
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(
+                                    minWidth: 30,
+                                    minHeight: 30,
+                                  ),
+                                  onPressed: () =>
+                                      _toggleWatchlistFollowing(item),
+                                  icon: Icon(
+                                    followed
+                                        ? Icons.notifications_active_rounded
+                                        : Icons.autorenew_rounded,
+                                    size: 19,
+                                    color: followed ? cs.primary : null,
+                                  ),
+                                ),
+                                if (item.syncStatus ==
                                         PlatformSyncItemStatus.ready &&
-                                    item.matchedVideoId != null
-                                ? IconButton(
+                                    item.matchedVideoId != null)
+                                  IconButton(
                                     tooltip: '播放最快源',
                                     visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 30,
+                                      minHeight: 30,
+                                    ),
                                     onPressed: () async {
                                       final v = await AppDatabase.instance
                                           .getVideoById(item.matchedVideoId!);
@@ -1321,9 +1643,15 @@ class _LibraryPageState extends State<LibraryPage>
                                       color: cs.primary,
                                     ),
                                   )
-                                : IconButton(
+                                else
+                                  IconButton(
                                     tooltip: '重新匹配',
                                     visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 30,
+                                      minHeight: 30,
+                                    ),
                                     onPressed: () async {
                                       await syncSvc.retryItem(item);
                                       await _reloadAll();
@@ -1333,41 +1661,9 @@ class _LibraryPageState extends State<LibraryPage>
                                       size: 20,
                                     ),
                                   ),
-                            onTap: () async {
-                              VideoItem? video;
-                              if (item.matchedVideoId != null) {
-                                video = await AppDatabase.instance
-                                    .getVideoById(item.matchedVideoId!);
-                              }
-                              if (!mounted) return;
-                              Navigator.of(context)
-                                  .push(
-                                SmoothPageRoute<void>(
-                                  builder: (_) => video != null
-                                      ? VideoDetailPage.fromVideo(video: video)
-                                      : VideoDetailPage.fromChart(
-                                          entry: ChartEntry(
-                                            chartKey: '',
-                                            rank: 0,
-                                            doubanId: item.platform ==
-                                                    MediaPlatform.douban
-                                                ? item.externalId
-                                                : '',
-                                            title: item.title,
-                                            coverUrl: item.coverUrl,
-                                            score: item.score,
-                                            year: item.year,
-                                            releaseDate: item.releaseDate,
-                                            genres: item.genres,
-                                            director: item.director,
-                                            actors: item.actors,
-                                            updatedAt: item.updatedAt,
-                                          ),
-                                        ),
-                                ),
-                              )
-                                  .then((_) => _reloadAll());
-                            },
+                              ],
+                            ),
+                            onTap: () => _openWatchlistOnlineDetail(item),
                           );
                         },
                       ),
@@ -1377,7 +1673,9 @@ class _LibraryPageState extends State<LibraryPage>
     );
   }
 
-  Widget _buildHistoryView() {
+  Widget _buildHistoryView({
+    required SeriesAutoDownloadService? seriesSvc,
+  }) {
     final cs = Theme.of(context).colorScheme;
     if (_loading) {
       return const Column(
@@ -1413,6 +1711,11 @@ class _LibraryPageState extends State<LibraryPage>
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (_, idx) {
         final h = filtered[idx];
+        final followed = _isVideoFollowed(
+          seriesSvc,
+          title: h.videoTitle,
+          videoId: h.videoId,
+        );
         return Card(
           clipBehavior: Clip.antiAlias,
           child: InkWell(
@@ -1519,6 +1822,41 @@ class _LibraryPageState extends State<LibraryPage>
                     ),
                   ),
                   IconButton(
+                    tooltip: '在线详情',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 30,
+                      minHeight: 30,
+                    ),
+                    onPressed: () => _openHistoryOnlineDetail(h),
+                    icon: const Icon(Icons.movie_outlined, size: 19),
+                  ),
+                  IconButton(
+                    tooltip: followed ? '已开启追片下载' : '追片下载',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 30,
+                      minHeight: 30,
+                    ),
+                    onPressed: () => _toggleHistoryFollowing(h),
+                    icon: Icon(
+                      followed
+                          ? Icons.notifications_active_rounded
+                          : Icons.autorenew_rounded,
+                      size: 19,
+                      color: followed ? cs.primary : null,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '删除',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 30,
+                      minHeight: 30,
+                    ),
                     onPressed: () async {
                       await AppDatabase.instance.deleteWatchHistory(h.videoId);
                       await _reloadAll();
@@ -2006,6 +2344,38 @@ class _LibraryPageState extends State<LibraryPage>
                                     dm.startGroupNow(group.groupKey),
                                 child: const Text('立即下载'),
                               ),
+                            TextButton.icon(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                ),
+                                minimumSize: const Size(0, 32),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: () => _toggleVideoFollowing(
+                                title: group.videoTitle,
+                                videoId: group.videoId,
+                                coverUrl: group.coverUrl,
+                                preferredSourceName: group.sourceName,
+                                fallbackVideo: VideoItem(
+                                  normalizedKey: group.groupKey,
+                                  title: group.videoTitle,
+                                  coverUrl: group.coverUrl,
+                                  primarySourceName: group.sourceName,
+                                  updatedAt: DateTime.now()
+                                      .millisecondsSinceEpoch,
+                                ),
+                              ),
+                              icon: Icon(
+                                hasAutoSub
+                                    ? Icons.notifications_active_rounded
+                                    : Icons.autorenew_rounded,
+                                size: 16,
+                                color: hasAutoSub ? cs.primary : null,
+                              ),
+                              label: Text(hasAutoSub ? '已追片' : '追片下载'),
+                            ),
                             TextButton(
                               style: TextButton.styleFrom(
                                 visualDensity: VisualDensity.compact,

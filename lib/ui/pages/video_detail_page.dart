@@ -753,15 +753,10 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       episodes,
       remarks: _video?.remarks ?? '',
     );
-    final isOngoingSeries = SeriesAutoDownloadRule.isOngoingSeries(
-      remarks: _video?.remarks ?? '',
-      typeName: _genres,
-      episodeCount: episodes.length,
-    );
     final showAutoDownloadWhenEmpty =
         !_hydrating && !_resolvingSources && _sources.isEmpty;
-    final showAutoDownloadBar = _sources.isNotEmpty &&
-        (isOngoingSeries || isTrailerOnly || activeSub != null);
+    // 所有影片均提供追片下载开关，避免漏掉后续补档、新集或新资源
+    final showAutoDownloadBar = _sources.isNotEmpty;
 
     return SwipeBackWrapper(
       child: Scaffold(
@@ -1198,18 +1193,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       videoId: _video?.id,
     );
     final seriesSvc = context.read<SeriesAutoDownloadService?>();
-    final isTrailerOnly = SeriesAutoDownloadRule.isTrailerOnlyEpisodes(
-      episodes,
-      remarks: _video?.remarks ?? '',
-    );
-    final isOngoing = SeriesAutoDownloadRule.isOngoingSeries(
-      remarks: _video?.remarks ?? '',
-      typeName: _genres,
-      episodeCount: episodes.length,
-    );
     var autoDownloadOn = seriesSvc?.isActiveForGroup(groupKey) ?? false;
-    final showAutoToggle =
-        seriesSvc != null && (isOngoing || isTrailerOnly || autoDownloadOn);
+    final showAutoToggle = seriesSvc != null;
 
     showModalBottomSheet<void>(
       context: context,

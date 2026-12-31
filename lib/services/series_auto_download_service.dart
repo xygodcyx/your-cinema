@@ -254,14 +254,15 @@ class SeriesAutoDownloadService extends ChangeNotifier {
       return b.lastUpdatedAt.compareTo(a.lastUpdatedAt);
     });
 
+  /// 所有已开启追片的影片均持续检测（包括标记已完结的视频，避免漏掉后续补档或新资源）
   List<SeriesAutoDownloadRule> get activeSubscriptions =>
-      _rules.values.where((r) => r.enabled && !r.isEffectivelyCompleted).toList();
+      _rules.values.where((r) => r.enabled).toList();
 
   SeriesAutoDownloadRule? ruleForGroup(String groupKey) => _rules[groupKey];
 
   bool isActiveForGroup(String groupKey) {
     final r = _rules[groupKey];
-    return r != null && r.enabled && !r.isEffectivelyCompleted;
+    return r != null && r.enabled;
   }
 
   Future<void> init({bool scheduleStartupCheck = true}) async {
