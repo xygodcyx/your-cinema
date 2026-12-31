@@ -105,6 +105,93 @@ class _CelebrityDetailPageState extends State<CelebrityDetailPage> {
     );
   }
 
+  Future<CelebrityProfileBundle?> _loadRemoteProfile(
+    CelebrityService svc,
+    CancelToken token,
+  ) async {
+    var celebrityId = widget.celebrityId.trim();
+    CelebrityCredit? resolvedCredit;
+    if (celebrityId.isEmpty) {
+      final worksWithId = (widget.initialWorks.isNotEmpty
+              ? widget.initialWorks
+              : _works)
+          .where((w) => w.doubanId.trim().isNotEmpty)
+          .take(2)
+          .toList();
+      for (final work in worksWithId) {
+        final credit = await svc.resolveCelebrityByName(
+          widget.name,
+          subjectDoubanId: work.doubanId,
+          cancelToken: token,
+        );
+        if (token.isCancelled) return null;
+        if (credit != null && credit.id.trim().isNotEmpty) {
+          resolvedCredit = credit;
+          celebrityId = credit.id.trim();
+          break;
+        }
+      }
+      if (celebrityId.isEmpty) {
+        resolvedCredit = await svc.resolveCelebrityByName(
+          widget.name,
+          cancelToken: token,
+        );
+        if (token.isCancelled) return null;
+        celebrityId = resolvedCredit?.id.trim() ?? '';
+      }
+    }
+    if (celebrityId.isEmpty) return null;
+    final bundle = await svc.fetchCelebrityProfile(
+      celebrityId,
+      cancelToken: token,
+    );
+    if (token.isCancelled) return null;
+    if (bundle != null) {
+      final detail = bundle.detail;
+      if (resolvedCredit != null &&
+          detail.avatarUrl.trim().isEmpty &&
+          resolvedCredit.avatarUrl.trim().isNotEmpty) {
+        return CelebrityProfileBundle(
+          detail: CelebrityDetail(
+            id: detail.id,
+            name: detail.name.isNotEmpty
+                ? detail.name
+                : resolvedCredit.name,
+            latinName: detail.latinName.isNotEmpty
+                ? detail.latinName
+                : resolvedCredit.latinName,
+            avatarUrl: resolvedCredit.avatarUrl,
+            shortInfo: detail.shortInfo,
+            url: detail.url,
+            roles: detail.roles,
+            info: detail.info,
+          ),
+          worksPage: bundle.worksPage,
+        );
+      }
+      return bundle;
+    }
+    if (resolvedCredit != null) {
+      return CelebrityProfileBundle(
+        detail: CelebrityDetail(
+          id: celebrityId,
+          name: resolvedCredit.name.isNotEmpty
+              ? resolvedCredit.name
+              : widget.name,
+          latinName: resolvedCredit.latinName,
+          avatarUrl: resolvedCredit.avatarUrl,
+          roles: resolvedCredit.roles,
+        ),
+        worksPage: const CelebrityWorksPage(
+          works: [],
+          total: 0,
+          start: 0,
+        ),
+      );
+    }
+    return null;
+  }
+
   Future<void> _load() async {
     _token?.cancel();
     final token = CancelToken();
@@ -118,11 +205,8 @@ class _CelebrityDetailPageState extends State<CelebrityDetailPage> {
     final svc = context.read<CelebrityService?>();
     final localFuture = _loadLocalWorksFallback();
     final remoteFuture =
-        (widget.celebrityId.trim().isNotEmpty && svc != null)
-            ? svc.fetchCelebrityProfile(
-                widget.celebrityId.trim(),
-                cancelToken: token,
-              )
+        svc != null
+            ? _loadRemoteProfile(svc, token)
             : Future<CelebrityProfileBundle?>.value(null);
 
     final results = await Future.wait<dynamic>([localFuture, remoteFuture]);

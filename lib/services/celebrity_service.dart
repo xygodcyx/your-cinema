@@ -51,6 +51,12 @@ class CelebrityService {
   final Map<String, List<CelebrityCredit>> _creditsCache = {};
   final Map<String, CelebrityDetail> _detailCache = {};
   final Map<String, CelebrityWorksPage> _worksCache = {};
+  final Map<String, CelebrityCredit> _nameCreditCache = {};
+  final Map<String, Future<CelebrityCredit?>> _nameResolving = {};
+  final Map<String, Future<List<CelebrityCredit>>> _creditsLoading = {};
+
+  CelebrityCredit? cachedCelebrityByName(String name) =>
+      _nameCreditCache[TextNormalizer.normalize(name)];
 
   static Map<String, dynamic> _asMap(dynamic value) {
     if (value is Map<String, dynamic>) return value;
@@ -124,6 +130,99 @@ class CelebrityService {
     }
   }
 
+  Future<CelebrityCredit?> resolveCelebrityByName(
+    String name, {
+    String subjectDoubanId = '',
+    CancelToken? cancelToken,
+  }) async {
+    final clean = name.trim();
+    final key = TextNormalizer.normalize(clean);
+    if (key.isEmpty) return null;
+    final cached = _nameCreditCache[key];
+    if (cached != null) return cached;
+    final inFlight = _nameResolving[key];
+    if (inFlight != null) return inFlight;
+    final future = _resolveCelebrityByNameInternal(
+      clean,
+      key,
+      subjectDoubanId: subjectDoubanId,
+      cancelToken: cancelToken,
+    );
+    _nameResolving[key] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_nameResolving[key], future)) {
+        _nameResolving.remove(key);
+      }
+    }
+  }
+
+  Future<CelebrityCredit?> _resolveCelebrityByNameInternal(
+    String name,
+    String normKey, {
+    String subjectDoubanId = '',
+    CancelToken? cancelToken,
+  }) async {
+    // 1) 优先复用已知作品条目的演职员表（带真实头像与影人 ID，且结果会被缓存）
+    final subjectId = subjectDoubanId.trim();
+    if (subjectId.isNotEmpty) {
+      final credits = await fetchVideoCredits(
+        doubanId: subjectId,
+        cancelToken: cancelToken,
+      );
+      for (final credit in credits) {
+        if (TextNormalizer.normalize(credit.name) == normKey) {
+          if (credit.avatarUrl.isNotEmpty || credit.id.isNotEmpty) {
+            _nameCreditCache[normKey] = credit;
+          }
+          return credit;
+        }
+      }
+    }
+
+    // 2) 回退豆瓣联想搜索接口（返回影人头像、影人 ID 与外文名）
+    try {
+      final resp = await _dio.get<dynamic>(
+        'https://movie.douban.com/j/subject_suggest',
+        queryParameters: {'q': name},
+        cancelToken: cancelToken,
+        options: Options(
+          headers: const {
+            'User-Agent':
+                'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+            'Referer': 'https://movie.douban.com/',
+          },
+        ),
+      );
+      final data = resp.data;
+      if (data is List) {
+        for (final raw in data) {
+          if (raw is! Map) continue;
+          if ((raw['type'] ?? '').toString() != 'celebrity') continue;
+          final title = (raw['title'] ?? '').toString().trim();
+          final id = (raw['id'] ?? '').toString().trim();
+          if (id.isEmpty) continue;
+          if (title.isNotEmpty &&
+              TextNormalizer.normalize(title) != normKey) {
+            continue;
+          }
+          final credit = CelebrityCredit(
+            id: id,
+            name: title.isNotEmpty ? title : name,
+            latinName: (raw['sub_title'] ?? '').toString().trim(),
+            avatarUrl: (raw['img'] ?? '').toString().trim(),
+          );
+          if (credit.avatarUrl.isNotEmpty || credit.id.isNotEmpty) {
+            _nameCreditCache[normKey] = credit;
+          }
+          return credit;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   Future<List<CelebrityCredit>> fetchVideoCredits({
     String doubanId = '',
     String title = '',
@@ -136,6 +235,23 @@ class CelebrityService {
     if (sid.isEmpty) return const [];
     final cached = _creditsCache[sid];
     if (cached != null) return cached;
+    final loading = _creditsLoading[sid];
+    if (loading != null) return loading;
+    final future = _fetchVideoCreditsBySubjectId(sid, cancelToken: cancelToken);
+    _creditsLoading[sid] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_creditsLoading[sid], future)) {
+        _creditsLoading.remove(sid);
+      }
+    }
+  }
+
+  Future<List<CelebrityCredit>> _fetchVideoCreditsBySubjectId(
+    String sid, {
+    CancelToken? cancelToken,
+  }) async {
     try {
       final resp = await _dio.get<dynamic>(
         'https://m.douban.com/rexxar/api/v2/movie/$sid/credits',

@@ -933,6 +933,9 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
             CreditsSection(
               credits: displayCast,
               loading: _loadingCast,
+              subjectDoubanId: _video?.doubanId.isNotEmpty == true
+                  ? _video!.doubanId
+                  : (widget.chartEntry?.doubanId ?? ''),
             ),
           ],
           if ((_hydrating || _resolvingSources) && _sources.isEmpty) ...[

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -9,6 +11,7 @@ import '../../data/models/video_models.dart';
 import '../../services/celebrity_service.dart';
 import '../../services/douban_chart_service.dart';
 import '../widgets/loading_progress_bar.dart';
+import '../widgets/poster_image.dart';
 import '../widgets/skeleton.dart';
 import '../widgets/swipe_navigation.dart';
 import 'celebrity_detail_page.dart';
@@ -81,11 +84,20 @@ class _PeoplePageState extends State<PeoplePage> {
   }
 
   void _openPerson(CelebrityPersonSummary person) {
+    final svc = context.read<CelebrityService?>();
+    final cached = svc?.cachedCelebrityByName(person.name);
+    final roles = <String>[
+      ...person.roleLabels,
+      ...?cached?.roles,
+    ];
     Navigator.of(context).push(
       SmoothPageRoute<void>(
         builder: (_) => CelebrityDetailPage(
           name: person.name,
-          roles: person.roleLabels,
+          celebrityId: cached?.id ?? '',
+          avatarUrl: cached?.avatarUrl ?? '',
+          latinName: cached?.latinName ?? '',
+          roles: roles,
           initialWorks: person.works,
         ),
       ),
@@ -201,19 +213,9 @@ class _PeoplePageState extends State<PeoplePage> {
                                     padding: const EdgeInsets.all(10),
                                     child: Row(
                                       children: [
-                                        CircleAvatar(
-                                          radius: 24,
-                                          backgroundColor: cs.primaryContainer,
-                                          foregroundColor: cs.onPrimaryContainer,
-                                          child: Text(
-                                            person.name.isEmpty
-                                                ? '影'
-                                                : person.name.substring(0, 1),
-                                            style: const TextStyle(
-                                              fontWeight: FontWeight.w700,
-                                              fontSize: 17,
-                                            ),
-                                          ),
+                                        _PersonAvatar(
+                                          person: person,
+                                          colorScheme: cs,
                                         ),
                                         const SizedBox(width: 10),
                                         Expanded(
@@ -292,6 +294,130 @@ class _PeoplePageState extends State<PeoplePage> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _PersonAvatar extends StatefulWidget {
+  const _PersonAvatar({
+    required this.person,
+    required this.colorScheme,
+  });
+
+  final CelebrityPersonSummary person;
+  final ColorScheme colorScheme;
+
+  @override
+  State<_PersonAvatar> createState() => _PersonAvatarState();
+}
+
+class _PersonAvatarState extends State<_PersonAvatar> {
+  String _avatarUrl = '';
+  bool _resolving = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolve();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PersonAvatar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.person.name != widget.person.name) {
+      _avatarUrl = '';
+      _resolving = true;
+      _resolve();
+    }
+  }
+
+  void _resolve() {
+    final svc = context.read<CelebrityService?>();
+    if (svc == null) {
+      _resolving = false;
+      return;
+    }
+    final cached = svc.cachedCelebrityByName(widget.person.name);
+    if (cached != null && cached.avatarUrl.trim().isNotEmpty) {
+      _avatarUrl = cached.avatarUrl.trim();
+      _resolving = false;
+      return;
+    }
+    unawaited(_resolveAsync(svc));
+  }
+
+  Future<void> _resolveAsync(CelebrityService svc) async {
+    final name = widget.person.name;
+    final worksWithId = widget.person.works
+        .where((w) => w.doubanId.trim().isNotEmpty)
+        .take(2)
+        .toList();
+    try {
+      for (final work in worksWithId) {
+        final credit = await svc.resolveCelebrityByName(
+          name,
+          subjectDoubanId: work.doubanId,
+        );
+        if (!mounted) return;
+        if (credit != null && credit.avatarUrl.trim().isNotEmpty) {
+          setState(() {
+            _avatarUrl = credit.avatarUrl.trim();
+            _resolving = false;
+          });
+          return;
+        }
+      }
+      final credit = await svc.resolveCelebrityByName(name);
+      if (!mounted) return;
+      final fallbackUrl = credit?.avatarUrl.trim() ?? '';
+      setState(() {
+        _avatarUrl = fallbackUrl;
+        _resolving = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _resolving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = widget.colorScheme;
+    if (_avatarUrl.isNotEmpty) {
+      return PosterImage(
+        url: _avatarUrl,
+        width: 48,
+        height: 48,
+        borderRadius: 24,
+      );
+    }
+    if (_resolving) {
+      return Container(
+        width: 48,
+        height: 48,
+        decoration: BoxDecoration(
+          color: cs.surfaceContainerHighest,
+          shape: BoxShape.circle,
+        ),
+        alignment: Alignment.center,
+        child: SizedBox(
+          width: 18,
+          height: 18,
+          child: CircularProgressIndicator(
+            strokeWidth: 1.8,
+            color: cs.onSurfaceVariant,
+          ),
+        ),
+      );
+    }
+    return CircleAvatar(
+      radius: 24,
+      backgroundColor: cs.primaryContainer,
+      foregroundColor: cs.onPrimaryContainer,
+      child: Text(
+        widget.person.name.isEmpty ? '影' : widget.person.name.substring(0, 1),
+        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
       ),
     );
   }

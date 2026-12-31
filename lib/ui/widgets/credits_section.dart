@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
 import '../../data/models/celebrity_models.dart';
+import '../../services/celebrity_service.dart';
 import 'poster_image.dart';
 import 'skeleton.dart';
 import 'swipe_navigation.dart';
@@ -12,10 +16,12 @@ class CreditsSection extends StatelessWidget {
     super.key,
     required this.credits,
     this.loading = false,
+    this.subjectDoubanId = '',
   });
 
   final List<CelebrityCredit> credits;
   final bool loading;
+  final String subjectDoubanId;
 
   void _openPerson(BuildContext context, CelebrityCredit credit) {
     Navigator.of(context).push(
@@ -92,7 +98,11 @@ class CreditsSection extends StatelessWidget {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    _CreditAvatar(credit: credit, colorScheme: cs),
+                    _CreditAvatar(
+                      credit: credit,
+                      colorScheme: cs,
+                      subjectDoubanId: subjectDoubanId,
+                    ),
                     const SizedBox(height: 6),
                     Text(
                       credit.name,
@@ -198,34 +208,117 @@ class CreditsSection extends StatelessWidget {
   }
 }
 
-class _CreditAvatar extends StatelessWidget {
+class _CreditAvatar extends StatefulWidget {
   const _CreditAvatar({
     required this.credit,
     required this.colorScheme,
+    required this.subjectDoubanId,
   });
 
   final CelebrityCredit credit;
   final ColorScheme colorScheme;
+  final String subjectDoubanId;
+
+  @override
+  State<_CreditAvatar> createState() => _CreditAvatarState();
+}
+
+class _CreditAvatarState extends State<_CreditAvatar> {
+  String _resolvedAvatarUrl = '';
+  bool _resolving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolveIfNeeded();
+  }
+
+  @override
+  void didUpdateWidget(covariant _CreditAvatar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.credit.avatarUrl != widget.credit.avatarUrl ||
+        oldWidget.credit.name != widget.credit.name ||
+        oldWidget.subjectDoubanId != widget.subjectDoubanId) {
+      _resolvedAvatarUrl = '';
+      _resolveIfNeeded();
+    }
+  }
+
+  void _resolveIfNeeded() {
+    if (widget.credit.avatarUrl.trim().isNotEmpty ||
+        _resolvedAvatarUrl.isNotEmpty ||
+        _resolving) {
+      return;
+    }
+    final svc = context.read<CelebrityService?>();
+    if (svc == null) return;
+    _resolving = true;
+    final name = widget.credit.name;
+    final subjectId = widget.subjectDoubanId;
+    unawaited(_resolveAsync(svc, name, subjectId));
+  }
+
+  Future<void> _resolveAsync(
+    CelebrityService svc,
+    String name,
+    String subjectId,
+  ) async {
+    try {
+      final credit = await svc.resolveCelebrityByName(
+        name,
+        subjectDoubanId: subjectId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _resolvedAvatarUrl = credit?.avatarUrl.trim() ?? '';
+        _resolving = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _resolving = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final url = credit.avatarUrl.trim();
-    if (url.isEmpty) {
-      return CircleAvatar(
-        radius: 26,
-        backgroundColor: colorScheme.primaryContainer,
-        foregroundColor: colorScheme.onPrimaryContainer,
-        child: Text(
-          credit.initials,
-          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+    final url = widget.credit.avatarUrl.trim().isNotEmpty
+        ? widget.credit.avatarUrl.trim()
+        : _resolvedAvatarUrl;
+    if (url.isNotEmpty) {
+      return PosterImage(
+        url: url,
+        width: 52,
+        height: 52,
+        borderRadius: 26,
+      );
+    }
+    if (_resolving) {
+      return Container(
+        width: 52,
+        height: 52,
+        decoration: BoxDecoration(
+          color: widget.colorScheme.surfaceContainerHighest,
+          shape: BoxShape.circle,
+        ),
+        alignment: Alignment.center,
+        child: SizedBox(
+          width: 18,
+          height: 18,
+          child: CircularProgressIndicator(
+            strokeWidth: 1.8,
+            color: widget.colorScheme.onSurfaceVariant,
+          ),
         ),
       );
     }
-    return PosterImage(
-      url: url,
-      width: 52,
-      height: 52,
-      borderRadius: 26,
+    return CircleAvatar(
+      radius: 26,
+      backgroundColor: widget.colorScheme.primaryContainer,
+      foregroundColor: widget.colorScheme.onPrimaryContainer,
+      child: Text(
+        widget.credit.initials,
+        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+      ),
     );
   }
 }
