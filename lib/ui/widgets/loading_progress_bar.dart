@@ -93,9 +93,10 @@ class _LoadingProgressBarState extends State<LoadingProgressBar> {
         : cs.surfaceContainerHighest;
     final fillColor = widget.darkOverlay ? Colors.white : cs.primary;
 
-    return Padding(
-      padding: widget.padding,
-      child: TweenAnimationBuilder<double>(
+    return RepaintBoundary(
+      child: Padding(
+        padding: widget.padding,
+        child: TweenAnimationBuilder<double>(
         tween: Tween<double>(end: target),
         duration: const Duration(milliseconds: 220),
         curve: Curves.easeOutCubic,
@@ -156,6 +157,7 @@ class _LoadingProgressBarState extends State<LoadingProgressBar> {
           );
         },
       ),
+    ),
     );
   }
 }

@@ -49,6 +49,12 @@ class PosterImage extends StatelessWidget {
                 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
           };
 
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final logicalW = (width != null && width!.isFinite && width! > 0)
+        ? width!
+        : 140.0;
+    final decodeWidth = (logicalW * dpr).round().clamp(160, 480);
+
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),
       child: CachedNetworkImage(
@@ -56,8 +62,10 @@ class PosterImage extends StatelessWidget {
         httpHeaders: headers,
         width: width,
         height: height,
+        memCacheWidth: decodeWidth,
         fit: BoxFit.cover,
-        fadeInDuration: const Duration(milliseconds: 120),
+        fadeInDuration: const Duration(milliseconds: 80),
+        fadeOutDuration: Duration.zero,
         placeholder: (_, _) => placeholder(),
         errorWidget: (_, _, _) => placeholder(),
       ),

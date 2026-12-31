@@ -13,16 +13,18 @@ class SkeletonScope extends StatefulWidget {
 class _SkeletonScopeState extends State<SkeletonScope>
     with SingleTickerProviderStateMixin {
   late final AnimationController _ctrl;
-  late final Animation<double> _anim;
+  late final Animation<double> _opacity;
 
   @override
   void initState() {
     super.initState();
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1100),
+      duration: const Duration(milliseconds: 1050),
     )..repeat(reverse: true);
-    _anim = CurvedAnimation(parent: _ctrl, curve: Curves.easeInOut);
+    _opacity = Tween<double>(begin: 0.56, end: 1.0).animate(
+      CurvedAnimation(parent: _ctrl, curve: Curves.easeInOut),
+    );
   }
 
   @override
@@ -33,32 +35,14 @@ class _SkeletonScopeState extends State<SkeletonScope>
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _anim,
-      builder: (_, child) => _SkeletonPulseInherited(
-        t: _anim.value,
-        child: child!,
+    // 仅通过单层 GPU FadeTransition 呼吸，避免逐帧重建整棵骨架子树导致页面切场掉帧
+    return RepaintBoundary(
+      child: FadeTransition(
+        opacity: _opacity,
+        child: widget.child,
       ),
-      child: widget.child,
     );
   }
-}
-
-class _SkeletonPulseInherited extends InheritedWidget {
-  const _SkeletonPulseInherited({required this.t, required super.child});
-
-  final double t;
-
-  static double of(BuildContext context) {
-    return context
-            .dependOnInheritedWidgetOfExactType<_SkeletonPulseInherited>()
-            ?.t ??
-        0.5;
-  }
-
-  @override
-  bool updateShouldNotify(_SkeletonPulseInherited oldWidget) =>
-      oldWidget.t != t;
 }
 
 class SkeletonBox extends StatelessWidget {
@@ -78,18 +62,12 @@ class SkeletonBox extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final t = _SkeletonPulseInherited.of(context);
-    final color = Color.lerp(
-      cs.surfaceContainerHigh,
-      cs.surfaceContainerHighest,
-      t,
-    )!;
 
     return Container(
       width: width,
       height: height,
       decoration: BoxDecoration(
-        color: color,
+        color: cs.surfaceContainerHighest,
         shape: circle ? BoxShape.circle : BoxShape.rectangle,
         borderRadius: circle ? null : BorderRadius.circular(borderRadius),
       ),

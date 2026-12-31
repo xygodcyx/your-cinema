@@ -515,6 +515,9 @@ class _ReviewAuthorRow extends StatelessWidget {
                 ? CachedNetworkImage(
                     imageUrl: comment.avatarUrl,
                     httpHeaders: _avatarHeaders(comment.avatarUrl),
+                    memCacheWidth: 72,
+                    fadeInDuration: const Duration(milliseconds: 60),
+                    fadeOutDuration: Duration.zero,
                     fit: BoxFit.cover,
                     errorWidget: (_, _, _) => _AvatarFallback(initial: initial),
                   )
