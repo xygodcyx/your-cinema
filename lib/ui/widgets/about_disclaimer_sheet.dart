@@ -29,6 +29,15 @@ class AboutDisclaimerSheet extends StatelessWidget {
         children: [
           Row(
             children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.asset(
+                  'assets/icon/app_icon_rounded.png',
+                  width: 30,
+                  height: 30,
+                ),
+              ),
+              const SizedBox(width: 10),
               Text(
                 'Your Cinema',
                 style: tt.titleMedium?.copyWith(fontWeight: FontWeight.w700),

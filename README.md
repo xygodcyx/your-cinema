@@ -1,6 +1,10 @@
+<p>
+  <img src="assets/icon/app_icon_rounded.png" width="64" height="64" alt="Your Cinema Icon" />
+</p>
+
 # Your Cinema
 
-基于 Flutter Material 3 编写的开源 Android 本地影视聚合与播放客户端。
+基于 Flutter Material 3 编写的开源多端（Android / macOS / Windows）本地影视聚合与播放客户端。
 
 ## 功能
 
