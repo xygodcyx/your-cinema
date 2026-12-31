@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:your_cinema/data/models/media_models.dart';
 import 'package:your_cinema/data/models/video_models.dart';
 import 'package:your_cinema/services/stream_speed_tester.dart';
 
@@ -56,7 +57,7 @@ void main() {
         sorted.map((e) => e.sourceName).toList(),
         equals(['极速源', '流畅源', '偏慢源', '失效源']),
       );
-      expect(sorted.first.speedBadgeText, '140ms · 3.5MB/s');
+      expect(sorted.first.speedBadgeText, '3.5MB/s');
       expect(sorted.last.speedBadgeText, '不可用');
     });
 
@@ -107,6 +108,76 @@ void main() {
       expect(sorted.first.speedKbps, greaterThan(0));
       expect(sorted.last.sourceName, '坏源');
       expect(sorted.last.speedGrade, 'failed');
+    });
+
+    test('pickBestResumeLine automatically uses fastest tested line on resume', () {
+      final history = const WatchHistoryEntry(
+        videoId: 1,
+        videoTitle: '测试剧集',
+        sourceName: '旧慢源',
+        episodeIndex: 0,
+        episodeTitle: '第01集',
+        playUrl: 'https://slow.example/1.m3u8',
+        positionMs: 120000,
+        durationMs: 2400000,
+        watchedAt: 1,
+      );
+
+      final testedSources = [
+        const VideoSourceLine(
+          videoId: 1,
+          sourceName: '旧慢源',
+          playFrom: 'm3u8',
+          playUrlRaw: r'第01集$https://slow.example/1.m3u8#第02集$https://slow.example/2.m3u8',
+          speedLatencyMs: 2100,
+          speedKbps: 260,
+          speedGrade: 'slow',
+          updatedAt: 1,
+        ),
+        const VideoSourceLine(
+          videoId: 1,
+          sourceName: '红牛资源',
+          playFrom: 'hnm3u8',
+          playUrlRaw: r'预告$https://fast.example/0.m3u8#第01集$https://fast.example/1.m3u8#第02集$https://fast.example/2.m3u8',
+          speedLatencyMs: 362,
+          speedKbps: 1536,
+          speedGrade: 'fast',
+          updatedAt: 1,
+        ),
+      ];
+
+      final picked = StreamSpeedTester.pickBestResumeLine(
+        sources: testedSources,
+        history: history,
+      );
+      expect(picked, isNotNull);
+      expect(picked!.sourceIndex, 1); // 自动选最快的红牛资源
+      expect(picked.episodeIndex, 1); // 按剧集名精准对齐“第01集”而非预告
+      expect(picked.episodeUrl, 'https://fast.example/1.m3u8');
+
+      // 未测速时仍保留上次观看的来源
+      final untestedSources = [
+        const VideoSourceLine(
+          videoId: 1,
+          sourceName: '其他源',
+          playFrom: 'm3u8',
+          playUrlRaw: r'第01集$https://other.example/1.m3u8',
+          updatedAt: 1,
+        ),
+        const VideoSourceLine(
+          videoId: 1,
+          sourceName: '旧慢源',
+          playFrom: 'm3u8',
+          playUrlRaw: r'第01集$https://slow.example/1.m3u8',
+          updatedAt: 1,
+        ),
+      ];
+      final fallback = StreamSpeedTester.pickBestResumeLine(
+        sources: untestedSources,
+        history: history,
+      );
+      expect(fallback!.sourceIndex, 1);
+      expect(fallback.episodeUrl, 'https://slow.example/1.m3u8');
     });
   });
 }

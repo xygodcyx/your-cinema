@@ -3,8 +3,21 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
+import '../data/models/media_models.dart';
 import '../data/models/video_models.dart';
 import 'download_manager.dart';
+
+class ResumeLineSelection {
+  const ResumeLineSelection({
+    required this.sourceIndex,
+    required this.episodeIndex,
+    required this.episodeUrl,
+  });
+
+  final int sourceIndex;
+  final int episodeIndex;
+  final String episodeUrl;
+}
 
 enum StreamSpeedGrade {
   fast('极速'),
@@ -353,5 +366,81 @@ class StreamSpeedTester {
     final copy = List<VideoSourceLine>.from(lines);
     copy.sort((a, b) => b.speedSortScore.compareTo(a.speedSortScore));
     return copy;
+  }
+
+  /// 续播线路选择：
+  /// - 若已完成测速（存在有效测速线路），自动选择最快且包含目标集数的线路；
+  /// - 若尚未测速，则优先沿用上次观看的来源线路。
+  static ResumeLineSelection? pickBestResumeLine({
+    required List<VideoSourceLine> sources,
+    required WatchHistoryEntry history,
+    int fallbackSourceIndex = 0,
+  }) {
+    if (sources.isEmpty) return null;
+
+    int resolveEpisodeIndex(List<EpisodeItem> eps) {
+      final histTitle = history.episodeTitle.trim();
+      if (histTitle.isNotEmpty) {
+        final byTitle = eps.indexWhere((e) => e.title.trim() == histTitle);
+        if (byTitle >= 0) return byTitle;
+      }
+      return history.episodeIndex.clamp(0, eps.length - 1);
+    }
+
+    bool coversTargetEpisode(List<EpisodeItem> eps) {
+      if (eps.isEmpty) return false;
+      final histTitle = history.episodeTitle.trim();
+      if (histTitle.isNotEmpty &&
+          eps.any((e) => e.title.trim() == histTitle)) {
+        return true;
+      }
+      return history.episodeIndex >= 0 && history.episodeIndex < eps.length;
+    }
+
+    final testedValidIndices = <int>[
+      for (var i = 0; i < sources.length; i++)
+        if (sources[i].hasSpeedResult &&
+            !sources[i].isFailedSpeed &&
+            sources[i].episodes.isNotEmpty)
+          i,
+    ]..sort(
+        (a, b) => sources[b].speedSortScore.compareTo(sources[a].speedSortScore),
+      );
+
+    int chosenIdx = -1;
+    if (testedValidIndices.isNotEmpty) {
+      // 已完成测速：优先最快且包含目标集数的线路，否则退回全局最快有效线路
+      for (final idx in testedValidIndices) {
+        if (coversTargetEpisode(sources[idx].episodes)) {
+          chosenIdx = idx;
+          break;
+        }
+      }
+      chosenIdx = chosenIdx >= 0 ? chosenIdx : testedValidIndices.first;
+    } else {
+      final matched = sources.indexWhere(
+        (s) => s.sourceName == history.sourceName && s.episodes.isNotEmpty,
+      );
+      if (matched >= 0) {
+        chosenIdx = matched;
+      } else {
+        final fb = fallbackSourceIndex.clamp(0, sources.length - 1);
+        if (sources[fb].episodes.isNotEmpty) {
+          chosenIdx = fb;
+        } else {
+          chosenIdx = sources.indexWhere((s) => s.episodes.isNotEmpty);
+        }
+      }
+    }
+
+    if (chosenIdx < 0) return null;
+    final eps = sources[chosenIdx].episodes;
+    if (eps.isEmpty) return null;
+    final epIdx = resolveEpisodeIndex(eps);
+    return ResumeLineSelection(
+      sourceIndex: chosenIdx,
+      episodeIndex: epIdx,
+      episodeUrl: eps[epIdx].url,
+    );
   }
 }
