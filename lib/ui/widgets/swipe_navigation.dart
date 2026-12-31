@@ -3,6 +3,10 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+/// 全局路由观察者：用于页面返回后同步主页 Tab 状态
+final RouteObserver<ModalRoute<void>> appRouteObserver =
+    RouteObserver<ModalRoute<void>>();
+
 /// 轻量 GPU 平移页面转场：
 /// - 规避 Android Material 3 默认 `ZoomPageTransitionsBuilder` 在图片密集页触发的双层
 ///   全屏 `saveLayer` 缩放透明合成导致的掉帧卡顿；

@@ -32,12 +32,13 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell> with RouteAware {
   int _index = 0;
   LibrarySection? _requestedLibrarySection;
   int _librarySelectionSeq = 0;
   late final PageController _shellPageController;
   late final TabSwipeCoordinator _swipeCoordinator;
+  ModalRoute<void>? _subscribedRoute;
 
   @override
   void initState() {
@@ -48,6 +49,41 @@ class _HomeShellState extends State<HomeShell> {
       outerPageCount: 3,
     );
     HomeShell.navSignal.addListener(_onNavSignal);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route != null && route != _subscribedRoute) {
+      if (_subscribedRoute != null) {
+        appRouteObserver.unsubscribe(this);
+      }
+      appRouteObserver.subscribe(this, route);
+      _subscribedRoute = route;
+    }
+    // 屏幕旋转/页面返回后确保 PageController 与底部导航选中页严格一致
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncShellPageToIndex();
+    });
+  }
+
+  @override
+  void didPopNext() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncShellPageToIndex();
+    });
+  }
+
+  void _syncShellPageToIndex() {
+    if (!mounted || !_shellPageController.hasClients) return;
+    final target = _index.clamp(0, 2);
+    final current = _shellPageController.page;
+    if (current == null) return;
+    if ((current - target).abs() > 0.001) {
+      _swipeCoordinator.resetActiveDrag();
+      _shellPageController.jumpToPage(target);
+    }
   }
 
   void _selectShellTab(int idx) {
@@ -80,6 +116,7 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   void dispose() {
+    appRouteObserver.unsubscribe(this);
     HomeShell.navSignal.removeListener(_onNavSignal);
     _swipeCoordinator.dispose();
     _shellPageController.dispose();
@@ -433,56 +470,85 @@ class _NavPillItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final iconColor = selected ? cs.primary : cs.onSurfaceVariant;
     return Expanded(
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
+        child: AnimatedScale(
+          scale: selected ? 1.0 : 0.94,
+          duration: const Duration(milliseconds: 200),
           curve: Curves.easeOutCubic,
-          height: double.infinity,
-          decoration: BoxDecoration(
-            color: selected
-                ? cs.primary.withValues(alpha: 0.12)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(22),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Icon(
-                    selected ? activeIcon : icon,
-                    size: 20,
-                    color: selected ? cs.primary : cs.onSurfaceVariant,
-                  ),
-                  if (showDot)
-                    Positioned(
-                      right: -3,
-                      top: -2,
-                      child: Container(
-                        width: 6.5,
-                        height: 6.5,
-                        decoration: BoxDecoration(
-                          color: cs.primary,
-                          shape: BoxShape.circle,
-                        ),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOutCubic,
+            height: double.infinity,
+            decoration: BoxDecoration(
+              color: selected
+                  ? cs.primary.withValues(alpha: 0.12)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(22),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 190),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeIn,
+                      transitionBuilder: (child, animation) {
+                        final scale = Tween<double>(
+                          begin: 0.72,
+                          end: 1.0,
+                        ).animate(
+                          CurvedAnimation(
+                            parent: animation,
+                            curve: Curves.easeOutCubic,
+                          ),
+                        );
+                        return FadeTransition(
+                          opacity: animation,
+                          child: ScaleTransition(scale: scale, child: child),
+                        );
+                      },
+                      child: Icon(
+                        selected ? activeIcon : icon,
+                        key: ValueKey('${selected ? 'active' : 'idle'}_$label'),
+                        size: 20,
+                        color: iconColor,
                       ),
                     ),
-                ],
-              ),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: selected ? cs.primary : cs.onSurfaceVariant,
+                    if (showDot)
+                      Positioned(
+                        right: -3,
+                        top: -2,
+                        child: Container(
+                          width: 6.5,
+                          height: 6.5,
+                          decoration: BoxDecoration(
+                            color: cs.primary,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
-              ),
-            ],
+                const SizedBox(width: 6),
+                AnimatedDefaultTextStyle(
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeOutCubic,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected ? cs.primary : cs.onSurfaceVariant,
+                  ),
+                  child: Text(label),
+                ),
+              ],
+            ),
           ),
         ),
       ),

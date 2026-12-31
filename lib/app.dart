@@ -20,6 +20,7 @@ import 'services/series_auto_download_service.dart';
 import 'ui/pages/home_shell.dart';
 import 'ui/pages/library_page.dart';
 import 'ui/widgets/app_snack_bar.dart';
+import 'ui/widgets/swipe_navigation.dart';
 import 'ui/widgets/update_dialog.dart';
 
 class YourCinemaApp extends StatefulWidget {
@@ -173,6 +174,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
       child: Consumer<ThemeController>(
         builder: (_, themeCtrl, _) => MaterialApp(
           navigatorKey: HomeShell.navigatorKey,
+          navigatorObservers: [appRouteObserver],
           scaffoldMessengerKey: _messengerKey,
           title: 'Your Cinema',
           debugShowCheckedModeBanner: false,
