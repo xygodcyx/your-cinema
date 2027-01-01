@@ -33,5 +33,5 @@
 
 - 严禁在代码中硬编码任何个人账号密码、Token、Cookie、私钥或签名密码。
 - 严禁提交 `.env`、`android/key.properties`、`*.jks`、`*.keystore`、`*.db`、`dist/`。
-- **所有任务完成后直接提交并推送**：无论功能、修复、测试、文档还是配置改动，验证完成后都必须直接 `git commit` 并 `git push origin main`，无需再询问用户确认；禁止 `--force`。
+- **所有任务完成后直接提交、推送并自动发布热更新补丁**：无论功能、修复、测试、文档还是配置改动，验证完成后都必须直接 `git commit` 并 `git push origin main`，随后自动执行 `./scripts/release.sh --patch`（Windows 为 `./scripts/release.ps1 -Patch`）推送 `patch-*` tag，无需再询问用户确认；日常任务禁止修改 `pubspec.yaml` 版本号，禁止使用 `--force`。
 - 功能/模块独立时拆分为清晰、可独立回退的 commit（中文 Conventional Commits，如 `feat(...)`、`fix(...)`、`chore(...)`）。
