@@ -12,6 +12,8 @@
 - **技术栈**：Flutter + Dart `^3.14.0`、`provider` 状态管理、`sqflite` / `sqflite_common_ffi` 本地 SQLite（WAL 模式）、`dio` 网络、`video_player` + `video_player_win` 播放、`pinyin` 本地拼音检索。
 - **核心原则**：数据本地优先、无后台依赖、不内置/托管任何音视频内容、所有排行榜与想看数据均为真实公开接口数据。
 
+> 强制要求：以后所有任务（功能、修复、文档、配置等）完成后直接提交并推送到 `origin/main`，无需询问用户确认，禁止 `--force`。
+
 ## 提交前必跑检查
 
 ```bash

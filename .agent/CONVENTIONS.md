@@ -33,4 +33,5 @@
 
 - 严禁在代码中硬编码任何个人账号密码、Token、Cookie、私钥或签名密码。
 - 严禁提交 `.env`、`android/key.properties`、`*.jks`、`*.keystore`、`*.db`、`dist/`。
-- 功能/模块独立时拆分为清晰、可独立回退的 commit（中文 Conventional Commits，如 `feat(...)`、`fix(...)`、`chore(...)`）；每次验证通过后提交并推送至 `origin/main`（禁止 `--force`）。
+- **所有任务完成后直接提交并推送**：无论功能、修复、测试、文档还是配置改动，验证完成后都必须直接 `git commit` 并 `git push origin main`，无需再询问用户确认；禁止 `--force`。
+- 功能/模块独立时拆分为清晰、可独立回退的 commit（中文 Conventional Commits，如 `feat(...)`、`fix(...)`、`chore(...)`）。
