@@ -29,12 +29,43 @@ import '../widgets/danmaku_settings_panel.dart';
 import '../widgets/episode_picker_section.dart';
 import '../widgets/loading_progress_bar.dart';
 import '../widgets/player_gesture_math.dart';
+import '../widgets/swipe_navigation.dart';
 import 'home_shell.dart';
 import 'library_page.dart';
 
 enum _PlayerHudMode { none, brightness, volume, seek, toast }
 
 enum _QuickPanelMode { none, speed, volume }
+
+class _WatchHistorySnapshot {
+  const _WatchHistorySnapshot({
+    required this.title,
+    required this.coverUrl,
+    required this.doubanId,
+    required this.sourceName,
+    required this.episodeTitle,
+    required this.playUrl,
+    required this.episodeIndex,
+    required this.positionMs,
+    required this.durationMs,
+    required this.watchedAt,
+    required this.video,
+    required this.knownVideoId,
+  });
+
+  final String title;
+  final String coverUrl;
+  final String doubanId;
+  final String sourceName;
+  final String episodeTitle;
+  final String playUrl;
+  final int episodeIndex;
+  final int positionMs;
+  final int durationMs;
+  final int watchedAt;
+  final VideoItem? video;
+  final int? knownVideoId;
+}
 
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
@@ -122,6 +153,8 @@ class _PlayerPageState extends State<PlayerPage> {
   Timer? _hudHideTimer;
   Timer? _bufferDebounceTimer;
   Timer? _historyTimer;
+  Future<void> _historyWriteChain = Future<void>.value();
+  int? _historyVideoId;
   bool _autoNextTriggered = false;
 
   // 多平台合并弹幕 + 广告过滤与时间轴校准 + 分集标题状态
@@ -225,6 +258,7 @@ class _PlayerPageState extends State<PlayerPage> {
       if (matchedEp >= 0) episodeIdx = matchedEp;
     }
     final eps = hydrated.sources[sourceIdx].episodes;
+    _historyVideoId ??= hydrated.id;
     setState(() {
       _video = hydrated;
       _sourceIdx = sourceIdx;
@@ -724,6 +758,7 @@ class _PlayerPageState extends State<PlayerPage> {
       }
       _scheduleControlsHide();
       _startHistoryTicker();
+      unawaited(_saveWatchHistory());
     } catch (_) {
       if (!mounted || cleanToken.isCancelled) return;
       setState(() {
@@ -800,24 +835,141 @@ class _PlayerPageState extends State<PlayerPage> {
     });
   }
 
-  Future<void> _saveWatchHistory() async {
-    final vid = _video?.id;
+  String get _historyVideoTitle {
+    final stored = _video?.title.trim() ?? '';
+    return stored.isNotEmpty ? stored : widget.title.trim();
+  }
+
+  String get _historySourceName {
+    final name = _activeSource?.sourceName.trim() ?? '';
+    if (name.isNotEmpty) return name;
+    final primary = _video?.primarySourceName.trim() ?? '';
+    if (primary.isNotEmpty) return primary;
+    return widget.isLocalFile ? '离线' : '';
+  }
+
+  Future<int?> _resolveHistoryVideoId(_WatchHistorySnapshot snapshot) async {
+    final cached = _historyVideoId ?? snapshot.knownVideoId;
+    if (cached != null) {
+      _historyVideoId = cached;
+      return cached;
+    }
+    final title = snapshot.title;
+    if (title.isEmpty) return null;
+    try {
+      final db = AppDatabase.instance;
+      var stored = await db.findVideoByTitleOrDouban(
+        title: title,
+        doubanId: snapshot.doubanId.isNotEmpty ? snapshot.doubanId : null,
+      );
+      if (stored == null) {
+        final factor = snapshot.video ??
+            VideoItem(
+              normalizedKey: TextNormalizer.canonicalTitleKey(title),
+              title: title,
+              coverUrl: snapshot.coverUrl,
+              doubanId: snapshot.doubanId,
+              primarySourceName: snapshot.sourceName,
+              updatedAt: snapshot.watchedAt,
+            );
+        final cover = factor.coverUrl.trim().isNotEmpty
+            ? factor.coverUrl
+            : snapshot.coverUrl;
+        final douban =
+            factor.doubanId.trim().isNotEmpty ? factor.doubanId : snapshot.doubanId;
+        final primarySource = factor.primarySourceName.trim().isNotEmpty
+            ? factor.primarySourceName
+            : snapshot.sourceName;
+        stored = await db.upsertVideoWithSources(
+          factor.copyWith(
+            normalizedKey: factor.normalizedKey.trim().isNotEmpty
+                ? factor.normalizedKey
+                : TextNormalizer.canonicalTitleKey(title),
+            title: factor.title.trim().isNotEmpty ? factor.title : title,
+            coverUrl: cover,
+            doubanId: douban,
+            primarySourceName: primarySource,
+            updatedAt: snapshot.watchedAt,
+          ),
+          const [],
+          inLibrary: factor.inLibrary,
+        );
+      }
+      final id = stored.id;
+      if (id != null) {
+        _historyVideoId = id;
+        final current = _video;
+        if (current == null) {
+          _video = VideoItem(
+            id: id,
+            normalizedKey: stored.normalizedKey.isNotEmpty
+                ? stored.normalizedKey
+                : TextNormalizer.canonicalTitleKey(title),
+            title: stored.title.isNotEmpty ? stored.title : title,
+            coverUrl: stored.coverUrl,
+            updatedAt: stored.updatedAt,
+          );
+        } else if (current.id == null) {
+          _video = current.copyWith(
+            id: id,
+            coverUrl: current.coverUrl.trim().isNotEmpty
+                ? current.coverUrl
+                : stored.coverUrl,
+          );
+        }
+      }
+      return id;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _saveWatchHistory() {
     final c = _controller;
-    if (vid == null || c == null || !c.value.isInitialized) return;
-    await AppDatabase.instance.upsertWatchHistory(
-      WatchHistoryEntry(
-        videoId: vid,
-        videoTitle: _video!.title,
-        coverUrl: _video!.coverUrl,
-        sourceName: _activeSource?.sourceName ?? '',
-        episodeIndex: _episodeIdx,
-        episodeTitle: _currentEpisodeTitle,
-        playUrl: _currentUrl,
-        positionMs: c.value.position.inMilliseconds,
-        durationMs: c.value.duration.inMilliseconds,
-        watchedAt: DateTime.now().millisecondsSinceEpoch,
-      ),
+    if (c == null || !c.value.isInitialized) return Future<void>.value();
+    final title = _historyVideoTitle;
+    if (title.isEmpty) return Future<void>.value();
+    final value = c.value;
+    final positionMs = value.position.inMilliseconds;
+    final durationMs = value.duration.inMilliseconds;
+    // 在第一个 await 之前同步快照播放状态，dispose 时控制器即将被释放也能可靠落库
+    final snapshot = _WatchHistorySnapshot(
+      title: title,
+      coverUrl: _video?.coverUrl.trim() ?? '',
+      doubanId: _doubanId.trim(),
+      sourceName: _historySourceName,
+      episodeTitle: _currentEpisodeTitle,
+      playUrl: _currentUrl,
+      episodeIndex: _episodeIdx,
+      positionMs: positionMs < 0 ? 0 : positionMs,
+      durationMs: durationMs < 0 ? 0 : durationMs,
+      watchedAt: DateTime.now().millisecondsSinceEpoch,
+      video: _video,
+      knownVideoId: _video?.id ?? _historyVideoId,
     );
+    // 串行写入，确保退出 / 切集时较早发起的写入不会覆盖最新进度
+    final next = _historyWriteChain.then((_) async {
+      try {
+        final vid = await _resolveHistoryVideoId(snapshot);
+        if (vid == null) return;
+        await AppDatabase.instance.upsertWatchHistory(
+          WatchHistoryEntry(
+            videoId: vid,
+            videoTitle: snapshot.title,
+            coverUrl: snapshot.coverUrl,
+            sourceName: snapshot.sourceName,
+            episodeIndex: snapshot.episodeIndex,
+            episodeTitle: snapshot.episodeTitle,
+            playUrl: snapshot.playUrl,
+            positionMs: snapshot.positionMs,
+            durationMs: snapshot.durationMs,
+            watchedAt: snapshot.watchedAt,
+          ),
+        );
+      } catch (_) {}
+    });
+    _historyWriteChain = next;
+    return next;
   }
 
   void _scheduleControlsHide() {
@@ -1239,6 +1391,7 @@ class _PlayerPageState extends State<PlayerPage> {
   void _switchEpisode(int index) {
     if (index < 0 || index >= _episodes.length) return;
     final ep = _episodes[index];
+    unawaited(_saveWatchHistory());
     _danmakuToken?.cancel();
     setState(() {
       _episodeIdx = index;
@@ -1264,6 +1417,7 @@ class _PlayerPageState extends State<PlayerPage> {
           ).cleanMs
         : rawPosMs;
     final targetEpIdx = _episodeIdx.clamp(0, nextEps.length - 1);
+    unawaited(_saveWatchHistory());
     _danmakuToken?.cancel();
     setState(() {
       _sourceIdx = index;
@@ -1716,9 +1870,10 @@ class _PlayerPageState extends State<PlayerPage> {
                 ?.copyWith(fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 8),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Builder(
+          HorizontalSwipeExclusion(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Builder(
               builder: (_) {
                 final distinctNames = _distinctSourceNames(_sources);
                 return Row(
@@ -1741,6 +1896,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   ],
                 );
               },
+              ),
             ),
           ),
         ],
@@ -2044,9 +2200,10 @@ class _PlayerPageState extends State<PlayerPage> {
       case _QuickPanelMode.speed:
         return _HudPill(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
+          child: HorizontalSwipeExclusion(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
               mainAxisSize: MainAxisSize.min,
               children: PlayerGestureMath.supportedSpeeds.map((s) {
                 final selected = (_speed - s).abs() < 0.01;
@@ -2073,6 +2230,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   ),
                 );
               }).toList(),
+              ),
             ),
           ),
         );

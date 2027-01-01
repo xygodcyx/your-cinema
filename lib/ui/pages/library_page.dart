@@ -10,6 +10,7 @@ import '../../data/models/media_models.dart';
 import '../../data/models/platform_models.dart';
 import '../../data/models/video_models.dart';
 import '../../services/download_manager.dart';
+import '../../services/local_media_server.dart';
 import '../../services/local_search_index.dart';
 import '../../services/platforms/platform_sync_service.dart';
 import '../../services/series_auto_download_service.dart';
@@ -289,6 +290,12 @@ class _LibraryPageState extends State<LibraryPage>
     );
     final existing = svc.ruleForGroup(groupKey);
     if (existing != null && existing.enabled) {
+      final ok = await _confirmDestructive(
+        title: '关闭追片下载',
+        content: '将移除「$title」的追片规则，之后不再自动检查更新。',
+        confirmLabel: '移除',
+      );
+      if (!ok || !mounted) return;
       await svc.unsubscribe(groupKey);
       if (!mounted) return;
       AppSnackBar.show(context, '已关闭追片下载 $title');
@@ -671,6 +678,12 @@ class _LibraryPageState extends State<LibraryPage>
                   onPressed: submitting
                       ? null
                       : () async {
+                          final ok = await _confirmDestructive(
+                            title: '删除同步账号',
+                            content: '将删除该同步账号及其保存的连接配置。',
+                          );
+                          if (!ok) return;
+                          if (!ctx.mounted) return;
                           Navigator.of(ctx).pop();
                           await syncSvc.deleteAccount(existing!.id!);
                         },
@@ -705,25 +718,43 @@ class _LibraryPageState extends State<LibraryPage>
   }
 
   Future<void> _confirmClearHistory() async {
+    final ok = await _confirmDestructive(
+      title: '清空观看历史',
+      content: '将清除本机记录的全部观看历史，且无法恢复。',
+      confirmLabel: '清空',
+    );
+    if (!ok || !mounted) return;
+    await AppDatabase.instance.clearWatchHistory();
+    await _reloadAll();
+  }
+
+  Future<bool> _confirmDestructive({
+    required String title,
+    String? content,
+    String confirmLabel = '删除',
+  }) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('清空观看历史'),
+        title: Text(title),
+        content: content == null ? null : Text(content),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
             child: const Text('取消'),
           ),
           FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('清空'),
+            child: Text(confirmLabel),
           ),
         ],
       ),
     );
-    if (ok != true || !mounted) return;
-    await AppDatabase.instance.clearWatchHistory();
-    await _reloadAll();
+    return ok == true;
   }
 
   Future<void> _checkFollowingUpdates(SeriesAutoDownloadService svc) async {
@@ -1074,9 +1105,138 @@ class _LibraryPageState extends State<LibraryPage>
           ),
         ];
       case LibrarySection.saved:
-      case LibrarySection.downloads:
         return const [];
+      case LibrarySection.downloads:
+        return [
+          const SizedBox(width: 6),
+          TextButton.icon(
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            onPressed: _showLanShareDialog,
+            icon: const Icon(Icons.lan_rounded, size: 16),
+            label: const Text('局域网共享'),
+          ),
+        ];
     }
+  }
+
+  Future<void> _showLanShareDialog() async {
+    final server = LocalMediaServer.instance;
+    String? url;
+    String? error;
+    var starting = true;
+    var running = server.isRunning;
+
+    Future<void> start() async {
+      starting = true;
+      error = null;
+      try {
+        url = await server.startSharing();
+        if (url == null) error = '未找到可用的局域网地址，请检查 WiFi / 热点连接';
+      } catch (e) {
+        error = '启动共享失败：$e';
+      }
+      starting = false;
+      running = server.isRunning;
+    }
+
+    await start();
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              title: const Text('局域网共享'),
+              content: SizedBox(
+                width: 360,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '在电脑或同一局域网内的其它设备浏览器中输入以下地址即可观看已下载的离线视频：',
+                      style: Theme.of(ctx).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 10),
+                    if (starting)
+                      const Row(
+                        children: [
+                          SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          SizedBox(width: 8),
+                          Text('正在启动服务…'),
+                        ],
+                      )
+                    else if (url != null)
+                      SelectableText(
+                        url!,
+                        style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                      )
+                    else
+                      Text(
+                        error ?? '无法启动共享',
+                        style: TextStyle(
+                          color: Theme.of(ctx).colorScheme.error,
+                        ),
+                      ),
+                    if (!starting && url != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        '请确保其它设备与本机连接同一个 WiFi 或热点，并允许系统防火墙放行该端口。',
+                        style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                              color: Theme.of(ctx).colorScheme
+                                  .onSurfaceVariant,
+                            ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                if (running)
+                  TextButton(
+                    onPressed: () async {
+                      await server.stopSharing();
+                      if (!ctx.mounted) return;
+                      setDialogState(() {
+                        running = false;
+                        url = null;
+                      });
+                      if (mounted) {
+                        AppSnackBar.show(context, '已关闭局域网共享');
+                      }
+                    },
+                    child: const Text('停止共享'),
+                  )
+                else
+                  TextButton(
+                    onPressed: () async {
+                      setDialogState(() => starting = true);
+                      await start();
+                      if (!ctx.mounted) return;
+                      setDialogState(() {});
+                    },
+                    child: const Text('重新启动'),
+                  ),
+                FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('完成'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 
   Widget _buildSavedView({required SeriesAutoDownloadService? seriesSvc}) {
@@ -1190,6 +1350,11 @@ class _LibraryPageState extends State<LibraryPage>
                   ),
                   onPressed: () async {
                     if (v.id == null) return;
+                    final ok = await _confirmDestructive(
+                      title: '删除「${v.title}」',
+                      content: '将从已存列表中移除该影片及其片源信息。',
+                    );
+                    if (!ok) return;
                     await AppDatabase.instance.deleteVideo(v.id!);
                     await _reloadAll();
                   },
@@ -1374,6 +1539,7 @@ class _LibraryPageState extends State<LibraryPage>
                                                   _playOfflineGroup(
                                                 dlGroup,
                                                 firstDone,
+                                                preferHistoryEpisode: true,
                                               ),
                                               child: const Text('离线播放'),
                                             ),
@@ -1411,8 +1577,19 @@ class _LibraryPageState extends State<LibraryPage>
                                                 minWidth: 30,
                                                 minHeight: 30,
                                               ),
-                                              onPressed: () => seriesSvc
-                                                  .unsubscribe(sub.groupKey),
+                                              onPressed: () async {
+                                                final ok =
+                                                    await _confirmDestructive(
+                                                  title: '移除追片',
+                                                  content:
+                                                      '将移除「${sub.videoTitle}」的追片规则，之后不再自动检查更新。',
+                                                  confirmLabel: '移除',
+                                                );
+                                                if (!ok) return;
+                                                await seriesSvc.unsubscribe(
+                                                  sub.groupKey,
+                                                );
+                                              },
                                               icon: const Icon(
                                                 Icons.close_rounded,
                                                 size: 18,
@@ -1641,7 +1818,8 @@ class _LibraryPageState extends State<LibraryPage>
                                       }
                                       final eps = v.sources.first.episodes;
                                       if (eps.isEmpty) return;
-                                      Navigator.of(context).push(
+                                      Navigator.of(context)
+                                          .push(
                                         SmoothPageRoute<void>(
                                           builder: (_) => PlayerPage(
                                             title: v.title,
@@ -1651,7 +1829,8 @@ class _LibraryPageState extends State<LibraryPage>
                                             episodeIndex: 0,
                                           ),
                                         ),
-                                      );
+                                      )
+                                          .then((_) => _reloadAll());
                                     },
                                     icon: Icon(
                                       Icons.play_circle_filled_rounded,
@@ -1784,16 +1963,19 @@ class _LibraryPageState extends State<LibraryPage>
                   return;
                 }
                 if (!mounted) return;
-                Navigator.of(context).push(
+                Navigator.of(context)
+                    .push(
                   SmoothPageRoute<void>(
                     builder: (_) => PlayerPage(
                       title: h.videoTitle,
                       mediaUrl: h.playUrl,
+                      video: video,
                       episodeTitle: h.episodeTitle,
                       initialPositionMs: h.positionMs,
                     ),
                   ),
-                );
+                )
+                    .then((_) => _reloadAll());
               }
             },
             child: Padding(
@@ -1874,6 +2056,11 @@ class _LibraryPageState extends State<LibraryPage>
                       minHeight: 30,
                     ),
                     onPressed: () async {
+                      final ok = await _confirmDestructive(
+                        title: '删除观看记录',
+                        content: '将删除「${h.videoTitle}」的观看记录。',
+                      );
+                      if (!ok) return;
                       await AppDatabase.instance.deleteWatchHistory(h.videoId);
                       await _reloadAll();
                     },
@@ -1915,6 +2102,41 @@ class _LibraryPageState extends State<LibraryPage>
     );
   }
 
+  static String _historyEpisodeKey(String rawTitle) {
+    final trimmed = rawTitle.trim();
+    if (trimmed.isEmpty) return '';
+    final cleaned = DownloadManager.cleanDisplayEpisodeName(trimmed).trim();
+    final base = cleaned.isNotEmpty ? cleaned : trimmed;
+    final identity = SeriesAutoDownloadRule.normalizeEpisodeIdentity(base);
+    return (identity.isNotEmpty ? identity : base).toLowerCase();
+  }
+
+  static bool _historyMatchesDownloadEpisode(
+    WatchHistoryEntry history,
+    DownloadTask task, {
+    required bool isSingleEpisode,
+  }) {
+    final historyUrl = history.playUrl.trim();
+    if (historyUrl.isNotEmpty && historyUrl == task.localPath) return true;
+    final hRaw = history.episodeTitle.trim();
+    final tRaw = task.episodeTitle.trim();
+    if (hRaw.isEmpty && tRaw.isEmpty) return isSingleEpisode;
+    if (hRaw.isEmpty || tRaw.isEmpty) return false;
+    if (hRaw == tRaw) return true;
+
+    final hKey = _historyEpisodeKey(hRaw);
+    final tKey = _historyEpisodeKey(tRaw);
+    if (hKey.isNotEmpty && hKey == tKey) return true;
+
+    final hNum = SeriesAutoDownloadRule.extractEpisodeNumber(hRaw);
+    final tNum = SeriesAutoDownloadRule.extractEpisodeNumber(tRaw);
+    if (hNum != null || tNum != null) {
+      return hNum != null && hNum == tNum;
+    }
+    // 电影 / 单集资源常以「正片」「HD中字」等不同版本代号命名，单集下载视为同一进度
+    return isSingleEpisode;
+  }
+
   Future<void> _playOfflineGroup(
     DownloadVideoGroup group,
     DownloadTask target, {
@@ -1948,15 +2170,21 @@ class _LibraryPageState extends State<LibraryPage>
     } catch (_) {}
     if (!mounted) return;
 
+    final isSingleEpisode = completed.length == 1 && group.totalCount <= 1;
+    bool matchesHistoryEpisode(DownloadTask t) => history != null &&
+        _historyMatchesDownloadEpisode(
+          history,
+          t,
+          isSingleEpisode: isSingleEpisode,
+        );
+
     var selected = target;
     if (preferHistoryEpisode &&
         history != null &&
-        history.episodeTitle.trim().isNotEmpty) {
-      final matchedHistoryTask = completed
-          .where(
-            (t) => t.episodeTitle.trim() == history!.episodeTitle.trim(),
-          )
-          .firstOrNull;
+        (history.episodeTitle.trim().isNotEmpty ||
+            history.playUrl.trim().isNotEmpty)) {
+      final matchedHistoryTask =
+          completed.where(matchesHistoryEpisode).firstOrNull;
       if (matchedHistoryTask != null) {
         selected = matchedHistoryTask;
       }
@@ -1968,7 +2196,7 @@ class _LibraryPageState extends State<LibraryPage>
     var resumePositionMs = initialPositionMs ?? 0;
     if (initialPositionMs == null &&
         history != null &&
-        history.episodeTitle.trim() == selected.episodeTitle.trim()) {
+        matchesHistoryEpisode(selected)) {
       resumePositionMs = history.positionMs;
     }
 
@@ -2017,6 +2245,7 @@ class _LibraryPageState extends State<LibraryPage>
         ),
       ),
     );
+    if (mounted) await _reloadAll();
   }
 
   Future<void> _openOnlineDetail(DownloadVideoGroup group) async {
@@ -2047,34 +2276,22 @@ class _LibraryPageState extends State<LibraryPage>
         ),
       ),
     );
+    if (mounted) await _reloadAll();
   }
 
   Future<void> _confirmDeleteGroup(
     DownloadManager dm,
     DownloadVideoGroup group,
   ) async {
-    if (group.totalCount <= 1) {
-      await dm.deleteGroup(group.groupKey);
-      return;
-    }
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('删除「${group.videoTitle}」全部下载'),
-        content: Text('将移除已添加的 ${group.totalCount} 集离线文件，删除后可重新选择其他片源下载。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
+    final ok = await _confirmDestructive(
+      title: group.totalCount > 1
+          ? '删除「${group.videoTitle}」全部下载'
+          : '删除「${group.videoTitle}」离线文件',
+      content: group.totalCount > 1
+          ? '将移除已添加的 ${group.totalCount} 集离线文件，删除后可重新选择其他片源下载。'
+          : '将移除该集离线文件，删除后可重新下载。',
     );
-    if (ok == true) {
+    if (ok) {
       await dm.deleteGroup(group.groupKey);
     }
   }
@@ -2273,184 +2490,190 @@ class _LibraryPageState extends State<LibraryPage>
                         ),
                         const SizedBox(height: 6),
                         Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Expanded(
                               child: Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            if (firstCompleted != null)
-                              FilledButton.tonal(
-                                style: FilledButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  if (firstCompleted != null)
+                                    FilledButton.tonal(
+                                      style: FilledButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                        ),
+                                        minimumSize: const Size(0, 32),
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                      ),
+                                      onPressed: () => _playOfflineGroup(
+                                        group,
+                                        firstCompleted,
+                                        preferHistoryEpisode: true,
+                                      ),
+                                      child: const Text('播放'),
+                                    ),
+                                  OutlinedButton(
+                                    style: OutlinedButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                      minimumSize: const Size(0, 32),
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    onPressed: () => _openOnlineDetail(group),
+                                    child: const Text('在线'),
                                   ),
-                                  minimumSize: const Size(0, 32),
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                ),
-                                onPressed: () => _playOfflineGroup(
-                                  group,
-                                  firstCompleted,
-                                  preferHistoryEpisode: true,
-                                ),
-                                child: const Text('播放'),
-                              ),
-                            OutlinedButton(
-                              style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                ),
-                                minimumSize: const Size(0, 32),
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              ),
-                              onPressed: () => _openOnlineDetail(group),
-                              child: const Text('在线'),
-                            ),
-                            if (!isMulti && group.isAllCompleted)
-                              OutlinedButton(
-                                style: OutlinedButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                  ),
-                                  minimumSize: const Size(0, 32),
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                ),
-                                onPressed: () => CastSheet.show(
-                                  context,
-                                  title:
-                                      '${group.videoTitle} ${group.tasks.first.episodeTitle}',
-                                  mediaUrl: group.tasks.first.localPath,
-                                  isLocalFile: true,
-                                ),
-                                child: const Text('投屏'),
-                              ),
-                            if (hasDownloading)
-                              OutlinedButton(
-                                style: OutlinedButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                  ),
-                                  minimumSize: const Size(0, 32),
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                ),
-                                onPressed: () => dm.pauseGroup(group.groupKey),
-                                child: Text(isMulti ? '全部暂停' : '暂停'),
-                              ),
-                            if (hasPending)
-                              FilledButton.tonal(
-                                style: FilledButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                  ),
-                                  minimumSize: const Size(0, 32),
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                ),
-                                onPressed: () =>
-                                    dm.startGroupNow(group.groupKey),
-                                child: const Text('立即下载'),
-                              ),
-                            TextButton.icon(
-                              style: TextButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                ),
-                                minimumSize: const Size(0, 32),
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              ),
-                              onPressed: () => _toggleVideoFollowing(
-                                title: group.videoTitle,
-                                videoId: group.videoId,
-                                coverUrl: group.coverUrl,
-                                preferredSourceName: group.sourceName,
-                                fallbackVideo: VideoItem(
-                                  normalizedKey: group.groupKey,
-                                  title: group.videoTitle,
-                                  coverUrl: group.coverUrl,
-                                  primarySourceName: group.sourceName,
-                                  updatedAt: DateTime.now()
-                                      .millisecondsSinceEpoch,
-                                ),
-                              ),
-                              icon: Icon(
-                                hasAutoSub
-                                    ? Icons.notifications_active_rounded
-                                    : Icons.autorenew_rounded,
-                                size: 16,
-                                color: hasAutoSub ? cs.primary : null,
-                              ),
-                              label: Text(hasAutoSub ? '已追片' : '追片下载'),
-                            ),
-                            TextButton(
-                              style: TextButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                ),
-                                minimumSize: const Size(0, 32),
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              ),
-                              onPressed: dm.isSyncingExtras(group.groupKey)
-                                  ? null
-                                  : () => _syncExtrasForGroup(dm, group),
-                              child: Text(
-                                dm.isSyncingExtras(group.groupKey)
-                                    ? '补全中'
-                                    : '补弹评',
-                              ),
-                            ),
-                            if (isMulti)
-                              TextButton(
-                                style: TextButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                  ),
-                                  minimumSize: const Size(0, 32),
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                ),
-                                onPressed: () {
-                                  setState(() {
-                                    if (expanded) {
-                                      _expandedDownloadGroups
-                                          .remove(group.groupKey);
-                                    } else {
-                                      _expandedDownloadGroups
-                                          .add(group.groupKey);
-                                    }
-                                  });
-                                },
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(expanded ? '收起' : '选集'),
-                                    const SizedBox(width: 2),
-                                    AnimatedRotation(
-                                      turns: expanded ? 0.5 : 0.0,
-                                      duration:
-                                          const Duration(milliseconds: 190),
-                                      curve: Curves.easeOutCubic,
-                                      child: const Icon(
-                                        Icons.expand_more_rounded,
-                                        size: 17,
+                                  if (!isMulti && group.isAllCompleted)
+                                    OutlinedButton(
+                                      style: OutlinedButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                        ),
+                                        minimumSize: const Size(0, 32),
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                      ),
+                                      onPressed: () => CastSheet.show(
+                                        context,
+                                        title:
+                                            '${group.videoTitle} ${group.tasks.first.episodeTitle}',
+                                        mediaUrl: group.tasks.first.localPath,
+                                        isLocalFile: true,
+                                      ),
+                                      child: const Text('投屏'),
+                                    ),
+                                  if (hasDownloading)
+                                    OutlinedButton(
+                                      style: OutlinedButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                        ),
+                                        minimumSize: const Size(0, 32),
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                      ),
+                                      onPressed: () =>
+                                          dm.pauseGroup(group.groupKey),
+                                      child: Text(isMulti ? '全部暂停' : '暂停'),
+                                    ),
+                                  if (hasPending)
+                                    FilledButton.tonal(
+                                      style: FilledButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                        ),
+                                        minimumSize: const Size(0, 32),
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                      ),
+                                      onPressed: () =>
+                                          dm.startGroupNow(group.groupKey),
+                                      child: const Text('立即下载'),
+                                    ),
+                                  TextButton.icon(
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                      ),
+                                      minimumSize: const Size(0, 32),
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    onPressed: () => _toggleVideoFollowing(
+                                      title: group.videoTitle,
+                                      videoId: group.videoId,
+                                      coverUrl: group.coverUrl,
+                                      preferredSourceName: group.sourceName,
+                                      fallbackVideo: VideoItem(
+                                        normalizedKey: group.groupKey,
+                                        title: group.videoTitle,
+                                        coverUrl: group.coverUrl,
+                                        primarySourceName: group.sourceName,
+                                        updatedAt: DateTime.now()
+                                            .millisecondsSinceEpoch,
                                       ),
                                     ),
-                                  ],
-                                ),
-                              ),
-                          ],
+                                    icon: Icon(
+                                      hasAutoSub
+                                          ? Icons.notifications_active_rounded
+                                          : Icons.autorenew_rounded,
+                                      size: 16,
+                                      color: hasAutoSub ? cs.primary : null,
+                                    ),
+                                    label:
+                                        Text(hasAutoSub ? '已追片' : '追片下载'),
+                                  ),
+                                  TextButton(
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                      ),
+                                      minimumSize: const Size(0, 32),
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    onPressed: dm.isSyncingExtras(group.groupKey)
+                                        ? null
+                                        : () => _syncExtrasForGroup(dm, group),
+                                    child: Text(
+                                      dm.isSyncingExtras(group.groupKey)
+                                          ? '补全中'
+                                          : '补弹评',
+                                    ),
+                                  ),
+                                  if (isMulti)
+                                    TextButton(
+                                      style: TextButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                        ),
+                                        minimumSize: const Size(0, 32),
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                      ),
+                                      onPressed: () {
+                                        setState(() {
+                                          if (expanded) {
+                                            _expandedDownloadGroups
+                                                .remove(group.groupKey);
+                                          } else {
+                                            _expandedDownloadGroups
+                                                .add(group.groupKey);
+                                          }
+                                        });
+                                      },
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(expanded ? '收起' : '选集'),
+                                          const SizedBox(width: 2),
+                                          AnimatedRotation(
+                                            turns: expanded ? 0.5 : 0.0,
+                                            duration: const Duration(
+                                              milliseconds: 190,
+                                            ),
+                                            curve: Curves.easeOutCubic,
+                                            child: const Icon(
+                                              Icons.expand_more_rounded,
+                                              size: 17,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                ],
                               ),
                             ),
                             const SizedBox(width: 4),
@@ -2573,7 +2796,15 @@ class _LibraryPageState extends State<LibraryPage>
                               IconButton(
                                 tooltip: '删除',
                                 visualDensity: VisualDensity.compact,
-                                onPressed: () => dm.delete(t.taskKey),
+                                onPressed: () async {
+                                  final ok = await _confirmDestructive(
+                                    title: '删除离线文件',
+                                    content:
+                                        '将删除「${t.videoTitle} ${t.episodeTitle}」的离线文件。',
+                                  );
+                                  if (!ok) return;
+                                  await dm.delete(t.taskKey);
+                                },
                                 icon: const Icon(
                                   Icons.close_rounded,
                                   size: 16,

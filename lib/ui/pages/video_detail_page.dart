@@ -484,10 +484,45 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     });
   }
 
+  Future<bool> _confirmDestructive({
+    required String title,
+    required String content,
+    String confirmLabel = '删除',
+  }) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(content),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(confirmLabel),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
   Future<void> _toggleLibrary() async {
     final db = AppDatabase.instance;
     final libId = _video?.id ?? _storedVideoId;
     if (_isInLibrary && libId != null) {
+      final ok = await _confirmDestructive(
+        title: '移出片库',
+        content: '将「$_title」移出片库，离线下载与观看记录不会删除。',
+        confirmLabel: '移出',
+      );
+      if (!ok || !mounted) return;
       await db.setVideoInLibrary(libId, false);
       if (!mounted) return;
       setState(() {
@@ -533,6 +568,41 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     );
   }
 
+  Future<void> _refreshHistoryAfterPlayer() async {
+    if (!mounted) return;
+    final db = AppDatabase.instance;
+    var vid = _video?.id ?? _storedVideoId;
+    if (vid == null && _title.isNotEmpty) {
+      try {
+        final stored = await db.findVideoByTitleOrDouban(
+          title: _title,
+          doubanId: _video?.doubanId.isNotEmpty == true
+              ? _video!.doubanId
+              : widget.chartEntry?.doubanId,
+        );
+        if (stored != null) {
+          vid = stored.id;
+          if (mounted) {
+            final storedId = stored.id;
+            setState(() {
+              _storedVideoId = storedId;
+              if (_video != null && _video!.id == null) {
+                _video = _video!.copyWith(id: storedId);
+              }
+            });
+          }
+        }
+      } catch (_) {}
+    }
+    if (vid == null) return;
+    WatchHistoryEntry? hist;
+    try {
+      hist = await db.getWatchHistoryForVideo(vid);
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => _history = hist);
+  }
+
   void _openPlayer({
     int? sourceIdx,
     int? episodeIdx,
@@ -558,13 +628,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
         ),
       ),
     )
-        .then((_) async {
-      final vid = _video?.id ?? _storedVideoId;
-      if (vid != null && mounted) {
-        final hist = await AppDatabase.instance.getWatchHistoryForVideo(vid);
-        if (mounted) setState(() => _history = hist);
-      }
-    });
+        .then((_) => _refreshHistoryAfterPlayer());
   }
 
   void _playDefaultOrResume() {
@@ -697,6 +761,12 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     );
 
     if (!enable) {
+      final ok = await _confirmDestructive(
+        title: '关闭追片下载',
+        content: '将移除「$_title」的追片规则，之后不再自动检查更新。',
+        confirmLabel: '移除',
+      );
+      if (!ok || !mounted) return false;
       await svc.unsubscribe(groupKey);
       if (mounted) {
         AppSnackBar.show(context, '已关闭追片下载');

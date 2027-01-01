@@ -267,7 +267,6 @@ class _MockInnerTabPageState extends State<_MockInnerTabPage>
                 ),
               ),
               HorizontalSwipeExclusion(
-                allowEdgePageSwitch: true,
                 child: SizedBox(
                   height: 160,
                   child: ListView.builder(
@@ -436,7 +435,7 @@ void main() {
       expect(find.text('当前:片库-下载'), findsOneWidget);
     });
 
-    testWidgets('切页返回列表失焦后滑横向列表及触控板双指仍不冲突；滑到最右/最左再滑可顺势切页', (
+    testWidgets('切页返回列表失焦后滑横向列表及触控板双指仍不冲突；列表边缘继续滑也不触发切页', (
       tester,
     ) async {
       await tester.binding.setSurfaceSize(const Size(400, 800));
@@ -495,17 +494,17 @@ void main() {
       await _swipeLeftward(tester, shortRail);
       expect(find.text('当前:发现-榜单'), findsOneWidget);
 
-      // 5. 列表已停在最右侧后，再次发起向左滑（向右翻），顺势切到「海外」
+      // 5. 列表已停在最右侧后，再次发起向左滑（向右翻）：起点在横向列表内，仍绝不切页
       await _swipeRightward(tester, rail);
-      expect(find.text('当前:发现-海外'), findsOneWidget);
-
-      // 6. 在非横向区域向左翻正常回到「榜单」
-      await _swipeLeftward(tester, find.byType(TabSwipeHost));
       expect(find.text('当前:发现-榜单'), findsOneWidget);
 
-      // 7. 切到「发现-海外」后把榜单页海报轨复位到最左端，再切回「发现-榜单」验证非横向区域切换
+      // 6. 在非横向区域向右翻正常切到「海外」
       await _swipeRightward(tester, nonHorizontal);
       expect(find.text('当前:发现-海外'), findsOneWidget);
+
+      // 7. 在非横向区域向左翻正常回到「榜单」
+      await _swipeLeftward(tester, nonHorizontal);
+      expect(find.text('当前:发现-榜单'), findsOneWidget);
     });
   });
 

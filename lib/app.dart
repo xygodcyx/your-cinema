@@ -7,6 +7,7 @@ import 'core/theme/app_theme.dart';
 import 'core/theme/theme_controller.dart';
 import 'core/ui/responsive.dart';
 import 'data/db/app_database.dart';
+import 'data/models/media_models.dart';
 import 'services/app_update_service.dart';
 import 'services/celebrity_service.dart';
 import 'services/community_comment_service.dart';
@@ -15,6 +16,7 @@ import 'services/danmaku_service.dart';
 import 'services/dlna_cast_service.dart';
 import 'services/douban_chart_service.dart';
 import 'services/download_manager.dart';
+import 'services/local_media_server.dart';
 import 'services/platforms/platform_sync_service.dart';
 import 'services/search_engine.dart';
 import 'services/series_auto_download_service.dart';
@@ -69,6 +71,21 @@ class _YourCinemaAppState extends State<YourCinemaApp>
       danmakuService: _danmakuService,
       commentService: _commentService,
     );
+    LocalMediaServer.instance.catalogProvider = () => [
+          for (final group in _downloadManager.groupedTasks)
+            for (final t in group.tasks)
+              if (t.status == DownloadStatus.completed &&
+                  t.localPath.trim().isNotEmpty)
+                LanShareEntry(
+                  title: t.videoTitle,
+                  episodeTitle: DownloadManager.cleanDisplayEpisodeName(
+                    t.episodeTitle,
+                  ),
+                  localPath: t.localPath,
+                  coverUrl: t.coverUrl,
+                  sourceName: t.sourceName,
+                ),
+        ];
     _seriesAutoDownloadService = SeriesAutoDownloadService(
       downloadManager: _downloadManager,
       searchEngine: _searchEngine,
@@ -155,6 +172,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
     _downloadManager.dispose();
     _platformSyncService.dispose();
     _updateService.dispose();
+    unawaited(LocalMediaServer.instance.stop());
     super.dispose();
   }
 

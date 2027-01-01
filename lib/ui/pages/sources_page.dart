@@ -604,6 +604,30 @@ class _SourcesPageState extends State<SourcesPage>
                       visualDensity: VisualDensity.compact,
                     ),
                     onPressed: () async {
+                      final ok = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: const Text('清空图片缓存'),
+                          content: const Text('将删除已缓存的全部封面和图片，之后会重新下载。'),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.of(ctx).pop(false),
+                              child: const Text('取消'),
+                            ),
+                            FilledButton(
+                              style: FilledButton.styleFrom(
+                                backgroundColor:
+                                    Theme.of(ctx).colorScheme.error,
+                                foregroundColor:
+                                    Theme.of(ctx).colorScheme.onError,
+                              ),
+                              onPressed: () => Navigator.of(ctx).pop(true),
+                              child: const Text('清空'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (ok != true) return;
                       await ImageCacheService.clearAll();
                       await AppDatabase.instance.purgeLegacyDynamicCache();
                       await _load();
@@ -819,6 +843,28 @@ class _SourcesPageState extends State<SourcesPage>
                   await _openEditDialog(src);
                 case 'delete':
                   if (src.id != null) {
+                    final ok = await showDialog<bool>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: Text('删除采集源「${src.name}」'),
+                        content: const Text('将删除该采集源配置，且无法恢复。'),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.of(ctx).pop(false),
+                            child: const Text('取消'),
+                          ),
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: Theme.of(ctx).colorScheme.error,
+                              foregroundColor: Theme.of(ctx).colorScheme.onError,
+                            ),
+                            onPressed: () => Navigator.of(ctx).pop(true),
+                            child: const Text('删除'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (ok != true) return;
                     await AppDatabase.instance.deleteCollectSource(src.id!);
                     await _load();
                   }

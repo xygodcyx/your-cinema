@@ -347,6 +347,28 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Future<void> _deleteSingleHistory(String kw) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除搜索记录'),
+        content: Text('将删除最近搜索中的「$kw」。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
     await AppDatabase.instance.deleteSearchHistoryItem(kw);
     if (!mounted) return;
     final nextHist = _history.where((e) => e != kw).toList();
@@ -366,12 +388,17 @@ class _SearchPageState extends State<SearchPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('清空最近搜索'),
+        content: const Text('将清除本机记录的全部搜索历史，且无法恢复。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
             child: const Text('取消'),
           ),
           FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
             onPressed: () => Navigator.of(ctx).pop(true),
             child: const Text('清空'),
           ),
