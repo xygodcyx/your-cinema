@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:your_cinema/core/theme/app_theme.dart';
 import 'package:your_cinema/services/download_manager.dart';
 import 'package:your_cinema/ui/pages/library_page.dart';
 import 'package:your_cinema/ui/widgets/app_snack_bar.dart';
@@ -196,9 +197,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已加入下载 肖申克的救赎'), findsOneWidget);
 
-      // 推进过防误触窗口后点击顶部空白处，应立即消失
+      // 推进过防误触窗口后点击顶部空白处：先播放退场动画再消失
       fakeNowMs += 200;
       await tester.tapAt(const Offset(40, 40));
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(find.text('已加入下载 肖申克的救赎'), findsOneWidget);
       await tester.pumpAndSettle();
       expect(find.text('已加入下载 肖申克的救赎'), findsNothing);
 
@@ -244,6 +247,33 @@ void main() {
       await tester.tapAt(const Offset(50, 50));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('暗色模式下提示底色与文字对比正常', (tester) async {
+      final darkTheme = AppTheme.dark();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: darkTheme,
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => TextButton(
+                onPressed: () => AppSnackBar.show(ctx, '暗色提示'),
+                child: const Text('弹出'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('弹出'));
+      await tester.pumpAndSettle();
+      final style = DefaultTextStyle.of(
+        tester.element(find.text('暗色提示')),
+      ).style;
+      expect(style.color, darkTheme.colorScheme.onSurface);
+      expect(
+        darkTheme.snackBarTheme.backgroundColor,
+        darkTheme.colorScheme.surfaceContainerHighest,
+      );
     });
   });
 }

@@ -358,7 +358,7 @@ void main() {
       );
       expect(ongoingLabel.statusLabel, '追片中');
       expect(ongoingLabel.tone, FollowingLabelTone.active);
-      expect(ongoingLabel.metaText, '最新 第12集  量子资源  已下 1/2 集');
+      expect(ongoingLabel.metaText, '最新 第12集  量子资源  下载中 1/2 集');
 
       // 5. 单部电影正片已上线（不暴露 HD中字 源站代号，显示已上线 + 已下载）
       const movieDoneRule = SeriesAutoDownloadRule(

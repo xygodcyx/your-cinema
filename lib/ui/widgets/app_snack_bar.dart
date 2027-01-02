@@ -88,7 +88,8 @@ class AppSnackBar {
     _activeMessenger = null;
     _activeSignature = '';
     if (messenger != null && messenger.mounted) {
-      messenger.removeCurrentSnackBar();
+      // 使用正常退场动画收起，与弹出动画保持一致
+      messenger.hideCurrentSnackBar();
     }
   }
 

@@ -35,7 +35,7 @@ import 'library_page.dart';
 
 enum _PlayerHudMode { none, brightness, volume, seek, toast }
 
-enum _QuickPanelMode { none, speed, volume }
+enum _QuickPanelMode { none, speed }
 
 class _WatchHistorySnapshot {
   const _WatchHistorySnapshot({
@@ -118,6 +118,7 @@ class _PlayerPageState extends State<PlayerPage> {
   // 亮度与系统音量状态（0.0..1.0）
   double _brightness = 0.5;
   double _systemVolume = 0.6;
+  double _lastAudibleVolume = 0.6;
   bool _useFallbackDim = false;
   bool _nativeVolumeSupported = true;
 
@@ -618,6 +619,7 @@ class _PlayerPageState extends State<PlayerPage> {
       if (b != null) _brightness = b;
       if (v != null) {
         _systemVolume = v;
+        if (v > 0.01) _lastAudibleVolume = v;
         _nativeVolumeSupported = true;
       } else {
         _nativeVolumeSupported = false;
@@ -1183,6 +1185,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
   Future<void> _applySystemVolume(double value) async {
     final clamped = value.clamp(0.0, 1.0);
+    if (clamped > 0.01) _lastAudibleVolume = clamped;
     setState(() => _systemVolume = clamped);
     final ok = await NativeBridge.setSystemVolume(clamped);
     if (ok) {
@@ -1283,12 +1286,27 @@ class _PlayerPageState extends State<PlayerPage> {
       return;
     }
     _hideTimer?.cancel();
-    if (mode == _QuickPanelMode.volume) {
-      final latest = await NativeBridge.getSystemVolume();
-      if (mounted && latest != null) _systemVolume = latest;
-    }
-    if (!mounted) return;
     setState(() => _quickPanel = mode);
+  }
+
+  Future<void> _toggleMute() async {
+    if (_quickPanel != _QuickPanelMode.none) {
+      setState(() => _quickPanel = _QuickPanelMode.none);
+    }
+    final muted = _systemVolume <= 0.01;
+    if (muted) {
+      final restore =
+          _lastAudibleVolume > 0.01 ? _lastAudibleVolume : 0.6;
+      await _applySystemVolume(restore);
+      if (!mounted) return;
+      _showToastHud(_volumeIcon(restore), '已恢复声音');
+    } else {
+      _lastAudibleVolume = _systemVolume;
+      await _applySystemVolume(0.0);
+      if (!mounted) return;
+      _showToastHud(Icons.volume_off_rounded, '已静音');
+    }
+    if (_showControls) _scheduleControlsHide();
   }
 
   void _openDanmakuSettings() {
@@ -2234,42 +2252,6 @@ class _PlayerPageState extends State<PlayerPage> {
             ),
           ),
         );
-      case _QuickPanelMode.volume:
-        return _HudPill(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              InkWell(
-                onTap: () => unawaited(
-                  _applySystemVolume(_systemVolume > 0.01 ? 0.0 : 0.5),
-                ),
-                child: Icon(
-                  _volumeIcon(_systemVolume),
-                  color: Colors.white,
-                  size: 16,
-                ),
-              ),
-              SizedBox(
-                width: 140,
-                height: 30,
-                child: SliderTheme(
-                  data: _miniSliderTheme(context),
-                  child: Slider(
-                    value: _systemVolume.clamp(0.0, 1.0),
-                    min: 0.0,
-                    max: 1.0,
-                    onChanged: (v) => unawaited(_applySystemVolume(v)),
-                  ),
-                ),
-              ),
-              Text(
-                '${(_systemVolume * 100).round()}%',
-                style: const TextStyle(color: Colors.white, fontSize: 11.5),
-              ),
-            ],
-          ),
-        );
     }
   }
 
@@ -2549,7 +2531,12 @@ class _PlayerPageState extends State<PlayerPage> {
                           child: Row(
                             children: [
                               _OverlayActionChip(
-                                label: _danmakuSettings.enabled ? '弹' : '弹关',
+                                icon: _danmakuSettings.enabled
+                                    ? Icons.subtitles_outlined
+                                    : Icons.subtitles_off_outlined,
+                                label: '',
+                                tooltip:
+                                    _danmakuSettings.enabled ? '关闭弹幕' : '开启弹幕',
                                 active: _danmakuSettings.enabled,
                                 onTap: () {
                                   final next = !_danmakuSettings.enabled;
@@ -2559,7 +2546,9 @@ class _PlayerPageState extends State<PlayerPage> {
                                     ),
                                   );
                                   _showToastHud(
-                                    Icons.subtitles_outlined,
+                                    next
+                                        ? Icons.subtitles_outlined
+                                        : Icons.subtitles_off_outlined,
                                     next ? '弹幕已开' : '弹幕已关',
                                   );
                                   _scheduleControlsHide();
@@ -2595,10 +2584,10 @@ class _PlayerPageState extends State<PlayerPage> {
                               const SizedBox(width: 6),
                               _OverlayActionChip(
                                 icon: _volumeIcon(_systemVolume),
-                                label: '声音',
-                                active: _quickPanel == _QuickPanelMode.volume,
-                                onTap: () =>
-                                    _openQuickPanel(_QuickPanelMode.volume),
+                                label: _systemVolume <= 0.01 ? '静音' : '声音',
+                                tooltip: _systemVolume <= 0.01 ? '恢复声音' : '静音',
+                                active: _systemVolume <= 0.01,
+                                onTap: () => unawaited(_toggleMute()),
                               ),
                               const SizedBox(width: 4),
                               IconButton(
@@ -2638,23 +2627,29 @@ class _PlayerPageState extends State<PlayerPage> {
 class _OverlayActionChip extends StatelessWidget {
   const _OverlayActionChip({
     this.icon,
-    required this.label,
+    this.label = '',
+    this.tooltip,
     required this.active,
     required this.onTap,
   });
 
   final IconData? icon;
   final String label;
+  final String? tooltip;
   final bool active;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
+    final hasLabel = label.isNotEmpty;
+    final chip = InkWell(
       borderRadius: BorderRadius.circular(12),
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        padding: EdgeInsets.symmetric(
+          horizontal: hasLabel ? 8 : 6,
+          vertical: 4,
+        ),
         decoration: BoxDecoration(
           color: active
               ? Colors.white.withValues(alpha: 0.22)
@@ -2665,21 +2660,23 @@ class _OverlayActionChip extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (icon != null) ...[
-              Icon(icon, color: Colors.white, size: 14),
-              const SizedBox(width: 3),
+              Icon(icon, color: Colors.white, size: hasLabel ? 14 : 18),
+              if (hasLabel) const SizedBox(width: 3),
             ],
-            Text(
-              label,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
+            if (hasLabel)
+              Text(
+                label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-            ),
           ],
         ),
       ),
     );
+    return tooltip == null ? chip : Tooltip(message: tooltip!, child: chip);
   }
 }
 

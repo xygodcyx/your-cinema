@@ -81,6 +81,14 @@ class AppTheme {
         thickness: 0.8,
         space: 1,
       ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: scheme.inverseSurface,
+        contentTextStyle: TextStyle(
+          color: scheme.onInverseSurface,
+          fontSize: 14,
+        ),
+        actionTextColor: scheme.inversePrimary,
+      ),
     );
   }
 
@@ -145,6 +153,12 @@ class AppTheme {
         color: scheme.outlineVariant.withValues(alpha: 0.4),
         thickness: 0.8,
         space: 1,
+      ),
+      // 暗色模式下使用深色底 + 浅色文字，避免通知文字发黑难以辨认
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: scheme.surfaceContainerHighest,
+        contentTextStyle: TextStyle(color: scheme.onSurface, fontSize: 14),
+        actionTextColor: scheme.primary,
       ),
     );
   }

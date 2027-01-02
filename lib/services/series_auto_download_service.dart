@@ -92,16 +92,22 @@ class FollowingLabelState {
 
     String downloadPart = '';
     if (downloadGroup != null) {
+      final hasDownloading = downloadGroup.tasks.any(
+        (t) => t.status == DownloadStatus.downloading,
+      );
       if (downloadGroup.hasRunning) {
-        if (isSingleMovie && downloadGroup.totalCount == 1) {
+        if (downloadGroup.hasRetrying && !hasDownloading) {
+          downloadPart = '下载重试中';
+        } else if (isSingleMovie && downloadGroup.totalCount == 1) {
           downloadPart = '下载中';
         } else if (downloadGroup.completedCount > 0) {
           downloadPart =
-              '已下 ${downloadGroup.completedCount}/${downloadGroup.totalCount} 集';
+              '下载中 ${downloadGroup.completedCount}/${downloadGroup.totalCount} 集';
         } else {
           downloadPart = '下载中';
         }
-      } else if (downloadGroup.completedCount > 0) {
+      } else if (downloadGroup.completedCount > 0 &&
+          !downloadGroup.hasPausedOrFailed) {
         if (isSingleMovie && downloadGroup.totalCount == 1) {
           downloadPart = '已下载';
         } else {

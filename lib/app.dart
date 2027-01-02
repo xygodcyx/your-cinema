@@ -153,6 +153,7 @@ class _YourCinemaAppState extends State<YourCinemaApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (!widget.bootstrap) return;
     if (state == AppLifecycleState.resumed) {
+      _downloadManager.onAppResumed();
       unawaited(_platformSyncService.triggerAutoSyncIfDue());
       unawaited(_seriesAutoDownloadService.onAppResumed());
       unawaited(_updateService.checkAutoIfDue());

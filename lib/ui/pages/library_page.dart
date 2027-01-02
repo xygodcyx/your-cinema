@@ -850,7 +850,7 @@ class _LibraryPageState extends State<LibraryPage>
                 ),
               );
             },
-            icon: const Icon(Icons.movie_outlined, size: 18),
+            icon: const Icon(Icons.people_outline_rounded, size: 18),
             label: const Text('影人'),
           ),
           if (widget.onJumpSearch != null)
@@ -2081,10 +2081,46 @@ class _LibraryPageState extends State<LibraryPage>
       DownloadStatus.completed => '已完成',
       DownloadStatus.failed => '下载失败',
       DownloadStatus.queued =>
-        t.errorMessage == '重试中' ? '自动重试中' : '等待中',
+        t.errorMessage == '重试中' ? '等待重试 $pct%' : '等待中 $pct%',
       DownloadStatus.paused => '已暂停 $pct%',
       DownloadStatus.downloading => '下载中 $pct%',
     };
+  }
+
+  String _downloadGroupStatusText(DownloadVideoGroup group) {
+    final pct = (group.overallProgress * 100).clamp(0, 100).round();
+    final total = group.totalCount;
+    final done = group.completedCount;
+    if (group.isAllCompleted) {
+      return total > 1 ? '已下载 $total 集' : '已完成';
+    }
+    final hasDownloading = group.tasks.any(
+      (t) => t.status == DownloadStatus.downloading,
+    );
+    final hasQueued = group.tasks.any(
+      (t) => t.status == DownloadStatus.queued,
+    );
+    final hasPaused = group.tasks.any(
+      (t) => t.status == DownloadStatus.paused,
+    );
+    final hasFailed = group.tasks.any(
+      (t) => t.status == DownloadStatus.failed,
+    );
+    final status = hasDownloading
+        ? '下载中'
+        : group.hasRetrying
+            ? '重试中'
+            : hasQueued
+                ? '等待中'
+                : hasPaused
+                    ? '已暂停'
+                    : hasFailed
+                        ? '下载失败'
+                        : '等待中';
+    if (total > 1) {
+      return '$status  已完成 $done/$total 集  $pct%';
+    }
+    return '$status $pct%';
   }
 
   Future<void> _syncExtrasForGroup(
@@ -2353,7 +2389,6 @@ class _LibraryPageState extends State<LibraryPage>
     final isMulti = group.totalCount > 1;
     final expanded =
         isMulti && _expandedDownloadGroups.contains(group.groupKey);
-    final overallPct = (group.overallProgress * 100).clamp(0, 100).round();
     final firstCompleted = group.tasks
         .where((t) => t.status == DownloadStatus.completed)
         .firstOrNull;
@@ -2367,17 +2402,14 @@ class _LibraryPageState extends State<LibraryPage>
         ? (firstEpLabel.isNotEmpty
             ? '$firstEpLabel  ${_downloadStatusText(group.tasks.first)}'
             : _downloadStatusText(group.tasks.first))
-        : (group.isAllCompleted
-            ? '已下载 ${group.totalCount} 集'
-            : '已完成 ${group.completedCount}/${group.totalCount} 集  $overallPct%');
-    final hasDownloading = group.tasks.any(
-      (t) => t.status == DownloadStatus.downloading,
-    );
-    final hasPending = group.tasks.any(
+        : _downloadGroupStatusText(group);
+    final hasActive = group.tasks.any(
       (t) =>
-          t.status == DownloadStatus.queued ||
-          t.status == DownloadStatus.paused ||
-          t.status == DownloadStatus.failed,
+          t.status == DownloadStatus.downloading ||
+          t.status == DownloadStatus.queued,
+    );
+    final hasIncomplete = group.tasks.any(
+      (t) => t.status != DownloadStatus.completed,
     );
 
     return Card(
@@ -2516,18 +2548,19 @@ class _LibraryPageState extends State<LibraryPage>
                                       ),
                                       child: const Text('播放'),
                                     ),
-                                  OutlinedButton(
-                                    style: OutlinedButton.styleFrom(
-                                      visualDensity: VisualDensity.compact,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                      ),
-                                      minimumSize: const Size(0, 32),
-                                      tapTargetSize:
-                                          MaterialTapTargetSize.shrinkWrap,
+                                  IconButton(
+                                    tooltip: '在线详情',
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 30,
+                                      minHeight: 30,
                                     ),
                                     onPressed: () => _openOnlineDetail(group),
-                                    child: const Text('在线'),
+                                    icon: const Icon(
+                                      Icons.movie_outlined,
+                                      size: 19,
+                                    ),
                                   ),
                                   if (!isMulti && group.isAllCompleted)
                                     OutlinedButton(
@@ -2549,7 +2582,7 @@ class _LibraryPageState extends State<LibraryPage>
                                       ),
                                       child: const Text('投屏'),
                                     ),
-                                  if (hasDownloading)
+                                  if (hasActive)
                                     OutlinedButton(
                                       style: OutlinedButton.styleFrom(
                                         visualDensity: VisualDensity.compact,
@@ -2563,8 +2596,8 @@ class _LibraryPageState extends State<LibraryPage>
                                       onPressed: () =>
                                           dm.pauseGroup(group.groupKey),
                                       child: Text(isMulti ? '全部暂停' : '暂停'),
-                                    ),
-                                  if (hasPending)
+                                    )
+                                  else if (hasIncomplete)
                                     FilledButton.tonal(
                                       style: FilledButton.styleFrom(
                                         visualDensity: VisualDensity.compact,
@@ -2577,7 +2610,7 @@ class _LibraryPageState extends State<LibraryPage>
                                       ),
                                       onPressed: () =>
                                           dm.startGroupNow(group.groupKey),
-                                      child: const Text('立即下载'),
+                                      child: Text(isMulti ? '全部下载' : '继续下载'),
                                     ),
                                   TextButton.icon(
                                     style: TextButton.styleFrom(
@@ -2719,8 +2752,8 @@ class _LibraryPageState extends State<LibraryPage>
                     itemBuilder: (_, epIdx) {
                       final t = group.tasks[epIdx];
                       final isDone = t.status == DownloadStatus.completed;
-                      final isDownloading =
-                          t.status == DownloadStatus.downloading;
+                      final isActive = t.status == DownloadStatus.downloading ||
+                          t.status == DownloadStatus.queued;
                       return InkWell(
                         borderRadius: BorderRadius.circular(6),
                         onTap: isDone ? () => _playOfflineGroup(group, t) : null,
@@ -2745,7 +2778,9 @@ class _LibraryPageState extends State<LibraryPage>
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: tt.labelSmall?.copyWith(
-                                    color: cs.onSurfaceVariant,
+                                    color: isActive
+                                        ? cs.primary
+                                        : cs.onSurfaceVariant,
                                   ),
                                 ),
                               ),
@@ -2773,7 +2808,7 @@ class _LibraryPageState extends State<LibraryPage>
                                     size: 17,
                                   ),
                                 ),
-                              ] else if (isDownloading)
+                              ] else if (isActive)
                                 IconButton(
                                   tooltip: '暂停',
                                   visualDensity: VisualDensity.compact,
@@ -2785,7 +2820,7 @@ class _LibraryPageState extends State<LibraryPage>
                                 )
                               else
                                 IconButton(
-                                  tooltip: '立即下载',
+                                  tooltip: '继续下载',
                                   visualDensity: VisualDensity.compact,
                                   onPressed: () => dm.startNow(t.taskKey),
                                   icon: const Icon(

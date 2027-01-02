@@ -83,6 +83,17 @@ class DownloadVideoGroup {
         0,
         (best, t) => t.updatedAt > best ? t.updatedAt : best,
       );
+
+  /// 该影片首次被用户加入下载列表的时间（用于下载页固定排序）
+  int get firstAddedAt => tasks.fold<int>(
+        tasks.first.createdAt,
+        (best, t) => t.createdAt < best ? t.createdAt : best,
+      );
+
+  bool get hasRetrying => tasks.any(
+        (t) =>
+            t.status == DownloadStatus.queued && t.errorMessage == '重试中',
+      );
 }
 
 class HlsPlaylistParseResult {
@@ -239,7 +250,6 @@ class DownloadManager extends ChangeNotifier {
 
   static const int _hlsWorkers = 6;
   static const int _maxConcurrentTasks = 2;
-  static const int maxAutoRetries = 3;
   static const List<int> retryBackoffSeconds = [3, 8, 15];
 
   final AppDatabase _db;
@@ -271,9 +281,13 @@ class DownloadManager extends ChangeNotifier {
   }
 
   List<DownloadTask> get tasks => _tasks.values.toList()
-    ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    ..sort((a, b) {
+      final createdCmp = b.createdAt.compareTo(a.createdAt);
+      if (createdCmp != 0) return createdCmp;
+      return a.taskKey.compareTo(b.taskKey);
+    });
 
-  /// 按影片自动合并分组（组内按集数自然升序，组间按最新更新倒序）
+  /// 按影片自动合并分组（组内按集数自然升序，组间按首次添加时间倒序）
   List<DownloadVideoGroup> get groupedTasks => groupTasks(_tasks.values);
 
   static String buildVideoGroupKey({
@@ -343,7 +357,12 @@ class DownloadManager extends ChangeNotifier {
       );
     }
 
-    groups.sort((a, b) => b.latestUpdatedAt.compareTo(a.latestUpdatedAt));
+    // 按影片首次加入下载的时间固定排序，后续下载新集或进度刷新都不会改变卡片位置
+    groups.sort((a, b) {
+      final addedCmp = b.firstAddedAt.compareTo(a.firstAddedAt);
+      if (addedCmp != 0) return addedCmp;
+      return a.groupKey.compareTo(b.groupKey);
+    });
     return groups;
   }
 
@@ -389,19 +408,35 @@ class DownloadManager extends ChangeNotifier {
     _nextQueueOrder = 0;
     _nextPriorityOrder = 0;
     for (final t in stored) {
-      if (t.status == DownloadStatus.downloading ||
-          t.status == DownloadStatus.queued) {
-        final paused = t.copyWith(status: DownloadStatus.paused);
-        _tasks[paused.taskKey] = paused;
-        _queueOrder[paused.taskKey] = _nextQueueOrder++;
-        unawaited(_db.upsertDownload(paused));
-      } else {
+      // 只有用户手动暂停的才会保持暂停；其余被退出/中断/失败的任务自动继续下载
+      if (t.status == DownloadStatus.paused ||
+          t.status == DownloadStatus.completed) {
         _tasks[t.taskKey] = t;
         _queueOrder[t.taskKey] = _nextQueueOrder++;
+      } else {
+        final resumed = t.copyWith(
+          status: DownloadStatus.queued,
+          errorMessage: '',
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+        );
+        _tasks[resumed.taskKey] = resumed;
+        _queueOrder[resumed.taskKey] = _nextQueueOrder++;
+        unawaited(_db.upsertDownload(resumed));
       }
     }
     _initialized = true;
     notifyListeners();
+    _pumpQueue();
+  }
+
+  /// 应用从后台回到前台时立即续跑所有未手动暂停的等待任务
+  void onAppResumed() {
+    if (!_initialized) return;
+    for (final entry in _retryTimers.entries.toList()) {
+      entry.value.cancel();
+      _retryTimers.remove(entry.key);
+    }
+    _pumpQueue();
   }
 
   static String buildTaskKey(String url) =>
@@ -532,6 +567,7 @@ class DownloadManager extends ChangeNotifier {
       updatedAt: now,
     );
 
+    // 同一影片新增集数时仅追加任务，完整保留此前已下载/下载中的集数
     _tasks[key] = task;
     _queueOrder[key] = _nextQueueOrder++;
     await _db.upsertDownload(task);
@@ -702,7 +738,8 @@ class DownloadManager extends ChangeNotifier {
                   ) ==
                   groupKey &&
               (t.status == DownloadStatus.downloading ||
-                  t.status == DownloadStatus.queued),
+                  t.status == DownloadStatus.queued ||
+                  t.status == DownloadStatus.failed),
         )
         .map((t) => t.taskKey)
         .toList();
@@ -998,36 +1035,26 @@ class DownloadManager extends ChangeNotifier {
       }
     } catch (e) {
       if (!token.isCancelled && _tasks.containsKey(task.taskKey)) {
+        // 用户未手动暂停时无限自动重试（退避封顶），避免网络波动/进程中断导致任务停住
         final attempt = _retryAttempts[task.taskKey] ?? 0;
+        _retryAttempts[task.taskKey] = attempt + 1;
+        final delaySec = computeRetryDelaySeconds(attempt);
         final latest = _tasks[task.taskKey] ?? task;
-        if (attempt < maxAutoRetries) {
-          _retryAttempts[task.taskKey] = attempt + 1;
-          final delaySec = computeRetryDelaySeconds(attempt);
-          await _updateTask(
-            latest.copyWith(
-              status: DownloadStatus.queued,
-              errorMessage: '重试中',
-              updatedAt: DateTime.now().millisecondsSinceEpoch,
-            ),
-            persist: true,
-          );
-          _retryTimers[task.taskKey]?.cancel();
-          _retryTimers[task.taskKey] = Timer(Duration(seconds: delaySec), () {
-            _retryTimers.remove(task.taskKey);
-            if (_tasks[task.taskKey]?.status == DownloadStatus.queued) {
-              _pumpQueue();
-            }
-          });
-        } else {
-          await _updateTask(
-            latest.copyWith(
-              status: DownloadStatus.failed,
-              errorMessage: '下载失败',
-              updatedAt: DateTime.now().millisecondsSinceEpoch,
-            ),
-            persist: true,
-          );
-        }
+        await _updateTask(
+          latest.copyWith(
+            status: DownloadStatus.queued,
+            errorMessage: '重试中',
+            updatedAt: DateTime.now().millisecondsSinceEpoch,
+          ),
+          persist: true,
+        );
+        _retryTimers[task.taskKey]?.cancel();
+        _retryTimers[task.taskKey] = Timer(Duration(seconds: delaySec), () {
+          _retryTimers.remove(task.taskKey);
+          if (_tasks[task.taskKey]?.status == DownloadStatus.queued) {
+            _pumpQueue();
+          }
+        });
       }
     } finally {
       if (identical(_tokens[task.taskKey], token)) {

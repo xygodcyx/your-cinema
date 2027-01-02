@@ -122,8 +122,9 @@ high/index.m3u8
       String source,
       DownloadStatus status,
       double progress,
-      int updatedAt,
-    ) {
+      int updatedAt, {
+      int? createdAt,
+    }) {
       return DownloadTask(
         taskKey: key,
         videoTitle: title,
@@ -134,22 +135,22 @@ high/index.m3u8
         localPath: '/tmp/$key/index.m3u8',
         status: status,
         progress: progress,
-        createdAt: updatedAt,
+        createdAt: createdAt ?? updatedAt,
         updatedAt: updatedAt,
       );
     }
 
     test('merges same video episodes into one group sorted naturally by episode number', () {
       final groups = DownloadManager.groupTasks([
-        mkTask('k10', '美顺与长生', '第10集', '红牛资源', DownloadStatus.queued, 0.0, 100),
-        mkTask('k2', '美顺与长生', '第2集', '红牛资源', DownloadStatus.downloading, 0.5, 500),
-        mkTask('k1', '美顺与长生', '第1集', '红牛资源', DownloadStatus.completed, 1.0, 300),
-        mkTask('k8', '美顺与长生', '第8集', '红牛资源', DownloadStatus.queued, 0.0, 200),
-        mkTask('m1', '沙丘3', '正片', '金鹰资源', DownloadStatus.completed, 1.0, 400),
+        mkTask('k10', '美顺与长生', '第10集', '红牛资源', DownloadStatus.queued, 0.0, 100, createdAt: 100),
+        mkTask('k2', '美顺与长生', '第2集', '红牛资源', DownloadStatus.downloading, 0.5, 500, createdAt: 100),
+        mkTask('k1', '美顺与长生', '第1集', '红牛资源', DownloadStatus.completed, 1.0, 300, createdAt: 100),
+        mkTask('k8', '美顺与长生', '第8集', '红牛资源', DownloadStatus.queued, 0.0, 200, createdAt: 100),
+        mkTask('m1', '沙丘3', '正片', '金鹰资源', DownloadStatus.completed, 1.0, 400, createdAt: 50),
       ]);
 
       expect(groups.length, 2);
-      // 美顺与长生最新更新时间 500 排第一
+      // 美顺与长生首次添加时间 100 晚于沙丘3 的 50，排第一
       expect(groups.first.videoTitle, '美顺与长生');
       expect(groups.first.sourceName, '红牛资源');
       expect(
@@ -159,6 +160,23 @@ high/index.m3u8
       expect(groups.first.completedCount, 1);
       expect(groups.first.overallProgress, closeTo(1.5 / 4.0, 0.001));
       expect(groups.last.videoTitle, '沙丘3');
+    });
+
+    test('卡片顺序固定按首次添加时间，新集更新或下载进度变化不会重排', () {
+      final groups = DownloadManager.groupTasks([
+        mkTask('a1', '长连载', '第1集', '红牛资源', DownloadStatus.completed, 1.0, 100, createdAt: 100),
+        // 新下载的续集更新时间远晚于其他影片，但整组仍按首次添加时间 100 排序
+        mkTask('a2', '长连载', '第2集', '红牛资源', DownloadStatus.downloading, 0.5, 900, createdAt: 900),
+        mkTask('b1', '新番', '第1集', '金鹰资源', DownloadStatus.completed, 1.0, 300, createdAt: 300),
+      ]);
+
+      expect(groups.map((g) => g.videoTitle).toList(), ['新番', '长连载']);
+      expect(groups.last.firstAddedAt, 100);
+      // 追片续更只追加新集，不替换已下载的旧集
+      expect(
+        groups.last.tasks.map((e) => e.episodeTitle).toList(),
+        equals(['第1集', '第2集']),
+      );
     });
   });
 }
