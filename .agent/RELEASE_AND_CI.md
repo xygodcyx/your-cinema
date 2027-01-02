@@ -42,7 +42,10 @@
 
 ### 三端热更新补丁（`.github/workflows/hotfix.yml`）
 - **日常改动 Dart 代码（`lib/`）、UI 或片源逻辑时默认走此通道**，不要升 `pubspec.yaml` 版本号，也不要运行 `--publish`。
-- 触发方式：提交代码后执行 `./scripts/release.sh --patch`（或 `.\scripts\release.ps1 -Patch`），推送 `patch-*` tag 触发三端 `shorebird patch --track=staging --allow-asset-diffs`，校验通过后由 `promote-stable` 原子发布到 `stable`，为当前底座版本静默下发增量补丁。
-- **自动执行要求**：AI 助手每次完成任务后都必须自动提交、推送 `origin/main` 并执行 `--patch` 推送热更新补丁 tag，无需询问用户确认；纯文档或配置任务同样执行，日常改动不要升级 `pubspec.yaml` 版本号，也不要运行 `--publish`。
-- 注意：Shorebird 补丁无法包含 `assets/` 资源变更，工作流虽使用 `--allow-asset-diffs` 允许携带 Dart 代码继续发布（例如图标字体子集变化），但资源本身不会随补丁生效；若需要下发新的资源/字体/图标，请发布新的底座版本（`assets/` 变更会被视为需要发整包）。
+- 触发方式：提交代码后执行 `./scripts/release.sh --patch`（或 `.\scripts\release.ps1 -Patch`），推送 `patch-*` tag 触发三端热更新。
+- **先校验后发布**：`hotfix.yml` 的 `verify` job 会先执行 `flutter pub get / analyze / test`，未通过时不会构建、上传或发布任何 Shorebird 补丁；`promote-stable` 也要求 `verify` 成功。
+- **补丁全量累计**：Shorebird 每个补丁都是相对底座 release 的完整代码差异（不是相对上一个补丁），当前提交包含底座以来的全部提交；即使之前某次改动未成功发布，下一次补丁也会自动包含它。工作流使用全局并发组取消过期构建，`patch-key` 固定为当前 commit SHA，且 `promote-stable` 只发布本次提交的 staging 补丁，绝不回退发布旧补丁。
+- **客户端生效保障**：应用冷启动、切回前台、应用内每 3 分钟轮询及失败指数退避重试都会检查热更新；已落盘待重启的补丁在启动时也会立即弹出重启提示，重启后由 Shorebird 引擎在下次进程启动时生效。
+- **自动执行要求**：AI 助手每次完成任务后都必须自动提交、推送 `origin/main` 并执行 `--patch` 推送热更新补丁 tag，无需询问用户确认；纯文档或配置任务同样执行，日常改动不要升级 `pubspec.yaml` 版本号，也不要运行 `--publish`。如果本地/CI 校验失败，修复后再重新推送补丁 tag，未通过 `verify` 的 tag 不会发布到 Shorebird。
+- 注意：Shorebird 补丁无法包含 `assets/` 资源变更（Windows 等桌面端的图标字体子集资源也不会随补丁更新），工作流虽使用 `--allow-asset-diffs` 允许携带 Dart 代码继续发布，但资源本身不会随补丁生效；若需要下发新的资源/字体/图标，请发布新的底座版本（`assets/` 变更会被视为需要发整包）。
 - 注意：`--publish` 与 `--patch` 二选一，绝不要在刚推完 `vX.Y.Z` 底座包时连着推 `--patch`（底座包尚未构建完成且本身已包含最新代码）。

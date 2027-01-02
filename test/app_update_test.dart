@@ -251,6 +251,53 @@ void main() {
       expect(readyEvents, [2]);
     });
 
+    test('冷启动检测到已下载待重启补丁时立即通知，无需等待网络检查', () async {
+      SharedPreferences.setMockInitialValues({});
+      final fake = _FakeShorebirdUpdater(
+        available: true,
+        currentPatch: const Patch(number: 1),
+        nextPatch: const Patch(number: 2),
+        statusToReturn: UpdateStatus.restartRequired,
+      );
+      final svc = AppUpdateService(shorebirdUpdater: fake);
+      addTearDown(svc.dispose);
+
+      final readyEvents = <int?>[];
+      final sub = svc.hotPatchReadyStream.listen(readyEvents.add);
+      addTearDown(sub.cancel);
+
+      await svc.init(scheduleStartupCheck: false);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(svc.hasHotPatchReady, isTrue);
+      expect(fake.checkCalls, 0);
+      expect(readyEvents, [2]);
+    });
+
+    test('确认有新补丁且 update 成功后必定进入待重启态并提示重启', () async {
+      SharedPreferences.setMockInitialValues({});
+      final fake = _FakeShorebirdUpdater(
+        available: true,
+        currentPatch: null,
+        nextPatch: null,
+        statusToReturn: UpdateStatus.outdated,
+      );
+      final svc = AppUpdateService(shorebirdUpdater: fake);
+      addTearDown(svc.dispose);
+      await svc.init(scheduleStartupCheck: false);
+
+      final readyEvents = <int?>[];
+      final sub = svc.hotPatchReadyStream.listen(readyEvents.add);
+      addTearDown(sub.cancel);
+
+      final res = await svc.checkHotPatch(silent: true, autoDownload: true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(fake.updateCalls, 1);
+      expect(res.restartRequired, isTrue);
+      expect(res.status, UpdateStatus.restartRequired);
+      expect(svc.hasHotPatchReady, isTrue);
+      expect(readyEvents, [null]);
+    });
+
     test('GitHub Release 接口不可达时，已就绪的 Shorebird 热更新仍正常返回', () async {
       SharedPreferences.setMockInitialValues({});
       final fake = _FakeShorebirdUpdater(

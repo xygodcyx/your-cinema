@@ -884,13 +884,21 @@ class _HorizontalSwipeExclusionState extends State<HorizontalSwipeExclusion> {
 
   bool containsGlobalPosition(Offset globalPosition) {
     if (!mounted) return false;
+    // 仅当前可见路由中的横向列表区域参与手势拦截，避免被上层页面覆盖的旧路由
+    // 仍按屏幕坐标误拦截上层页面的切页 / 右滑返回手势。
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
     final renderObject = context.findRenderObject();
     if (renderObject is! RenderBox ||
         !renderObject.attached ||
         !renderObject.hasSize) {
       return false;
     }
+    // PageView 保活的离屏页面可能带有无效变换（NaN），必须跳过，避免坐标比较误命中
+    final origin = renderObject.localToGlobal(Offset.zero);
+    if (!origin.dx.isFinite || !origin.dy.isFinite) return false;
     final local = renderObject.globalToLocal(globalPosition);
+    if (!local.dx.isFinite || !local.dy.isFinite) return false;
     return (Offset.zero & renderObject.size).contains(local);
   }
 

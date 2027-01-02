@@ -503,7 +503,7 @@ void main() {
       expect(find.text('当前:发现-海外'), findsOneWidget);
 
       // 7. 在非横向区域向左翻正常回到「榜单」
-      await _swipeLeftward(tester, nonHorizontal);
+      await _swipeLeftward(tester, find.text('当前:发现-海外'));
       expect(find.text('当前:发现-榜单'), findsOneWidget);
     });
   });

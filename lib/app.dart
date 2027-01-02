@@ -109,19 +109,43 @@ class _YourCinemaAppState extends State<YourCinemaApp>
         unawaited(UpdateDialog.show(ctx, allowIgnore: true));
       }
     });
-    _hotPatchSub = _updateService.hotPatchReadyStream.listen((patchNum) {
-      final label = patchNum != null ? '热更新 #$patchNum 已就绪' : '热更新已就绪';
-      AppSnackBar.showWithMessenger(
-        _messengerKey.currentState,
-        label,
-        actionLabel: '重启生效',
-        onAction: () => unawaited(_updateService.restartToApplyHotPatch()),
-      );
-    });
+    _hotPatchSub = _updateService.hotPatchReadyStream.listen(
+      _presentHotPatchReady,
+    );
 
     if (widget.bootstrap) {
       _initAsync();
     }
+  }
+
+  void _presentHotPatchReady(int? patchNum) {
+    var attempts = 0;
+    void tryPresent() {
+      if (!mounted || !_updateService.hasHotPatchReady) return;
+      final ctx = HomeShell.navigatorKey.currentContext;
+      if (ctx != null && ctx.mounted) {
+        unawaited(UpdateDialog.show(ctx, allowIgnore: false));
+        return;
+      }
+      final messenger = _messengerKey.currentState;
+      if (messenger != null && messenger.mounted) {
+        final label = patchNum != null ? '热更新 #$patchNum 已就绪' : '热更新已就绪';
+        AppSnackBar.showWithMessenger(
+          messenger,
+          label,
+          duration: const Duration(seconds: 12),
+          actionLabel: '重启生效',
+          onAction: () => unawaited(_updateService.restartToApplyHotPatch()),
+        );
+        return;
+      }
+      if (attempts++ < 30) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => tryPresent());
+        WidgetsBinding.instance.scheduleFrame();
+      }
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) => tryPresent());
   }
 
   Future<void> _initAsync() async {

@@ -214,7 +214,8 @@ class AppUpdateService extends ChangeNotifier {
     this.owner = kGithubOwner,
     this.repo = kGithubRepo,
     this.autoCheckCooldown = const Duration(hours: 6),
-    this.hotPatchCooldown = const Duration(minutes: 15),
+    this.hotPatchCooldown = const Duration(minutes: 2),
+    this.hotPatchPollInterval = const Duration(minutes: 3),
     this.platformOverride,
     String? apiBaseUrl,
   })  : _ownsDio = dio == null,
@@ -240,6 +241,7 @@ class AppUpdateService extends ChangeNotifier {
   final String repo;
   final Duration autoCheckCooldown;
   final Duration hotPatchCooldown;
+  final Duration hotPatchPollInterval;
   final String? platformOverride;
   final String _apiBaseUrl;
 
@@ -279,7 +281,12 @@ class AppUpdateService extends ChangeNotifier {
 
   Timer? _startupHotPatchTimer;
   Timer? _startupTimer;
+  Timer? _hotPatchPollTimer;
+  Timer? _hotPatchRetryTimer;
+  int _hotPatchRetryAttempt = 0;
   CancelToken? _downloadCancelToken;
+
+  static const List<int> _hotPatchRetrySeconds = [15, 45, 120, 300];
 
   String get currentVersion => _currentVersion;
   String get displayVersion => _currentPatchNumber != null
@@ -375,11 +382,25 @@ class AppUpdateService extends ChangeNotifier {
         _startupHotPatchTimer = Timer(const Duration(seconds: 2), () {
           unawaited(checkHotPatch(silent: true, autoDownload: true));
         });
+        // 应用长时间停留前台时也周期性检查热更新，避免只在冷启动才检测
+        _hotPatchPollTimer?.cancel();
+        _hotPatchPollTimer = Timer.periodic(hotPatchPollInterval, (_) {
+          if (_patchRestartRequired ||
+              _checkingHotPatch ||
+              _downloadingHotPatch) {
+            return;
+          }
+          unawaited(checkHotPatch(silent: true, autoDownload: true));
+        });
       }
       _startupTimer?.cancel();
       _startupTimer = Timer(const Duration(seconds: 4), () {
         unawaited(checkAutoIfDue());
       });
+    }
+    // 冷启动时若上次已下载完补丁但尚未重启，立即提示用户重启生效
+    if (hotUpdateSupported && _patchRestartRequired) {
+      _emitHotPatchReadyIfNeeded();
     }
   }
 
@@ -397,7 +418,7 @@ class AppUpdateService extends ChangeNotifier {
   void _emitHotPatchReadyIfNeeded() {
     if (!_patchRestartRequired || _hotPatchReadyController.isClosed) return;
     final nextNum = _nextPatchNumber;
-    if (nextNum != null) {
+    if (nextNum != null && nextNum != _currentPatchNumber) {
       if (_notifiedHotPatchNumber == nextNum) return;
       _notifiedHotPatchNumber = nextNum;
       _hotPatchReadyController.add(nextNum);
@@ -406,6 +427,25 @@ class AppUpdateService extends ChangeNotifier {
       _notifiedHotPatchRollback = true;
       _hotPatchReadyController.add(null);
     }
+  }
+
+  void _resetHotPatchRetry() {
+    _hotPatchRetryTimer?.cancel();
+    _hotPatchRetryTimer = null;
+    _hotPatchRetryAttempt = 0;
+  }
+
+  void _scheduleHotPatchRetry() {
+    if (_hotPatchRetryTimer != null || !hotUpdateSupported) return;
+    final idx =
+        _hotPatchRetryAttempt.clamp(0, _hotPatchRetrySeconds.length - 1);
+    final delay = Duration(seconds: _hotPatchRetrySeconds[idx]);
+    _hotPatchRetryAttempt++;
+    _hotPatchRetryTimer = Timer(delay, () {
+      _hotPatchRetryTimer = null;
+      if (_patchRestartRequired) return;
+      unawaited(checkHotPatch(silent: true, autoDownload: true));
+    });
   }
 
   /// 检查并自动静默下载 Shorebird 热更新补丁
@@ -432,6 +472,8 @@ class AppUpdateService extends ChangeNotifier {
       );
     }
 
+    _hotPatchRetryTimer?.cancel();
+    _hotPatchRetryTimer = null;
     _checkingHotPatch = true;
     _lastHotPatchCheckMs = DateTime.now().millisecondsSinceEpoch;
     if (!silent) _errorMessage = '';
@@ -442,6 +484,7 @@ class AppUpdateService extends ChangeNotifier {
       if (status == UpdateStatus.restartRequired) {
         await _refreshPatchNumbers();
         _patchRestartRequired = true;
+        _resetHotPatchRetry();
         _checkingHotPatch = false;
         notifyListeners();
         _emitHotPatchReadyIfNeeded();
@@ -459,24 +502,24 @@ class AppUpdateService extends ChangeNotifier {
         try {
           await updater.update();
           await _refreshPatchNumbers();
-          final ready = _currentPatchNumber != _nextPatchNumber;
-          _patchRestartRequired = ready;
+          // checkForUpdate 已确认有新补丁且 update() 成功：补丁已落盘，必须提示重启生效
+          _patchRestartRequired = true;
+          _resetHotPatchRetry();
           _downloadingHotPatch = false;
           notifyListeners();
-          if (ready) {
-            _emitHotPatchReadyIfNeeded();
-          }
+          _emitHotPatchReadyIfNeeded();
           return (
-            status: ready ? UpdateStatus.restartRequired : UpdateStatus.upToDate,
-            restartRequired: ready,
+            status: UpdateStatus.restartRequired,
+            restartRequired: true,
             error: null,
           );
         } on UpdateException catch (_) {
           final msg = '热更新拉取失败，请稍后重试';
           if (!silent) _errorMessage = msg;
+          _scheduleHotPatchRetry();
           return (
             status: UpdateStatus.outdated,
-            restartRequired: false,
+            restartRequired: _patchRestartRequired,
             error: silent ? null : msg,
           );
         } finally {
@@ -488,6 +531,20 @@ class AppUpdateService extends ChangeNotifier {
       if (status == UpdateStatus.upToDate) {
         await _refreshPatchNumbers();
         _patchRestartRequired = _currentPatchNumber != _nextPatchNumber;
+        if (_patchRestartRequired) {
+          _resetHotPatchRetry();
+          _emitHotPatchReadyIfNeeded();
+        } else {
+          _resetHotPatchRetry();
+        }
+      } else if (status == UpdateStatus.unavailable) {
+        return (
+          status: status,
+          restartRequired: _patchRestartRequired,
+          error: null,
+        );
+      } else if (status == UpdateStatus.outdated && !autoDownload) {
+        _resetHotPatchRetry();
       }
 
       return (
@@ -498,6 +555,7 @@ class AppUpdateService extends ChangeNotifier {
     } catch (_) {
       final msg = '热更新检查失败，请稍后重试';
       if (!silent) _errorMessage = msg;
+      _scheduleHotPatchRetry();
       return (
         status: UpdateStatus.unavailable,
         restartRequired: _patchRestartRequired,
@@ -907,6 +965,8 @@ class AppUpdateService extends ChangeNotifier {
   void dispose() {
     _startupHotPatchTimer?.cancel();
     _startupTimer?.cancel();
+    _hotPatchPollTimer?.cancel();
+    _hotPatchRetryTimer?.cancel();
     _downloadCancelToken?.cancel();
     if (_ownsDio) {
       _dio.close(force: true);

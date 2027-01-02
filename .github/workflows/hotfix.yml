@@ -21,12 +21,28 @@ on:
           - macos
           - windows
 
+# 所有热更新补丁串行/覆盖执行：新补丁总是基于最新提交构建并包含上次未发布成功的全部改动
 concurrency:
-  group: hotfix-${{ github.ref }}
+  group: hotfix-shorebird
   cancel-in-progress: true
 
 jobs:
+  # CI 门禁：分析或测试不通过时绝不构建/上传/发布 Shorebird 补丁
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
   patch-android:
+    needs: verify
     if: github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'android'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -80,12 +96,13 @@ jobs:
         env:
           SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         run: |
-          shorebird patch android --release-version="${{ steps.ver.outputs.release_version }}" --track=staging --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }} --allow-asset-diffs
+          shorebird patch android --release-version="${{ steps.ver.outputs.release_version }}" --track=staging --patch-key="${{ github.sha }}" --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }} --allow-asset-diffs
       - name: Clean signing files
         if: always()
         run: rm -f android/app/upload-keystore.jks android/key.properties
 
   patch-macos:
+    needs: verify
     if: github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'macos'
     runs-on: macos-latest
     timeout-minutes: 15
@@ -118,9 +135,10 @@ jobs:
         env:
           SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         run: |
-          shorebird patch macos --release-version="${{ steps.ver.outputs.release_version }}" --track=staging --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }} --allow-asset-diffs
+          shorebird patch macos --release-version="${{ steps.ver.outputs.release_version }}" --track=staging --patch-key="${{ github.sha }}" --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }} --allow-asset-diffs
 
   patch-windows:
+    needs: verify
     if: github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'windows'
     runs-on: windows-latest
     timeout-minutes: 15
@@ -156,12 +174,13 @@ jobs:
         env:
           SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         run: |
-          shorebird patch windows --release-version="${{ steps.ver.outputs.release_version }}" --track=staging --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }} --allow-asset-diffs
+          shorebird patch windows --release-version="${{ steps.ver.outputs.release_version }}" --track=staging --patch-key="${{ github.sha }}" --dart-define=APP_VERSION=${{ steps.ver.outputs.app_version }} --allow-asset-diffs
 
   promote-stable:
-    needs: [patch-android, patch-macos, patch-windows]
+    needs: [verify, patch-android, patch-macos, patch-windows]
     if: >-
       always() &&
+      needs.verify.result == 'success' &&
       !contains(needs.*.result, 'failure') &&
       !contains(needs.*.result, 'cancelled') &&
       (needs.patch-android.result == 'success' ||
@@ -184,7 +203,7 @@ jobs:
             REL_VER="$(grep -E '^version:' pubspec.yaml | head -n 1 | awk '{print $2}')"
           fi
           RAW_OUT="$(shorebird patches list --release-version="$REL_VER" --json)"
-          PATCH_NUM="$(printf '%s\n' "$RAW_OUT" | python3 -c '
+          PATCH_NUMS="$(printf '%s\n' "$RAW_OUT" | python3 -c '
           import json, os, sys
           lines = [l.strip() for l in sys.stdin if l.strip()]
           json_line = next((l for l in reversed(lines) if l.startswith("{")), "")
@@ -193,12 +212,17 @@ jobs:
           payload = json.loads(json_line)
           patches = payload.get("data", {}).get("patches", [])
           sha = os.environ.get("TARGET_SHA", "")
-          matched = [p["number"] for p in patches if p.get("link_key") == sha and p.get("channel") == "staging"]
+          # 只发布本次提交构建的 staging 补丁；若不存在则失败，绝不误发旧提交的补丁。
+          # 每个补丁都是相对底座的完整代码差异，包含底座之后的所有提交（含此前未成功发布的改动）。
+          matched = sorted({
+              p["number"] for p in patches
+              if p.get("link_key") == sha and p.get("channel") == "staging"
+          })
           if not matched:
-              matched = [p["number"] for p in patches if p.get("channel") == "staging"]
-          if not matched:
-              sys.exit("未找到待发布的 staging 补丁")
-          print(max(matched))
+              sys.exit("未找到本次提交对应的 staging 补丁，拒绝发布旧补丁")
+          print(" ".join(str(n) for n in matched))
           ')"
-          echo "[hotfix] 全部平台补丁构建完成，原子发布补丁 #${PATCH_NUM} (${REL_VER}) -> stable"
-          shorebird patches promote --release-version="$REL_VER" --patch-number="$PATCH_NUM" --track=stable
+          for PATCH_NUM in $PATCH_NUMS; do
+            echo "[hotfix] 全部平台补丁构建完成，原子发布补丁 #${PATCH_NUM} (${REL_VER}) -> stable"
+            shorebird patches promote --release-version="$REL_VER" --patch-number="$PATCH_NUM" --track=stable
+          done
