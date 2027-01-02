@@ -672,7 +672,9 @@ class _SourcesPageState extends State<SourcesPage>
                               ? '热更新已就绪，点击重启'
                               : updateSvc.hasUpdate
                                   ? '新版本 ${updateSvc.latestRelease!.tagName}'
-                                  : 'v${updateSvc.displayVersion}',
+                                  : updateSvc.hotUpdateSupported
+                                      ? 'v${updateSvc.displayVersion}'
+                                      : 'v${updateSvc.displayVersion}  热更新不可用',
                       style: tt.labelSmall?.copyWith(
                         color: updateSvc.hasAnyUpdate
                             ? cs.primary

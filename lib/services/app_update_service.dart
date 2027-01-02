@@ -378,8 +378,9 @@ class AppUpdateService extends ChangeNotifier {
 
     if (scheduleStartupCheck) {
       if (hotUpdateSupported) {
+        // 启动即异步检查，不阻塞首帧；短启动也不遗漏补丁检测
         _startupHotPatchTimer?.cancel();
-        _startupHotPatchTimer = Timer(const Duration(seconds: 2), () {
+        _startupHotPatchTimer = Timer(Duration.zero, () {
           unawaited(checkHotPatch(silent: true, autoDownload: true));
         });
         // 应用长时间停留前台时也周期性检查热更新，避免只在冷启动才检测
@@ -480,7 +481,7 @@ class AppUpdateService extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final status = await updater.checkForUpdate();
+      final status = await updater.checkForUpdate(track: UpdateTrack.stable);
       if (status == UpdateStatus.restartRequired) {
         await _refreshPatchNumbers();
         _patchRestartRequired = true;
@@ -500,7 +501,7 @@ class AppUpdateService extends ChangeNotifier {
         _downloadingHotPatch = true;
         notifyListeners();
         try {
-          await updater.update();
+          await updater.update(track: UpdateTrack.stable);
           await _refreshPatchNumbers();
           // checkForUpdate 已确认有新补丁且 update() 成功：补丁已落盘，必须提示重启生效
           _patchRestartRequired = true;
@@ -609,12 +610,19 @@ class AppUpdateService extends ChangeNotifier {
     String? hotPatchError;
 
     try {
-      if (includeHotPatch && hotUpdateSupported) {
-        final hotRes = await checkHotPatch(silent: silent, autoDownload: true);
-        hotPatchReady = hotRes.restartRequired;
-        hotPatchError = hotRes.error;
-        hotPatchCheckedOk = hotRes.error == null &&
-            hotRes.status != UpdateStatus.unavailable;
+      if (includeHotPatch) {
+        if (hotUpdateSupported) {
+          final hotRes = await checkHotPatch(
+            silent: silent,
+            autoDownload: true,
+          );
+          hotPatchReady = hotRes.restartRequired;
+          hotPatchError = hotRes.error;
+          hotPatchCheckedOk = hotRes.error == null &&
+              hotRes.status != UpdateStatus.unavailable;
+        } else if (!silent) {
+          hotPatchError = '当前安装包不支持热更新，请确认安装的是正式发布版';
+        }
       }
 
       try {
@@ -643,12 +651,14 @@ class AppUpdateService extends ChangeNotifier {
               _autoPromptController.add(release);
             }
           }
-          if (!silent) _errorMessage = '';
+          final effectiveError =
+              (!silent && !newer && !hotPatchReady) ? hotPatchError : null;
+          if (!silent) _errorMessage = effectiveError ?? '';
           return (
             hasUpdate: newer,
             restartRequired: hotPatchReady,
             release: release,
-            error: null,
+            error: effectiveError,
           );
         }
         return (

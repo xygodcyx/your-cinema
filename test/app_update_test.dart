@@ -415,6 +415,46 @@ void main() {
       }, _RealHttpOverrides());
     });
 
+    test('手动检查时可感知热更新不可用，不再误报已是最新版本', () async {
+      SharedPreferences.setMockInitialValues({});
+      late AppUpdateService svc;
+
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((req) async {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'tag_name': 'v${svc.currentVersion}',
+                'name': 'Your Cinema',
+                'body': '',
+                'html_url':
+                    'https://github.com/xygodcyx/your-cinema/releases/tag/v${svc.currentVersion}',
+                'published_at': '2026-12-31T08:00:00Z',
+                'assets': const [],
+              }),
+            );
+          await req.response.close();
+        });
+
+        svc = AppUpdateService(
+          apiBaseUrl: 'http://127.0.0.1:${server.port}',
+        );
+        addTearDown(svc.dispose);
+        await svc.init(scheduleStartupCheck: false);
+
+        final res = await svc.checkForUpdates(silent: false);
+        expect(svc.hotUpdateSupported, isFalse);
+        expect(res.hasUpdate, isFalse);
+        expect(res.restartRequired, isFalse);
+        expect(res.error, contains('不支持热更新'));
+        await server.close(force: true);
+      }, _RealHttpOverrides());
+    });
+
     testWidgets('同时存在热更新补丁与新版本 Release 时，UpdateDialog 优先展示热更新重启而非整包重装', (
       tester,
     ) async {
